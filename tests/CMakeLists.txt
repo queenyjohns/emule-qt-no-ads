@@ -318,6 +318,7 @@ emule_add_test(tst_UploadBandwidthThrottler FOLDER "Transfer")
 emule_add_test(tst_UploadDiskIOThread       FOLDER "Transfer")
 emule_add_test(tst_UploadQueue              FOLDER "Transfer")
 emule_add_test(tst_UploadQueueStore         FOLDER "Transfer")
+emule_add_test(tst_PowerShare               FOLDER "Transfer")
 emule_add_test(tst_MockPeerUpload           FOLDER "Net")
 target_compile_definitions(tst_MockPeerUpload PRIVATE QTEST_FUNCTION_TIMEOUT=150000)
 set_tests_properties(tst_MockPeerUpload PROPERTIES TIMEOUT 150)
@@ -376,6 +377,8 @@ emule_add_test(tst_ClientCensus    FOLDER "Stats")
 
 # Module 19: Web Server
 emule_add_test(tst_WebServer FOLDER "WebServer")
+# Sonarr/Radarr bridge helpers (qBittorrent, Torznab, Wanted lists, Gluetun)
+emule_add_test(tst_ArrCompat FOLDER "WebServer")
 # The stdio bridge is driven as a real process against the test server.
 add_dependencies(tst_WebServer emuleqt-mcp)
 # shippedGermanTranslatesTheWebContext reads the .qm; lrelease is only in ALL.
@@ -465,6 +468,7 @@ if(EMULE_BITTORRENT)
         SOURCES tst_BtShareGuard.cpp "${CMAKE_SOURCE_DIR}/src/daemon/BtShareGuard.cpp"
                 "${CMAKE_SOURCE_DIR}/src/daemon/BtFileIndex.cpp"
                 "${CMAKE_SOURCE_DIR}/src/daemon/LandedFiles.cpp"
+                "${CMAKE_SOURCE_DIR}/src/daemon/SharedFileOrigins.cpp"
         LIBRARIES eMule::Bt eMule::Core)
     target_include_directories(tst_BtShareGuard PRIVATE "${CMAKE_SOURCE_DIR}/src/daemon")
 endif()
@@ -612,6 +616,9 @@ if(EMULE_ED3K)
         LIBRARIES eMule::Ed3k eMule::Ipc)
     target_include_directories(tst_Ed3kUploads PRIVATE "${CMAKE_SOURCE_DIR}/src/daemon")
     set_tests_properties(tst_Ed3kUploads PROPERTIES TIMEOUT 240)
+    # PowerShare on ed3k: the lane, source counts by root, requesters and uploaded bytes
+    emule_add_test(tst_Ed3kPowerShare FOLDER "Ed3k" LIBRARIES eMule::Ed3k)
+    set_tests_properties(tst_Ed3kPowerShare PROPERTIES TIMEOUT 400)
     # filter lists (Ed3kFilters: follow, a FilterFetch answered, judging) and their IPC
     emule_add_test(tst_Ed3kFilters FOLDER "Ed3k"
         SOURCES tst_Ed3kFilters.cpp
@@ -707,6 +714,23 @@ if(EMULE_ED3K)
         LIBRARIES eMule::Ed3k eMule::Ipc)
     target_include_directories(tst_Ed3kOwnSets PRIVATE "${CMAKE_SOURCE_DIR}/src/daemon")
     set_tests_properties(tst_Ed3kOwnSets PROPERTIES TIMEOUT 600)
+    # hoster proxy (proxy.md §3, §10.1) without the engine: blob store and daily budget
+    emule_add_test(tst_Ed3kProxyStore FOLDER "Ed3k"
+        SOURCES tst_Ed3kProxyStore.cpp
+                "${CMAKE_SOURCE_DIR}/src/ed3k/Ed3kProxyStore.cpp"
+                "${CMAKE_SOURCE_DIR}/src/ed3k/Ed3kProxyStore.h"
+                "${CMAKE_SOURCE_DIR}/src/ed3k/Ed3kProxyBudget.cpp")
+    target_include_directories(tst_Ed3kProxyStore PRIVATE "${CMAKE_SOURCE_DIR}/src/ed3k")
+    # the hoster proxy service on a loopback node: no files while no hoster can proxy
+    emule_add_test(tst_Ed3kProxy FOLDER "Ed3k" LIBRARIES eMule::Ed3k)
+    set_tests_properties(tst_Ed3kProxy PROPERTIES TIMEOUT 120)
+    # buying through hoster proxies: planner, the service on a fake engine, the join
+    emule_add_test(tst_Ed3kProxyBuyer FOLDER "Ed3k" LIBRARIES eMule::Ed3k)
+    set_tests_properties(tst_Ed3kProxyBuyer PROPERTIES TIMEOUT 120)
+    # the same end to end: two nodes on loopback, a fake hoster, a fake ledger RPC
+    emule_add_test(tst_Ed3kProxyLoopback FOLDER "Ed3k" LIBRARIES eMule::Ed3k)
+    set_tests_properties(tst_Ed3kProxyLoopback PROPERTIES TIMEOUT 900)
+    set_property(TEST tst_Ed3kProxyLoopback APPEND PROPERTY ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=600000")
     # usenet join: a fake news server, a fake queue, two nodes on loopback
     emule_add_test(tst_Ed3kUsenetJoin FOLDER "Ed3k" LIBRARIES eMule::Ed3k eMule::Usenet)
     set_tests_properties(tst_Ed3kUsenetJoin PROPERTIES TIMEOUT 180)
@@ -721,6 +745,10 @@ if(EMULE_ED3K)
     if(EMULE_HOSTER_JD)
         emule_add_test(tst_HosterSolvers FOLDER "Ed3k" LIBRARIES eMule::Ed3k)
         set_tests_properties(tst_HosterSolvers PROPERTIES LABELS "live" TIMEOUT 1800)
+        # proxy download of a real hoster's file (EMULE_HOSTER_PROXY_LIVE=1, a premium login in .env)
+        emule_add_test(tst_HosterProxyLive FOLDER "Ed3k" LIBRARIES eMule::Ed3k)
+        set_tests_properties(tst_HosterProxyLive PROPERTIES LABELS "live" TIMEOUT 5400)
+        set_property(TEST tst_HosterProxyLive APPEND PROPERTY ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=5400000")
         # hoster speed over real HTTP: loopback mock hoster, JD DirectHTTP in the sidecar (skips w/o resolver.zip)
         emule_add_test(tst_HosterSpeed FOLDER "Ed3k" LIBRARIES eMule::Ed3k)
         set_tests_properties(tst_HosterSpeed PROPERTIES TIMEOUT 900)
@@ -737,12 +765,23 @@ if(EMULE_ED3K)
     if(TARGET eMule::Bt)
         emule_add_test(tst_Ed3kTorrentJoin FOLDER "Ed3k" LIBRARIES eMule::Ed3k eMule::Bt)
         set_tests_properties(tst_Ed3kTorrentJoin PROPERTIES TIMEOUT 240)
+        # candidate files: right and wrong ones of every network, recovery from the wrong
+        emule_add_test(tst_Ed3kCandidates FOLDER "Ed3k" LIBRARIES eMule::Ed3k eMule::Bt)
+        set_tests_properties(tst_Ed3kCandidates PROPERTIES TIMEOUT 600)
+        # candidates on the real networks (EMULE_CANDIDATE_LIVE=1 and more in .env)
+        if(TARGET emulecored)
+            emule_add_test(tst_Ed3kCandidatesLive FOLDER "Ed3k" LIBRARIES eMule::Ed3k eMule::Bt)
+            add_dependencies(tst_Ed3kCandidatesLive emulecored)
+            target_compile_definitions(tst_Ed3kCandidatesLive PRIVATE EMULECORED_PATH=$<TARGET_FILE:emulecored>)
+            set_tests_properties(tst_Ed3kCandidatesLive PROPERTIES LABELS "live" TIMEOUT 6000)
+            set_property(TEST tst_Ed3kCandidatesLive APPEND PROPERTY ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=3000000")
+        endif()
     endif()
 endif()
 
 # Usenet (NNTP) module
 emule_add_test(tst_UsenetSmoke FOLDER "Usenet" LIBRARIES eMule::Usenet)
-emule_add_test(tst_NntpSocket  FOLDER "Usenet" LIBRARIES eMule::Usenet)
+emule_add_test(tst_NntpSocket  FOLDER "Usenet" LIBRARIES eMule::Usenet OpenSSL::Crypto)
 emule_add_test(tst_NntpServerPool FOLDER "Usenet" LIBRARIES eMule::Usenet)
 emule_add_test(tst_UsenetPrefs FOLDER "Usenet" LIBRARIES eMule::Usenet yaml-cpp::yaml-cpp)
 emule_add_test(tst_UsenetYenc FOLDER "Usenet" LIBRARIES eMule::Usenet)
@@ -765,6 +804,8 @@ emule_add_test(tst_UsenetHistory FOLDER "Usenet" LIBRARIES eMule::Usenet yaml-cp
 emule_add_test(tst_UsenetBandwidthSplit FOLDER "Usenet" LIBRARIES eMule::Usenet)
 # eD2K/Usenet/BitTorrent share of the global limits: pure arithmetic.
 emule_add_test(tst_BandwidthSplit FOLDER "Transfer")
+# eD2K + ed3k upload queues merged into one estimated order: pure arithmetic.
+emule_add_test(tst_QueuePositions FOLDER "Transfer")
 # emule-qt.org port test API (BitTorrent, ed3k): URL, reply, ed3k merge. No network.
 emule_add_test(tst_PortTestApi FOLDER "Net")
 
@@ -912,6 +953,7 @@ emule_add_test(tst_UsenetArchiveEntryDialog FOLDER "Gui"
             "${CMAKE_SOURCE_DIR}/src/gui/app/SkinColors.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/UsenetArchiveEntryDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/RememberedSizeDialog.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/dialogs/FitDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/utils/FileTypeIcons.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/utils/DialogSizing.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/controls/ContentScrollArea.cpp"
@@ -929,6 +971,7 @@ emule_add_test(tst_MassRenameDialog FOLDER "Gui"
     SOURCES tst_MassRenameDialog.cpp
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/MassRenameDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/RememberedSizeDialog.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/dialogs/FitDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/SimpleCleanupDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/utils/DialogSizing.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/controls/ContentScrollArea.cpp"
@@ -949,6 +992,7 @@ emule_add_test(tst_Ed3kSetsDialog FOLDER "Gui"
             "${CMAKE_SOURCE_DIR}/src/gui/app/SkinColors.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/utils/Appearance.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/RememberedSizeDialog.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/dialogs/FitDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/app/UiState.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/utils/DialogSizing.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/controls/ContentScrollArea.cpp"
@@ -960,6 +1004,22 @@ target_include_directories(tst_Ed3kSetsDialog PRIVATE
 target_link_libraries(tst_Ed3kSetsDialog PRIVATE
     eMule::Core eMule::Ipc Qt6::Widgets)
 
+# hoster proxy: the Proxy cache node's rows and menu (proxy.md §10.1)
+emule_add_test(tst_Ed3kProxyCacheView FOLDER "Gui"
+    SOURCES tst_Ed3kProxyCacheView.cpp
+            "${CMAKE_SOURCE_DIR}/src/gui/panels/Ed3kProxyCacheView.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/app/SkinColors.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/utils/Appearance.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/app/UiState.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/utils/MenuUtils.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/app/IpcClient.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/app/KnownCores.cpp")
+target_include_directories(tst_Ed3kProxyCacheView PRIVATE
+    "${CMAKE_SOURCE_DIR}/src/gui"
+    "${CMAKE_CURRENT_SOURCE_DIR}/stubs")
+target_link_libraries(tst_Ed3kProxyCacheView PRIVATE
+    eMule::Core eMule::Ipc Qt6::Widgets)
+
 # My ed3k Sets in the GUI (batch 15): the Create ed3k Set dialog and the set rows with their menu
 emule_add_test(tst_Ed3kOwnSetDialog FOLDER "Gui"
     SOURCES tst_Ed3kOwnSetDialog.cpp
@@ -969,6 +1029,7 @@ emule_add_test(tst_Ed3kOwnSetDialog FOLDER "Gui"
             "${CMAKE_SOURCE_DIR}/src/gui/utils/Appearance.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/Ed3kSellDialogs.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/RememberedSizeDialog.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/dialogs/FitDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/app/UiState.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/utils/DialogSizing.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/utils/MenuUtils.cpp"
@@ -1000,7 +1061,13 @@ emule_add_test(tst_UsenetDetailsDialog FOLDER "Gui"
             "${CMAKE_SOURCE_DIR}/src/gui/app/SkinColors.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/utils/Appearance.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/UsenetDetailsDialog.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/dialogs/ArchivePreviewPage.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/dialogs/ArchivePreviewPanel.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/utils/ListActivation.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/utils/IpcFeedback.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/dialogs/FindInListDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/RememberedSizeDialog.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/dialogs/FitDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/controls/UsenetQueueModel.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/controls/UsenetFileCheckList.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/controls/FileCheckButtons.cpp"
@@ -1075,6 +1142,7 @@ if(EMULE_BITTORRENT)
                 "${CMAKE_SOURCE_DIR}/src/gui/controls/TorrentOptionsForm.cpp"
                 "${CMAKE_SOURCE_DIR}/src/gui/dialogs/DetailDialog.cpp"
                 "${CMAKE_SOURCE_DIR}/src/gui/dialogs/RememberedSizeDialog.cpp"
+                "${CMAKE_SOURCE_DIR}/src/gui/dialogs/FitDialog.cpp"
                 # DetailDialog opens client sheets and reports IPC failures
                 "${CMAKE_SOURCE_DIR}/src/gui/dialogs/ClientDetailDialog.cpp"
                 "${CMAKE_SOURCE_DIR}/src/gui/utils/IpcFeedback.cpp"
@@ -1141,6 +1209,25 @@ target_include_directories(tst_ClientSelection PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/stubs")
 target_link_libraries(tst_ClientSelection PRIVATE
     eMule::Core eMule::Ipc Qt6::Widgets)
+
+# The Forwarding list (ed3k hop traffic) and the buddy icon of the client lists.
+emule_add_test(tst_ForwardingList FOLDER "Gui"
+    SOURCES tst_ForwardingList.cpp
+            "${CMAKE_SOURCE_DIR}/src/gui/app/SkinColors.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/utils/Appearance.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/controls/ClientListModel.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/controls/ForwardingListModel.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/utils/ClientIcons.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/utils/CountryFlags.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/utils/PriorityText.cpp"
+            "${CMAKE_SOURCE_DIR}/resources/emuleqt.qrc"
+            "${CMAKE_SOURCE_DIR}/resources/flags.qrc")
+target_include_directories(tst_ForwardingList PRIVATE
+    "${CMAKE_SOURCE_DIR}/src/gui"
+    "${CMAKE_SOURCE_DIR}/src/core"
+    "${CMAKE_CURRENT_SOURCE_DIR}/stubs")
+target_link_libraries(tst_ForwardingList PRIVATE
+    eMule::Core eMule::Ipc Qt6::Widgets Qt6::Test)
 
 # Any list (Kad contacts, friends, IRC nicks, ...): removing the current row
 # selects nothing else, as MFC DeleteItem.
@@ -1252,6 +1339,7 @@ emule_add_test(tst_MetaResultDetailDialog FOLDER "Gui"
             "${CMAKE_SOURCE_DIR}/src/gui/controls/FileCheckButtons.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/DetailDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/RememberedSizeDialog.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/dialogs/FitDialog.cpp"
             # DetailDialog opens client sheets and reports IPC failures
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/ClientDetailDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/utils/IpcFeedback.cpp"
@@ -1279,6 +1367,7 @@ emule_add_test(tst_MetaSearchGui FOLDER "Gui"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/WebLinksDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/controls/FileCheckButtons.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/RememberedSizeDialog.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/dialogs/FitDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/utils/Ed2kLinkImporter.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/utils/TorrentLinks.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/utils/HttpCacheLinkImporter.cpp"
@@ -1313,6 +1402,7 @@ emule_add_test(tst_IPFilterDialog FOLDER "Gui"
             "${CMAKE_SOURCE_DIR}/src/gui/app/SkinColors.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/utils/Appearance.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/RememberedSizeDialog.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/dialogs/FitDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/utils/DialogSizing.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/utils/StatusBarNotifier.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/controls/ContentScrollArea.cpp"
@@ -1339,6 +1429,9 @@ if(EMULE_HOSTER_JD)
                 "${CMAKE_SOURCE_DIR}/src/gui/app/SkinColors.cpp"
                 "${CMAKE_SOURCE_DIR}/src/gui/utils/FileTypeIcons.cpp"
                 "${CMAKE_SOURCE_DIR}/src/gui/utils/ListActivation.cpp"
+                "${CMAKE_SOURCE_DIR}/src/gui/dialogs/FitDialog.cpp"
+                "${CMAKE_SOURCE_DIR}/src/gui/controls/ContentScrollArea.cpp"
+                "${CMAKE_SOURCE_DIR}/src/gui/utils/DialogSizing.cpp"
                 "${CMAKE_SOURCE_DIR}/src/gui/dialogs/FindInListDialog.cpp"
                 "${CMAKE_SOURCE_DIR}/src/gui/utils/MenuUtils.cpp"
                 "${CMAKE_SOURCE_DIR}/src/gui/app/UiState.cpp"
@@ -1401,6 +1494,7 @@ emule_add_test(tst_CategoryDialog FOLDER "Gui"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/AddFriendDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/NetworkInfoDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/RememberedSizeDialog.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/dialogs/FitDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/app/IpcClient.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/app/KnownCores.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/utils/DialogSizing.cpp"
@@ -1418,6 +1512,7 @@ emule_add_test(tst_CoreConnectScript FOLDER "Gui"
             "${CMAKE_SOURCE_DIR}/src/gui/utils/CoreConnectScript.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/CoreScriptDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/RememberedSizeDialog.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/dialogs/FitDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/utils/DialogSizing.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/controls/ContentScrollArea.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/app/UiState.cpp")
@@ -1441,6 +1536,7 @@ emule_add_test(tst_OptionsDialogSizing FOLDER "Gui"
             "${CMAKE_SOURCE_DIR}/src/gui/utils/CoreConnectScript.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/OptionsSearch.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/RememberedSizeDialog.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/dialogs/FitDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/Ed3kOptionsPages.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/controls/HosterCombo.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/utils/HosterIcons.cpp"
@@ -1644,6 +1740,9 @@ emule_add_test(tst_CommentsPanel FOLDER "Gui"
             "${CMAKE_SOURCE_DIR}/src/gui/utils/RatingIcons.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/utils/FileTypeIcons.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/utils/ListActivation.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/dialogs/FitDialog.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/controls/ContentScrollArea.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/utils/DialogSizing.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/FindInListDialog.cpp"
             "${CMAKE_SOURCE_DIR}/resources/emuleqt.qrc")
 target_include_directories(tst_CommentsPanel PRIVATE
@@ -1659,6 +1758,7 @@ emule_add_test(tst_FileDetailDialog FOLDER "Gui"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/FileDetailDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/DetailDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/RememberedSizeDialog.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/dialogs/FitDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/ClientDetailDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/CommentsPanel.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/CommentEditPanel.cpp"
@@ -1691,9 +1791,11 @@ emule_add_test(tst_SmallScreenDialogs FOLDER "Gui"
             "${CMAKE_SOURCE_DIR}/src/gui/app/SkinColors.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/AddFriendDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/AddSourceDialog.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/dialogs/ArchivePreviewPage.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/ArchivePreviewPanel.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/BugReportDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/RememberedSizeDialog.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/dialogs/FitDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/FirstStartWizard.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/MetaAccountDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/OptionsDialog.cpp"
@@ -1713,6 +1815,10 @@ emule_add_test(tst_SmallScreenDialogs FOLDER "Gui"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/Ed3kHidingGroup.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/app/Ed3kNameOpener.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/app/Ed3kLinkActions.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/dialogs/TorrentCreatorDialog.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/controls/CheckComboBox.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/dialogs/FolderPickerDialog.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/utils/FolderLister.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/ToolbarCustomizeDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/controls/AccordionSidebar.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/controls/LogTextView.cpp"
@@ -1798,6 +1904,9 @@ target_link_libraries(tst_LogWidget PRIVATE eMule::Core Qt6::Widgets)
 emule_add_test(tst_ListKeys FOLDER "Gui"
     SOURCES tst_ListKeys.cpp
             "${CMAKE_SOURCE_DIR}/src/gui/utils/ListActivation.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/dialogs/FitDialog.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/controls/ContentScrollArea.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/utils/DialogSizing.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/FindInListDialog.cpp")
 target_include_directories(tst_ListKeys PRIVATE
     "${CMAKE_SOURCE_DIR}/src/gui"

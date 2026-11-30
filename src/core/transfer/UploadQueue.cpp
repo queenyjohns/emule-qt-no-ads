@@ -281,10 +281,10 @@ int UploadQueue::waitingPosition(const UpDownClient* client) const
     if (!isOnUploadQueue(client))
         return 0;
 
-    uint64 myScore = client->score(false);
+    uint64 myScore = client->queueScore();
     int rank = 1;
     for (const auto* other : m_waitingList) {
-        if (other->score(false) > myScore)
+        if (other->queueScore() > myScore)
             ++rank;
     }
     return rank;
@@ -391,6 +391,7 @@ UpDownClient* UploadQueue::findBestClientInQueue()
     int callbackable = 0;
 
     purgeStaleWaiters(curTick);
+    const bool powerCapped = powerShareCapped(curTick);
 
     for (auto it = m_waitingList.begin(); it != m_waitingList.end(); ) {
         UpDownClient* cur = *it;
@@ -399,15 +400,7 @@ UpDownClient* UploadQueue::findBestClientInQueue()
         // anyway, so telling it our new IPv6 costs no extra wakeup.
         cur->flushPendingIPChange();
 
-        // Just lost a slot for taking nothing from it: not its turn again yet.
-        if (isSlotCoolingDown(cur, curTick)) {
-            ++it;
-            continue;
-        }
-
-        // ClientAnalyzer: our last uploads to it failed in a row; a slot only while it is
-        // connected, so the next session has a chance (eMuleFuture UploadQueue.cpp:274).
-        if (cur->analyzerWantsLiveSocket() && !(cur->socket() && cur->socket()->isConnected())) {
+        if (!mayTakeSlot(cur, curTick) || (powerCapped && cur->inPowerShareLane())) {
             ++it;
             continue;
         }
@@ -417,7 +410,7 @@ UpDownClient* UploadQueue::findBestClientInQueue()
         // tryToConnect() will dial a v6-reachable peer whose IPv4 side is Low-ID, so the
         // bare hasLowID() test used to hold exactly those peers back from a slot they could
         // have taken.
-        const uint64 curScore = cur->score(false);
+        const uint64 curScore = cur->queueScore();
         const bool connectable = cur->isReachableForSlot();
 
         if (connectable) {
@@ -476,10 +469,39 @@ UpDownClient* UploadQueue::findBestClientInQueue()
 
     // Alternate only when both families actually have a candidate — otherwise fall
     // through to the plain best, so a slot is never held back for an absent family.
-    if (thePrefs.separateIPv6Queue() && bestV4 && bestV6)
+    // Within one lane only: PowerShare goes first whatever the family.
+    if (thePrefs.separateIPv6Queue() && bestV4 && bestV6
+        && bestV4->inPowerShareLane() == bestV6->inPowerShareLane())
         return m_lastSlotWasIPv6 ? bestV4 : bestV6;
 
     return newClient;
+}
+
+bool UploadQueue::mayTakeSlot(const UpDownClient* client, uint64 curTick) const
+{
+    // Just lost a slot for taking nothing from it: not its turn again yet.
+    if (isSlotCoolingDown(client, curTick))
+        return false;
+    // ClientAnalyzer: our last uploads to it failed in a row; a slot only while it is
+    // connected, so the next session has a chance (eMuleFuture UploadQueue.cpp:274).
+    return !client->analyzerWantsLiveSocket() || (client->socket() && client->socket()->isConnected());
+}
+
+bool UploadQueue::powerShareCapped(uint64 curTick) const
+{
+    const auto held = std::ranges::count_if(m_uploadingList,
+                                            [](const UpDownClient* c) { return c->inPowerShareLane(); });
+    if (held == 0)
+        return false;
+    const auto total = static_cast<std::ptrdiff_t>(m_uploadingList.size()) + 1;   // with the slot to give
+    const auto allowed = std::clamp<std::ptrdiff_t>(
+        total * static_cast<std::ptrdiff_t>(thePrefs.powerShareSlotPercent()) / 100, 1, total - 1);
+    if (held < allowed)
+        return false;
+    // Only for someone: no slot stays empty over it
+    return std::ranges::any_of(m_waitingList, [&](const UpDownClient* c) {
+        return !c->inPowerShareLane() && mayTakeSlot(c, curTick) && c->isReachableForSlot() && c->score(false) > 0;
+    });
 }
 
 // ===========================================================================
@@ -510,26 +532,18 @@ bool UploadQueue::acceptNewClient(int curUploadSlots, uint32 datarate) const
         return false;
 
     uint32 tgtRate = targetClientDataRate(false);
-    uint32 minTgtRate = targetClientDataRate(true);
 
-    if (static_cast<uint32>(curUploadSlots) >= datarate / minTgtRate)
+    if (slotRateRefuses(curUploadSlots, datarate) && !targetRateSlotsOpen(getTickCount()))
         return false;
     // MFC lets UNLIMITED * 1024 wrap and relies on the ~1.4M result being out of reach
     // (srchybrid/UploadQueue.cpp:410); say it outright instead.
     if (maxSpeed != UNLIMITED && static_cast<uint32>(curUploadSlots) >= maxSpeed * 1024 / tgtRate)
         return false;
 
-    // An unlimited limit is still bounded by the configured line capacity — MFC
-    // srchybrid/UploadQueue.cpp:413-416. There MaxGraphUploadRate uses UNLIMITED for
-    // "capacity unknown" and falls back to an estimate; here that state is 0, and there
-    // is no maxGraphUploadRateEstimated to fall back to, so 0 simply means "no cap".
-    return maxSpeed != UNLIMITED
-        // Unreachable when USS is on: the cap is then getUpload()/1024, which cannot reach
-        // UINT32_MAX, so the disjunct above has already returned. Kept for MFC fidelity —
-        // srchybrid/UploadQueue.cpp:414 carries the same redundant test.
-        || thePrefs.isDynUpEnabled()
-        || thePrefs.maxGraphUploadRate() == 0
-        || static_cast<uint32>(curUploadSlots) < thePrefs.maxGraphUploadRate() * 1024 / tgtRate;
+    // MFC's capacity test for an unlimited line (srchybrid/UploadQueue.cpp:413-416): an entered
+    // capacity is in maxSpeed already (uploadLineKB), this is for the shipped default
+    const uint32 capacity = thePrefs.maxGraphUploadRate();
+    return maxSpeed != UNLIMITED || capacity == 0 || static_cast<uint32>(curUploadSlots) < capacity * 1024 / tgtRate;
 }
 
 // ===========================================================================
@@ -551,6 +565,13 @@ bool UploadQueue::forceNewClient(bool allowEmptyWaitingQueue)
 
     if (!acceptNewClient())
         return underfillAllowsSlot(curTick);
+
+    // Past the rate test only thanks to targetRateSlotsOpen(): one per second at any rate,
+    // a new slot needs time to show in it
+    if (curTick < m_lastStartUpload + SEC2MS(1)
+        && slotRateRefuses(curUploadSlots + m_foreignSlots, m_datarate)
+        && targetRateSlotsOpen(curTick))
+        return false;
 
     // USS veto — after the minimum slots, as MFC
     if (theApp.lastCommonRouteFinder && thePrefs.isDynUpEnabled()
@@ -917,6 +938,8 @@ bool UploadQueue::queueLimitRejects(const UpDownClient* client)
     // is m_Friend != NULL, which is friendPtr() here.
     if (client->friendPtr() && client->friendSlot())
         return false;
+    if (client->inPowerShareLane())
+        return false;
 
     // ...and so does anyone wanting a higher-priority file, or carrying better credits,
     // than the average client already waiting.
@@ -1253,7 +1276,10 @@ bool UploadQueue::checkForTimeOver(const UpDownClient* client)
     // GetScore(sysvalue, isdownloading): the system value zeroes a peer we cannot reach, and
     // the downloading flag freezes this client's base at the moment its slot went live, so a
     // long-running upload cannot outgrow the queue behind it.
-    if (client->score(true, true) < m_maxScore) {
+    //
+    // Within its lane: raw scores across lanes would have PowerShare waiters kick every
+    // normal upload, and normal waiters kick PowerShare ones that get the slot right back.
+    if (client->score(true, true) < (client->inPowerShareLane() ? m_maxPowerShareScore : m_maxScore)) {
         const uint64 curTick = getTickCount();
         if (curTick >= m_removedClientByScore) {
             if (thePrefs.logUlDlEvents()) {
@@ -1290,10 +1316,10 @@ void UploadQueue::updateMaxClientScore(bool force)
     m_lastCalculatedMaxScore = curTick;
 
     m_maxScore = 0;
+    m_maxPowerShareScore = 0;
     for (const auto* cur : m_waitingList) {
-        const uint64 score = cur->score(true, false);
-        if (score > m_maxScore)
-            m_maxScore = score;
+        uint64& best = cur->inPowerShareLane() ? m_maxPowerShareScore : m_maxScore;
+        best = std::max(best, cur->score(true, false));
     }
 }
 
@@ -1301,9 +1327,8 @@ void UploadQueue::updateMaxClientScore(bool force)
 // updateActiveClientsInfo — MFC CUploadQueue::UpdateActiveClientsInfo
 // ===========================================================================
 
-/// USS on → the finder's live limit; USS off → thePrefs.maxUploadLimit(), which maps
-/// eMuleQt's "no limit" (a raw 0) onto the UNLIMITED sentinel every MFC-derived
-/// comparison expects.
+/// USS on → the finder's live limit; USS off → thePrefs.uploadLineKB(): the limit, else
+/// the line capacity, else the UNLIMITED sentinel every MFC-derived comparison expects.
 ///
 /// Unlike MFC (srchybrid/UploadQueue.cpp:405) the finder pointer is null-checked — it is
 /// only constructed by CoreSession, so anything driving the queue without one falls back
@@ -1313,7 +1338,7 @@ uint32 UploadQueue::lineCapKB()
     if (thePrefs.isDynUpEnabled() && theApp.lastCommonRouteFinder
         && !theApp.lastCommonRouteFinder->hasGivenUp())
         return theApp.lastCommonRouteFinder->getUpload() / 1024;
-    return thePrefs.maxUploadLimit();
+    return thePrefs.uploadLineKB();
 }
 
 uint32 UploadQueue::datarateOver(uint32 windowMs) const
@@ -1803,6 +1828,21 @@ const uint8* UploadQueue::servedFileId(const UpDownClient* client)
 {
     return client->blockRequests().empty() ? client->reqUpFileId()
                                            : client->blockRequests().front()->fileID.data();
+}
+
+bool UploadQueue::slotRateRefuses(int curUploadSlots, uint32 datarate) const
+{
+    return static_cast<uint32>(std::max(curUploadSlots, 0)) >= datarate / targetClientDataRate(true);
+}
+
+// Not MFC: its target is 3-25 KB/s, which slow peers reach. With a user target (12-256) a few
+// slow ones held the count at the floor for good, e.g. 4 of 13 slots at 113 of 3500 KB/s.
+// Limit / target stays the maximum.
+bool UploadQueue::targetRateSlotsOpen(uint64 curTick) const
+{
+    if (thePrefs.uploadSlotTargetRate() == 0 || thePrefs.isDynUpEnabled() || uploadCapKB() == UNLIMITED)
+        return false;
+    return m_underfillSince != 0 && curTick >= m_underfillSince + kUnderfillSlotMs;
 }
 
 bool UploadQueue::underfillHasRoom() const

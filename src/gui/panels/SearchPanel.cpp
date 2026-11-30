@@ -267,6 +267,7 @@ void SearchPanel::setDownloadModel(DownloadListModel* model)
 void SearchPanel::applyDisplayOptions()
 {
     m_resultView->applyExtColumns(thePrefs.showExtControls());
+    m_feedsBtn->setVisible(thePrefs.showExtControls());
 }
 
 void SearchPanel::setEd3kMethodVisible(bool visible)
@@ -484,7 +485,7 @@ QWidget* SearchPanel::createSearchBar()
     nameRow->addWidget(m_nameEdit, 1);
     grid->addLayout(nameRow, 0, 0);
 
-    // Row 1: Type + Method + Reset
+    // Row 1: Type + Method + Reset + Feeds
     auto* typeRow = new QHBoxLayout;
     typeRow->setSpacing(4);
     typeRow->addWidget(new QLabel(tr("Type:"), container));
@@ -526,9 +527,15 @@ QWidget* SearchPanel::createSearchBar()
         m_showKadCheck->setChecked(true);
         m_showTorrentCheck->setChecked(true);
         m_showWebCheck->setChecked(true);
+        m_completeOnlyCheck->setChecked(false);
         m_hideRelatedCheck->setChecked(true);
     });
     typeRow->addWidget(m_resetBtn);
+    m_feedsBtn = new QPushButton(tr("Feeds"), container);
+    m_feedsBtn->setToolTip(tr("Open the RSS feed options"));
+    m_feedsBtn->setVisible(thePrefs.showExtControls());   // advanced mode only
+    connect(m_feedsBtn, &QPushButton::clicked, this, &SearchPanel::feedOptionsRequested);
+    typeRow->addWidget(m_feedsBtn);
 
     typeRow->addStretch();
     grid->addLayout(typeRow, 1, 0);
@@ -560,6 +567,13 @@ QWidget* SearchPanel::createSearchBar()
     m_showWebCheck = addNetworkCheck(tr("Web results"), QStringLiteral(":/icons/Web.ico"),
                                      theUiState.searchShowWeb(), true);
     setTorrentSearchVisible(thePrefs.btEnabled());
+    m_completeOnlyCheck = new QCheckBox(tr("Complete files only"), container);
+    m_completeOnlyCheck->setChecked(theUiState.searchCompleteOnly());
+    m_completeOnlyCheck->setToolTip(tr("Hide files that nobody shares completely: no complete source, or a "
+                                       "torrent without seeders. On Kad the count is what publishers last "
+                                       "reported. Usenet and web results have no sources and stay."));
+    networkRow->addWidget(m_completeOnlyCheck);
+    connect(m_completeOnlyCheck, &QCheckBox::toggled, this, &SearchPanel::onNetworkFilterChanged);
     // A torrent, NZB or web page comes with every file in it, matching or not
     m_hideRelatedCheck = new QCheckBox(tr("Hide related folder content"), container);
     m_hideRelatedCheck->setChecked(theUiState.searchHideRelatedContent());
@@ -961,6 +975,45 @@ int SearchTab::resultCount() const
     return model ? model->resultCount() : 0;
 }
 
+void SearchPanel::showIndexerFeed(const QString& name)
+{
+    if (!m_ipc || !m_ipc->isConnected() || name.isEmpty())
+        return;
+
+    IpcMessage msg(IpcMsgType::ShowIndexerFeed);
+    msg.append(name);
+    m_ipc->sendRequest(std::move(msg), [this, name](const IpcMessage& resp) {
+        if (!resp.isValid())
+            return;
+        if (!resp.fieldBool(0)) {
+            AsyncMessageBox::warning(this, tr("Feeds"), resp.fieldString(1).isEmpty()
+                                         ? tr("\"%1\" could not be shown.").arg(name) : resp.fieldString(1));
+            return;
+        }
+        const auto old = std::ranges::find_if(m_tabs, [&name](const SearchTab& t) {
+            return t.isIndexer() && t.request.feedName.compare(name, Qt::CaseInsensitive) == 0;
+        });
+        if (old != m_tabs.end())
+            closeSearch(static_cast<int>(old - m_tabs.begin()));
+
+        SearchTab tab;
+        tab.searchID = static_cast<uint32_t>(resp.fieldInt(1));
+        tab.title = name;
+        tab.method = static_cast<int>(resp.fieldBool(2) ? SearchType::TorrentIndexer
+                                                        : SearchType::UsenetIndexer);
+        tab.request.method = tab.method;
+        tab.request.feedName = name;
+        tab.indexerModel = new IndexerResultsModel(this);
+        m_tabBar->setCurrentIndex(addResultTab(std::move(tab)));
+
+        if (resp.fieldInt(3) == 0) {
+            const QString error = resp.fieldString(4);
+            StatusBarNotifier::post(error.isEmpty() ? tr("Checking \"%1\"…").arg(name)
+                                                    : argStr(error), 5000);
+        }
+    });
+}
+
 // ---------------------------------------------------------------------------
 // Indexer search — the shared newznab client
 //
@@ -1129,10 +1182,24 @@ void SearchPanel::onIndexerResultsPush(const IpcMessage& msg)
 
     // Append rather than reset: rows arrive per indexer, and a reset on every
     // batch would throw away the user's selection each time another one replied.
+    const bool firstRows = tab->indexerModel->resultCount() == 0 && !rows.empty();
     tab->indexerModel->addResults(rows);
     scheduleSaveSearches();
 
     const int tabIndex = int(tab - m_tabs.data());
+    // A feed shown while empty did not know yet what it lists: columns and icon follow the rows
+    if (firstRows && !tab->request.feedName.isEmpty()) {
+        const auto usenet = std::ranges::count_if(rows, &IndexerResultRow::isUsenet);
+        const auto method = static_cast<int>(usenet * 2 < static_cast<qsizetype>(rows.size())
+                                                 ? SearchType::TorrentIndexer : SearchType::UsenetIndexer);
+        if (tab->method != method) {
+            tab->method = method;
+            tab->request.method = method;
+            m_tabBar->setTabIcon(tabIndex, tabIcon(*tab));
+            if (tabIndex == m_tabBar->currentIndex())
+                switchToTab(tabIndex);
+        }
+    }
     m_tabBar->setTabText(tabIndex, tabLabel(*tab));
     if (tabIndex == m_tabBar->currentIndex()) {
         m_statusLabel->setText(QStringLiteral("%1 results")
@@ -1165,6 +1232,8 @@ void SearchPanel::onIndexerFinishedPush(const IpcMessage& msg)
 
     tab->finished = true;
     m_cancelBtn->setEnabled(false);
+    if (!tab->request.feedName.isEmpty())
+        refreshUsenetKnownTypes();   // rows kept for days: mark what came meanwhile
 
     // An error here is per-indexer and rarely fatal — with three configured, one
     // being down still leaves two thirds of the results — so it goes to the
@@ -1387,6 +1456,7 @@ void SearchPanel::onNetworkFilterChanged()
 {
     theUiState.setSearchShowNetworks(m_showUsenetCheck->isChecked(), m_showKadCheck->isChecked(),
                                      m_showTorrentCheck->isChecked(), m_showWebCheck->isChecked());
+    theUiState.setSearchCompleteOnly(m_completeOnlyCheck->isChecked());
     theUiState.setSearchHideRelatedContent(m_hideRelatedCheck->isChecked());
     for (SearchTab& tab : m_tabs)
         applyNetworkFilter(tab);
@@ -1426,8 +1496,8 @@ void SearchPanel::onTabDoubleClicked(int index)
     if (index < 0 || index >= static_cast<int>(m_tabs.size()))
         return;
     const SearchTab& tab = m_tabs[static_cast<size_t>(index)];
-    // a peer's file list was not a search: MFC leaves the form wiped
-    if (tab.clientSharedFiles) {
+    // a peer's file list was not a search: MFC leaves the form wiped. Nor is a feed
+    if (tab.clientSharedFiles || !tab.request.feedName.isEmpty()) {
         applyRequestToUi(SearchRequest{});
         return;
     }
@@ -2999,6 +3069,8 @@ void SearchPanel::saveSearches()
     // cache by id.
     QJsonArray searchesArr;
     for (const auto& tab : m_tabs) {
+        if (!tab.request.feedName.isEmpty())
+            continue;   // the core keeps the rows: Show Feed lists them again
         QJsonObject searchObj;
         searchObj[QStringLiteral("title")] = tab.title;
         searchObj[QStringLiteral("method")] = tab.method;
@@ -3746,6 +3818,10 @@ void SearchPanel::updateNetworkChecks()
     const bool blends = uses(canBlendMetaSearch);
     for (QCheckBox* c : {m_showUsenetCheck, m_showKadCheck, m_showTorrentCheck, m_showWebCheck})
         c->setEnabled(blends);
+    // a Usenet release has no sources
+    m_completeOnlyCheck->setEnabled(uses([](SearchType t) {
+        return t != SearchType::UsenetIndexer && t != SearchType::MetaUsenet;
+    }));
     // release files come from server catalogues only
     m_hideRelatedCheck->setEnabled(blends || uses(isMetaSearchType));
 }
@@ -3775,6 +3851,7 @@ void SearchPanel::applyNetworkFilter(SearchTab& tab)
         filter.web = m_showWebCheck->isChecked();
     }
     filter.ed3kHidden = tab.showEd3kHidden;
+    filter.completeOnly = m_completeOnlyCheck && m_completeOnlyCheck->isChecked();
     filter.hideRelatedContent = m_hideRelatedCheck && m_hideRelatedCheck->isChecked();
     proxy->setKeywords(SearchResultsProxy::keywordsOf(tab.request.expression));
     proxy->setNetworkFilter(filter);

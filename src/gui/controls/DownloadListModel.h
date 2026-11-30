@@ -8,6 +8,7 @@
 
 #include "controls/CategoryFilterProxy.h"
 #include "controls/SortableItems.h"
+#include "utils/ClientIcons.h"
 
 #include <QAbstractItemModel>
 #include <QByteArray>
@@ -68,6 +69,7 @@ struct SourceRow {
     int fileRating = 0;
     QStringList a4afFiles;
     bool isUrl = false;
+    BuddyRole buddy = BuddyRole::None;   ///< Kad buddy / ed3k relay link: third icon
     bool noViewShared = false;      ///< peer refuses "View Shared Files"
     bool ed3k = false;              ///< an ed3k node (userHash: "ed3k:[anon:]<node>"), no eD2K client
     bool ed3kAnon = false;          ///< ed3k: runs on our anonymous key (hops.md §1)
@@ -174,6 +176,7 @@ struct DownloadRow {
     QStringList ed3kAliases;   ///< ed3k: other names of the root known here (ed3kAliasText lines)
     QStringList ed3kAliasNets; ///< ed3k: their networks ("ed2k", "torrent", ...): Networks column
     int ed3kWebDropped = 0;    ///< ed3k: HTTP sources not used under the anonymous key (hops.md §1)
+    bool ed3kWaitingHashes = false;   ///< ed3k: sources answered, none gave the block hashes yet
     /// single transfer mode: a torrent/usenet/hoster job joined with ed3k ("torrent", "usenet",
     /// "hoster"; hash = "<tag>|<owner>"), its own network acts; empty: an ed3k root
     QString ed3kNetwork;

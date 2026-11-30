@@ -245,6 +245,14 @@ public:
         scheduleSave();
     }
 
+    /// Display › Date format (DateFormatMode): 0 OS locale, 1 language locale, 2 ISO (#250)
+    [[nodiscard]] int dateFormat() const { return m_dateFormat; }
+    void setDateFormat(int mode)
+    {
+        m_dateFormat = mode;
+        scheduleSave();
+    }
+
     /// MiniMule closes itself three seconds after the pointer left it. Off, as in MFC,
     /// where it is the hidden "MiniMuleAutoClose" key (MiniMule.cpp:115). No option
     /// page offers it; set it in uistate.yml.
@@ -457,6 +465,15 @@ public:
         m_hosterFilter = filter;
         scheduleSave();
     }
+    /// Shared Files: the network filter (SharedFilesSortProxy::NetworkFilter).
+    [[nodiscard]] int sharedNetworkFilter() const { return m_sharedNetworkFilter; }
+    void setSharedNetworkFilter(int filter)
+    {
+        if (m_sharedNetworkFilter == filter)
+            return;
+        m_sharedNetworkFilter = filter;
+        scheduleSave();
+    }
     [[nodiscard]] int torrentPaneTab() const { return m_torrentPaneTab; }
     void setTorrentPaneTab(int tab)
     {
@@ -487,6 +504,15 @@ public:
         if (m_searchHideRelatedContent == on)
             return;
         m_searchHideRelatedContent = on;
+        scheduleSave();
+    }
+    /// Search list: hide files nobody is known to have whole.
+    [[nodiscard]] bool searchCompleteOnly() const { return m_searchCompleteOnly; }
+    void setSearchCompleteOnly(bool on)
+    {
+        if (m_searchCompleteOnly == on)
+            return;
+        m_searchCompleteOnly = on;
         scheduleSave();
     }
     void setSearchShowNetworks(bool usenet, bool kad, bool torrent, bool web)
@@ -588,6 +614,7 @@ private:
     int m_torrentPaneTab = 0;
     int m_kadNetworkTab = 1;
     int m_hosterFilter = 0;
+    int m_sharedNetworkFilter = 0;
     QList<int> m_statsGraphSplitSizes;
     int  m_windowWidth     = 0;
     int  m_windowHeight    = 0;
@@ -607,6 +634,7 @@ private:
     bool m_miniMuleAutoClose = false;
     bool m_firstStartWizardDone = false;
     std::optional<QString> m_language;   // unset = take preferences.yml's
+    int m_dateFormat = 0;
     int m_startCount = 0;
     bool m_lowIdHintDisabled = false;
     bool m_showCountryFlags = true;
@@ -632,6 +660,7 @@ private:
     bool m_searchShowTorrent = true;
     bool m_searchShowWeb = true;
     bool m_searchHideRelatedContent = true;
+    bool m_searchCompleteOnly = false;
     int  m_searchLastMethod = -1;     ///< -1 = never saved
     QStringList m_searchHistory;
     int  m_transferTopView = -1;      ///< -1 = never saved

@@ -27,6 +27,7 @@
 
 #include "ipc/CborSerializers.h"
 #include "transfer/ImportParts.h"
+#include "transfer/LocalCopyScan.h"
 #include "nntp/NntpSocket.h"
 #include "UsenetSession.h"
 #include "IndexerCapsStore.h"
@@ -119,6 +120,8 @@
 #include "stats/StatsSnapshot.h"
 #include "transfer/DownloadQueue.h"
 #include "transfer/Scheduler.h"
+#include "transfer/QueuePositions.h"
+#include "transfer/PowerShare.h"
 #include "transfer/UploadQueue.h"
 #include "utils/FolderList.h"
 #include "utils/PathUtils.h"
@@ -166,7 +169,76 @@ void offCoreThread(IpcClientHandler* handler, Work work, Reply reply)
     });
 }
 
+/// GetUploads: `nextPos` on every waiting row, one estimated order over eD2K and both ed3k
+/// queues (node, anonymous). eD2K's rank is its score's place (UploadQueue::waitingPosition),
+/// ed3k's the engine's; each queue moves by the slots it holds (mergedQueuePositions).
+/// @p ed2kScores: the eD2K rows' scores, they lead @p waiting in that order.
+void addQueuePositions(const QCborArray& uploading, QCborArray& waiting, const std::vector<uint64>& ed2kScores)
+{
+    enum Queue { Ed2k, Ed3kNode, Ed3kAnon, QueueCount };
+    const auto queueOf = [](const QCborMap& m) -> int {
+        const QString net = m.value(QStringLiteral("network")).toString();
+        if (net.isEmpty() || net == QLatin1String("ed2k"))
+            return Ed2k;
+        if (net == QLatin1String("ed3k"))
+            return m.value(QStringLiteral("key")).toString() == QLatin1String("Anonymous") ? Ed3kAnon : Ed3kNode;
+        return -1;   // BitTorrent peers: no queue here
+    };
+    std::vector<int> slotCounts(QueueCount, 0);
+    for (const auto& v : uploading)
+        if (const int q = queueOf(v.toMap()); q >= 0)
+            ++slotCounts[size_t(q)];
 
+    std::vector<uint64> sorted = ed2kScores;
+    std::ranges::sort(sorted, std::greater{});
+    std::vector<QueueWaiter> waiters;
+    waiters.reserve(size_t(waiting.size()));
+    for (qsizetype i = 0; i < waiting.size(); ++i) {
+        const QCborMap m = waiting.at(i).toMap();
+        QueueWaiter w{queueOf(m), 0, m.value(QStringLiteral("waitStartTime")).toInteger()};
+        if (w.queue == Ed2k && std::cmp_less(i, ed2kScores.size())) {
+            // 1 + how many score higher (waitingPosition)
+            const auto higher = std::ranges::lower_bound(sorted, ed2kScores[size_t(i)], std::greater{}) - sorted.begin();
+            w.rank = int(higher) + 1;
+        } else if (w.queue != Ed2k) {
+            w.rank = int(m.value(QStringLiteral("queueRank")).toInteger());
+        }
+        waiters.push_back(w);
+    }
+    const auto pos = mergedQueuePositions(waiters, slotCounts);
+    for (qsizetype i = 0; i < waiting.size(); ++i) {
+        QCborMap m = waiting.at(i).toMap();
+        m.insert(QStringLiteral("nextPos"), pos[size_t(i)]);
+        waiting[i] = m;
+    }
+}
+
+/// GetUploads: the source counts of the requested file on every row of it, for the
+/// PowerShare columns. @p counts is kept over both lists: one walk per file.
+using SourceCountsByFile = std::unordered_map<const KnownFile*, QCborMap>;
+void addSourceCounts(QCborMap& row, const KnownFile* file, SourceCountsByFile& counts)
+{
+    if (!file)
+        return;
+    const auto [it, isNew] = counts.try_emplace(file);
+    if (isNew)
+        it->second = powerShareSourceCounts(*file);
+    for (const auto& [key, value] : std::as_const(it->second))
+        row.insert(key, value);
+}
+
+/// The same for the ed3k rows, their files by root.
+void addEd3kSourceCounts(QCborArray& rows, const PowerShare& power, SourceCountsByFile& counts)
+{
+    for (qsizetype i = 0; i < rows.size(); ++i) {
+        QCborMap m = rows.at(i).toMap();
+        const QByteArray root = QByteArray::fromHex(m.value(QStringLiteral("root")).toString().toLatin1());
+        if (const KnownFile* file = root.isEmpty() ? nullptr : power.ed3kFile(root)) {
+            addSourceCounts(m, file, counts);
+            rows[i] = m;
+        }
+    }
+}
 
 /// Open a filesystem path with the OS default handler. This runs from the
 /// headless daemon (a QCoreApplication), where QDesktopServices::openUrl has no
@@ -217,7 +289,7 @@ Server* resolveServerFromMsg(const IpcMessage& msg, int ipField, int addrField)
 /// Priority matches MFC eMule: downloading > shared > downloaded > cancelled.
 SearchFile::KnownType determineKnownType(const uint8* hash)
 {
-    if (theApp.downloadQueue && theApp.downloadQueue->fileByID(hash))
+    if (theApp.downloadQueue && theApp.downloadQueue->userFileByID(hash))
         return SearchFile::KnownType::Downloading;
     if (theApp.sharedFileList && theApp.sharedFileList->getFileByID(hash))
         return SearchFile::KnownType::Shared;
@@ -234,7 +306,7 @@ SearchFile::KnownType determineKnownType(const uint8* hash)
 QString localFolderOf(const uint8* hash)
 {
     if (theApp.downloadQueue) {
-        if (const PartFile* pf = theApp.downloadQueue->fileByID(hash))
+        if (const PartFile* pf = theApp.downloadQueue->userFileByID(hash))
             return pf->tmpPath();
     }
     if (theApp.sharedFileList) {
@@ -335,6 +407,21 @@ IpcClientHandler::IpcClientHandler(QTcpSocket* socket, bool isLocal, QObject* pa
 
     // A GUI that stopped reading must not grow this process without bound
     m_connection->setWriteLimits(Ipc::PushHoldBacklog, Ipc::MaxWriteBacklog);
+
+    // Not authenticated yet: little is taken, and not for long
+    m_connection->setInputLimit(kPreHandshakeInput);
+    m_handshakeTimer.setSingleShot(true);
+    connect(&m_handshakeTimer, &QTimer::timeout, this, [this] {
+        if (m_handshaked)
+            return;
+        if (m_connection->hasPendingInput()) {   // we are behind, not the peer
+            m_handshakeTimer.start();
+            return;
+        }
+        logWarning(QStringLiteral("IPC client dropped: no handshake"));
+        m_connection->close();
+    });
+    m_handshakeTimer.start(kHandshakeTimeoutMs);
 }
 
 IpcClientHandler::~IpcClientHandler() = default;
@@ -451,6 +538,9 @@ void IpcClientHandler::onMessageReceived(const IpcMessage& msg)
     case IpcMsgType::GetUploads:           handleGetUploads(msg); break;
     case IpcMsgType::GetDownloadClients:   handleGetDownloadClients(msg); break;
     case IpcMsgType::GetKnownClients:      handleGetKnownClients(msg); break;
+    case IpcMsgType::GetEd3kForwarding:
+        sendMessage(IpcMessage::makeResult(msg.seqId(), true, QCborValue(Ed3kUploadsBridge::forwarding())));
+        break;
     case IpcMsgType::SetDownloadPriority:  handleSetDownloadPriority(msg); break;
     case IpcMsgType::ClearCompleted:       handleClearCompleted(msg); break;
     case IpcMsgType::RenameDownload:       handleRenameDownload(msg); break;
@@ -484,6 +574,7 @@ void IpcClientHandler::onMessageReceived(const IpcMessage& msg)
     case IpcMsgType::GetKnownTypes:        handleGetKnownTypes(msg); break;
     case IpcMsgType::GetSharedFiles:       handleGetSharedFiles(msg); break;
     case IpcMsgType::SetSharedFilePriority: handleSetSharedFilePriority(msg); break;
+    case IpcMsgType::SetPowerShareMode: handleSetPowerShareMode(msg); break;
     case IpcMsgType::ReloadSharedFiles: handleReloadSharedFiles(msg); break;
     case IpcMsgType::RehashAllSharedFiles: handleRehashAllSharedFiles(msg); break;
     case IpcMsgType::MigrateEd2kCompat:    handleMigrateEd2kCompat(msg); break;
@@ -577,6 +668,7 @@ void IpcClientHandler::onMessageReceived(const IpcMessage& msg)
     case IpcMsgType::GetIndexerFeeds:      handleGetIndexerFeeds(msg); break;
     case IpcMsgType::SetIndexerFeeds:      handleSetIndexerFeeds(msg); break;
     case IpcMsgType::PollIndexerFeedNow:   handlePollIndexerFeedNow(msg); break;
+    case IpcMsgType::ShowIndexerFeed:      handleShowIndexerFeed(msg); break;
     case IpcMsgType::InspectIndexerResult: handleInspectIndexerResult(msg); break;
 
     case IpcMsgType::GetNewsServers:       handleGetNewsServers(msg); break;
@@ -613,6 +705,8 @@ void IpcClientHandler::onMessageReceived(const IpcMessage& msg)
     case IpcMsgType::MetaLogout:          handleMetaLogout(msg); break;
     case IpcMsgType::SetUsenetItemPassword: handleSetUsenetItemPassword(msg); break;
     case IpcMsgType::ListUsenetArchiveEntries: handleListUsenetArchiveEntries(msg); break;
+    case IpcMsgType::GetUsenetArchivePreview:
+    case IpcMsgType::RecoverUsenetArchive: handleUsenetArchivePreview(msg); break;
     case IpcMsgType::GetUsenetItemDetails:     handleGetUsenetItemDetails(msg);     break;
     case IpcMsgType::SetDownloadCategory:  handleSetDownloadCategory(msg); break;
     case IpcMsgType::GetDownloadDetails:   handleGetDownloadDetails(msg); break;
@@ -677,6 +771,8 @@ void IpcClientHandler::handleHandshake(const IpcMessage& msg)
     }
 
     m_handshaked = true;
+    m_handshakeTimer.stop();
+    m_connection->setInputLimit(0);
     // Fields 2-4: a GUI names itself, so the auto-updater can start it again
     m_isGui = msg.fieldString(2) == QStringLiteral("gui");
     m_guiPid = msg.fieldInt(3);
@@ -776,6 +872,8 @@ void IpcClientHandler::handleGetUploads(const IpcMessage& msg)
 {
     QCborArray uploading;
     QCborArray waiting;
+    std::vector<uint64> ed2kScores;   // per eD2K waiting row, for its rank
+    SourceCountsByFile sourceCounts;
     if (theApp.uploadQueue) {
         // A slot past the active count draws its bar greyed (MFC UploadClient.cpp:57-70).
         const auto activeSlots = static_cast<uint32>(theApp.uploadQueue->maxActiveClientsShortTime());
@@ -785,14 +883,24 @@ void IpcClientHandler::handleGetUploads(const IpcMessage& msg)
                               || c->uploadState() == UploadState::Connecting;
             m.insert(QStringLiteral("upBarGreyed"), sending && c->slotNumber() > activeSlots);
             m.insert(QStringLiteral("slot"), static_cast<qint64>(c->slotNumber()));
+            addSourceCounts(m, c->uploadFile(), sourceCounts);
             uploading.append(m);
         });
         theApp.uploadQueue->forEachWaiting([&](UpDownClient* c) {
-            waiting.append(toCbor(*c));
+            QCborMap m = toCbor(*c);
+            addSourceCounts(m, c->uploadFile(), sourceCounts);
+            waiting.append(m);
+            ed2kScores.push_back(c->queueScore());
         });
     }
     // the ed3k upload queue next to eD2K's (network "ed3k")
     Ed3kUploadsBridge::appendRows(uploading, waiting);
+    const auto* da = DaemonApp::instance();
+    if (const PowerShare* power = da && da->coreSession() ? da->coreSession()->powerShare() : nullptr) {
+        addEd3kSourceCounts(uploading, *power, sourceCounts);
+        addEd3kSourceCounts(waiting, *power, sourceCounts);
+    }
+    addQueuePositions(uploading, waiting, ed2kScores);
     // BitTorrent peers of joined torrents (all torrents in single transfer mode)
     Ed3kUploadsBridge::appendNetworkUploading(uploading);
     QCborMap result;
@@ -867,9 +975,18 @@ void IpcClientHandler::handleGetKnownClients(const IpcMessage& msg)
     QCborArray clients;
     if (theApp.clientList) {
         theApp.clientList->forEachClient([&](UpDownClient* c) {
-            clients.append(toCbor(*c));
+            QCborMap m = toCbor(*c);
+            // DL/UP Modifier and Client Analyzer columns; absent = not known
+            if (c->credits())
+                m.insert(QStringLiteral("scoreRatio"), static_cast<double>(c->credits()->scoreRatio(c->userAddress())));
+            if (const auto score = c->analyzerRecordScore()) {
+                m.insert(QStringLiteral("analyzerScore"), static_cast<double>(*score));
+                m.insert(QStringLiteral("analyzerReasons"), c->analyzerReasons());
+            }
+            clients.append(m);
         });
     }
+    Ed3kUploadsBridge::appendBuddies(clients);
     sendMessage(IpcMessage::makeResult(msg.seqId(), true, QCborValue(clients)));
 }
 
@@ -1667,6 +1784,13 @@ void IpcClientHandler::handleGetSharedFiles(const IpcMessage& msg)
     sendMessage(IpcMessage::makeResult(msg.seqId(), true, QCborValue(result)));
 }
 
+void IpcClientHandler::handleSetPowerShareMode(const IpcMessage& msg)
+{
+    const ops::Status st = ops::setPowerShareMode(msg.fieldString(0), static_cast<int>(msg.fieldInt(1)));
+    sendMessage(st.ok() ? IpcMessage::makeResult(msg.seqId(), true)
+                        : IpcMessage::makeError(msg.seqId(), st.code, st.message));
+}
+
 void IpcClientHandler::handleSetSharedFilePriority(const IpcMessage& msg)
 {
     const ops::Status st = ops::setSharedFilePriority(
@@ -2026,51 +2150,23 @@ void IpcClientHandler::handleRemoveFriend(const IpcMessage& msg)
 
 void IpcClientHandler::handleSendChatMessage(const IpcMessage& msg)
 {
-    if (!theApp.clientList) {
-        sendMessage(IpcMessage::makeError(msg.seqId(), 503, QStringLiteral("ClientList unavailable")));
-        return;
-    }
-
     const QString hashStr = msg.fieldString(0);
     const QString message = msg.fieldString(1);
-
-    uint8 hashBuf[16]{};
-    if (!hexToHash(hashStr, hashBuf)) {
-        sendMessage(IpcMessage::makeError(msg.seqId(), 400, QStringLiteral("Invalid hash")));
+    const ops::Status st = ops::sendChatMessage(hashStr, message);
+    if (!st.ok()) {
+        sendMessage(IpcMessage::makeError(msg.seqId(), st.code, st.message));
         return;
     }
-
-    // Find the client by user hash
-    auto* client = theApp.clientList->findByUserHash(hashBuf, 0, 0);
-    if (client && client->socket() && client->socket()->isConnected()) {
-        client->sendChatMessage(message);
-        sendMessage(IpcMessage::makeResult(msg.seqId(), true));
-        return;
+    // the web UI's Messages page shows both sides of the conversation
+    if (auto* da = DaemonApp::instance(); da && da->webServer()) {
+        QString name;
+        uint8 hashBuf[16]{};
+        if (theApp.clientList && hexToHash(hashStr, hashBuf))
+            if (const auto* client = theApp.clientList->findByUserHash(hashBuf, 0, 0))
+                name = client->userName();
+        da->webServer()->noteChatMessage(hashStr.toUpper(), name, message, /*incoming*/ false);
     }
-
-    // Offline: if it is a friend we know an address or a Kad ID for, park the text and
-    // dial. Progress reaches the GUI as PushChatState. Everything about that decision
-    // lives in Friend, where it is testable.
-    if (theApp.friendList) {
-        if (Friend* f = theApp.friendList->searchFriend(hashBuf); f && f->sendOrQueueChatMessage(message)) {
-            sendMessage(IpcMessage::makeResult(msg.seqId(), true));
-            return;
-        }
-    }
-
-    // A known client that is not connected: park the text and dial, as MFC's
-    // CChatSelector::SendText does (srchybrid/ChatSelector.cpp:314-322).
-    if (client) {
-        client->setPendingChatMessage(message);
-        if (client->tryToConnect(true)) {
-            sendMessage(IpcMessage::makeResult(msg.seqId(), true));
-            return;
-        }
-        (void)client->takePendingChatMessage();
-    }
-
-    sendMessage(IpcMessage::makeError(msg.seqId(), 404,
-        QStringLiteral("Client not found or not connected")));
+    sendMessage(IpcMessage::makeResult(msg.seqId(), true));
 }
 
 // ---------------------------------------------------------------------------
@@ -2087,47 +2183,6 @@ PartFile* partFileFor(const QString& hashHex)
         return nullptr;
     PartFile* file = theApp.downloadQueue->fileByID(hash);
     return file && file->status() != PartFileStatus::Complete ? file : nullptr;
-}
-
-/// Imports running in the background: download hash → source path and next part.
-struct PartImport {
-    QString path;
-    uint32 nextPart = 0;
-    int imported = 0;
-};
-QHash<QString, PartImport>& partImports()
-{
-    static QHash<QString, PartImport> imports;
-    return imports;
-}
-
-/// One part per turn of the event loop: a part is 9.28 MB to read, hash and write.
-void stepPartImport(const QString& hashHex)
-{
-    auto it = partImports().find(hashHex);
-    if (it == partImports().end())
-        return;   // stopped
-
-    PartFile* file = partFileFor(hashHex);
-    const bool done = !file || it->nextPart >= file->partCount();
-    if (done) {
-        if (file) {
-            file->setFileOp(PartFileOp::None);
-            if (it->imported > 0) {
-                file->flushBuffer();
-                file->updateCompletedInfos();
-                file->savePartFile();
-            }
-            logInfo(QStringLiteral("Imported %1 part(s) into %2").arg(it->imported).arg(file->fileName()));
-        }
-        partImports().erase(it);
-        return;
-    }
-
-    if (importPart(file, it->path, it->nextPart))
-        ++it->imported;
-    ++it->nextPart;
-    QTimer::singleShot(0, qApp, [hashHex] { stepPartImport(hashHex); });
 }
 
 } // namespace
@@ -2237,16 +2292,12 @@ void IpcClientHandler::handleImportDownloadParts(const IpcMessage& msg)
 
     // An empty path stops a running import; the parts already taken stay
     if (path.isEmpty()) {
-        if (partImports().remove(hashHex) > 0) {
-            file->setFileOp(PartFileOp::None);
-            file->updateCompletedInfos();
-            file->savePartFile();
-        }
+        (void)stopPartImport(file);
         sendMessage(IpcMessage::makeResult(msg.seqId(), true));
         return;
     }
 
-    if (partImports().contains(hashHex)) {
+    if (partImportRunning(file)) {
         sendMessage(IpcMessage::makeError(msg.seqId(), 409, QStringLiteral("An import is already running")));
         return;
     }
@@ -2262,10 +2313,7 @@ void IpcClientHandler::handleImportDownloadParts(const IpcMessage& msg)
         return;
     }
 
-    file->flushBuffer();
-    file->setFileOp(PartFileOp::ImportParts);
-    partImports().insert(hashHex, PartImport{path, 0, 0});
-    QTimer::singleShot(0, qApp, [hashHex] { stepPartImport(hashHex); });
+    (void)startPartImport(file, path);
     sendMessage(IpcMessage::makeResult(msg.seqId(), true));
 }
 
@@ -3795,43 +3843,14 @@ void IpcClientHandler::handleRenameSharedFile(const IpcMessage& msg)
 
 void IpcClientHandler::handleDeleteSharedFile(const IpcMessage& msg)
 {
-    const QString hash = msg.fieldString(0);
-
-    if (!theApp.sharedFileList) {
-        sendMessage(IpcMessage::makeError(msg.seqId(), 503, QStringLiteral("Shared files unavailable")));
+    QString path;
+    const ops::Status st = ops::deleteSharedFile(msg.fieldString(0), &path);
+    if (!st.ok()) {
+        sendMessage(IpcMessage::makeError(msg.seqId(), st.code, st.message));
         return;
     }
-
-    uint8 hashBuf[16]{};
-    if (!hexToHash(hash, hashBuf)) {
-        sendMessage(IpcMessage::makeError(msg.seqId(), 400, QStringLiteral("Invalid hash")));
-        return;
-    }
-    auto* file = theApp.sharedFileList->getFileByID(hashBuf);
-    if (!file) {
-        sendMessage(IpcMessage::makeError(msg.seqId(), 404, QStringLiteral("Shared file not found")));
-        return;
-    }
-    const QString path = file->filePath();
-    if (theApp.uploadQueue)
-        theApp.uploadQueue->releaseUploadFile(path);
-    // MFC MPG_DELETE (srchybrid/SharedFilesCtrl.cpp:938-950): delete first, unshare only
-    // if that worked; a file unshared but still on disk comes back with the next rescan
-    if (!QFile::remove(path) && QFileInfo::exists(path)) {
-        logWarning(QStringLiteral("Could not delete shared file: %1").arg(path));
-        sendMessage(IpcMessage::makeError(msg.seqId(), 500,
-            QStringLiteral("Could not delete \"%1\"").arg(path)));
-        return;
-    }
-    theApp.sharedFileList->removeFile(file);
     // a torrent's file: skipped there, else a recheck or restart downloads it again
     BtBridge::fileDeleted(path);
-    // Its finished download leaves the transfer list too (MFC ClearCompleted)
-    if (theApp.downloadQueue) {
-        PartFile* pf = theApp.downloadQueue->fileByID(hashBuf);
-        if (pf && pf == file && pf->status() == PartFileStatus::Complete)
-            theApp.downloadQueue->removeFile(pf);
-    }
     sendMessage(IpcMessage::makeResult(msg.seqId(), true));
 }
 
@@ -4110,7 +4129,7 @@ void IpcClientHandler::handleBrowseDirectory(const IpcMessage& msg)
                 // a browsed row up with the shared-files list.
                 const QString hash = hashByPath.value(row.path.toLower());
 
-                files.append(QCborMap{
+                QCborMap file{
                     {QStringLiteral("name"),      row.name},
                     {QStringLiteral("path"),      row.path},
                     {QStringLiteral("size"),      row.size},
@@ -4121,7 +4140,9 @@ void IpcClientHandler::handleBrowseDirectory(const IpcMessage& msg)
                     {QStringLiteral("containerMislabelled"), row.check.isMislabelled()},
                     {QStringLiteral("containerExpected"), row.check.expected},
                     {QStringLiteral("containerActual"),   row.check.actual},
-                });
+                };
+                insertSharedFileOrigin(file, row.path, QByteArray::fromHex(hash.toLatin1()));
+                files.append(file);
             }
             self->sendMessage(IpcMessage::makeResult(seqId, true, QCborValue(files)));
         });
@@ -5225,6 +5246,18 @@ bool IpcClientHandler::applyPreferenceB(const QString& key, const QCborValue& va
         thePrefs.setQueueSize(static_cast<uint32>(val.toInteger()));
     else if (key == QStringLiteral("uploadSlotTargetRate"))
         thePrefs.setUploadSlotTargetRate(static_cast<uint32>(val.toInteger()));
+    else if (key == QStringLiteral("powerShareMode"))
+        thePrefs.setPowerShareMode(static_cast<uint32>(val.toInteger()));
+    else if (key == QStringLiteral("powerShareOnSources"))
+        thePrefs.setPowerShareOnSources(static_cast<uint32>(val.toInteger()));
+    else if (key == QStringLiteral("powerShareOffSources"))
+        thePrefs.setPowerShareOffSources(static_cast<uint32>(val.toInteger()));
+    else if (key == QStringLiteral("powerShareStopCopies"))
+        thePrefs.setPowerShareStopCopies(static_cast<uint32>(val.toInteger()));
+    else if (key == QStringLiteral("powerShareKeywords"))
+        thePrefs.setPowerShareKeywords(val.toString());
+    else if (key == QStringLiteral("powerShareSlotPercent"))
+        thePrefs.setPowerShareSlotPercent(static_cast<uint32>(val.toInteger()));
     else if (key == QStringLiteral("uploadUnderfillSlots"))
         thePrefs.setUploadUnderfillSlots(val.toBool());
     else if (key == QStringLiteral("rememberUploadQueue"))
@@ -5354,6 +5387,23 @@ bool IpcClientHandler::applyPreferenceC(const QString& key, const QCborValue& va
         thePrefs.setWebServerGuestEnabled(val.toBool());
     else if (key == QStringLiteral("webServerGuestPassword"))
         thePrefs.setWebServerGuestPassword(val.toString());
+    // Sonarr/Radarr bridge, Gluetun
+    else if (key == QStringLiteral("arrApiEnabled"))
+        thePrefs.setArrApiEnabled(val.toBool());
+    else if (key == QStringLiteral("arrInstances"))
+        thePrefs.setArrInstances(arrInstancesFromCbor(val.toArray()));
+    else if (key == QStringLiteral("arrWantedPollMinutes"))
+        thePrefs.setArrWantedPollMinutes(static_cast<int>(val.toInteger()));
+    else if (key == QStringLiteral("arrSearchWaitSeconds"))
+        thePrefs.setArrSearchWaitSeconds(static_cast<int>(val.toInteger()));
+    else if (key == QStringLiteral("gluetunEnabled"))
+        thePrefs.setGluetunEnabled(val.toBool());
+    else if (key == QStringLiteral("gluetunUrl"))
+        thePrefs.setGluetunUrl(val.toString());
+    else if (key == QStringLiteral("gluetunApiKey"))
+        thePrefs.setGluetunApiKey(val.toString());
+    else if (key == QStringLiteral("gluetunPortTarget"))
+        thePrefs.setGluetunPortTarget(val.toString());
 
     // GUI-only settings (synced for YAML persistence)
     // General page
@@ -5397,6 +5447,8 @@ bool IpcClientHandler::applyPreferenceC(const QString& key, const QCborValue& va
         thePrefs.setShowDwlPercentage(val.toBool());
     else if (key == QStringLiteral("downloadBarMode"))
         thePrefs.setDownloadBarMode(static_cast<int>(val.toInteger()));
+    else if (key == QStringLiteral("dateFormat"))
+        thePrefs.setDateFormat(static_cast<int>(val.toInteger()));
     else if (key == QStringLiteral("showActiveDownloadsBold"))
         thePrefs.setShowActiveDownloadsBold(val.toBool());
     else if (key == QStringLiteral("showRatesInTitle"))
@@ -5524,6 +5576,8 @@ bool IpcClientHandler::applyPreferenceC(const QString& key, const QCborValue& va
         thePrefs.setChatWebLinks(val.toBool());
     else if (key == QStringLiteral("chatModStar"))
         thePrefs.setChatModStar(val.toBool());
+    else if (key == QStringLiteral("chatRoomPrivateMessages"))
+        thePrefs.setChatRoomPrivateMessages(val.toBool());
     else if (key == QStringLiteral("chatRoomMedia"))
         thePrefs.setChatRoomMedia(val.toBool());
     else if (key == QStringLiteral("chatRoomVideos"))
@@ -5643,6 +5697,8 @@ bool IpcClientHandler::applyPreferenceEd3k(const QString& key, const QCborValue&
         thePrefs.setEd3kHashCacheLowRamPercent(static_cast<int>(val.toInteger()));
     else if (key == QStringLiteral("ed3kJointDownloads"))
         thePrefs.setEd3kJointDownloads(val.toBool());
+    else if (key == QStringLiteral("ed3kCandidates"))
+        thePrefs.setEd3kCandidates(val.toBool());
     else if (key == QStringLiteral("ed3kShareUsenetPosts"))
         thePrefs.setEd3kShareUsenetPosts(val.toBool());
     else if (key == QStringLiteral("ed3kArchiveContents"))
@@ -5684,6 +5740,8 @@ bool IpcClientHandler::applyPreferenceEd3k(const QString& key, const QCborValue&
         thePrefs.setEd3kHops(static_cast<int>(std::clamp<qint64>(val.toInteger(), 0, 3)));
     else if (key == QStringLiteral("ed3kHopShare"))
         thePrefs.setEd3kHopShare(static_cast<int>(std::clamp<qint64>(val.toInteger(), 1, 100)));
+    else if (key == QStringLiteral("ed3kForward"))
+        thePrefs.setEd3kForward(val.toBool());
     else if (key == QStringLiteral("ed3kReportProxyType"))
         thePrefs.setEd3kReportProxyType(static_cast<int>(val.toInteger()));
     else if (key == QStringLiteral("ed3kReportProxyHost"))
@@ -5993,12 +6051,15 @@ QCborMap indexerFeedToCbor(const IndexerFeed& feed, const indexer::IndexerFeedSt
         {QStringLiteral("maxAgeDays"),      feed.maxAgeDays},
         {QStringLiteral("intervalMinutes"), feed.intervalMinutes},
         {QStringLiteral("grabExisting"),    feed.grabExisting},
+        {QStringLiteral("listOnly"),        feed.listOnly},
+        {QStringLiteral("historyLimit"),    feed.historyLimit},
         {QStringLiteral("downloadCategory"), feed.downloadCategory},
         {QStringLiteral("lastPolled"),
          status.lastPolled.isValid() ? status.lastPolled.toSecsSinceEpoch() : qint64(0)},
         {QStringLiteral("lastError"),       status.lastError},
         {QStringLiteral("lastMatched"),     status.lastMatched},
         {QStringLiteral("seenCount"),       status.seenCount},
+        {QStringLiteral("itemCount"),       status.itemCount},
         {QStringLiteral("polling"),         status.polling},
     };
 }
@@ -6017,6 +6078,9 @@ IndexerFeed indexerFeedFromCbor(const QCborMap& map)
     feed.maxAgeDays = int(map.value(QStringLiteral("maxAgeDays")).toInteger(0));
     feed.intervalMinutes = int(map.value(QStringLiteral("intervalMinutes")).toInteger(30));
     feed.grabExisting = map.value(QStringLiteral("grabExisting")).toBool(false);
+    feed.listOnly = map.value(QStringLiteral("listOnly")).toBool(false);
+    feed.historyLimit =
+        int(map.value(QStringLiteral("historyLimit")).toInteger(IndexerFeed::kDefaultHistory));
     feed.network = indexerFeedNetworkFromString(map.value(QStringLiteral("network")).toString());
     feed.downloadCategory = int(map.value(QStringLiteral("downloadCategory")).toInteger(0));
 
@@ -6286,6 +6350,53 @@ void IpcClientHandler::handlePollIndexerFeedNow(const IpcMessage& msg)
     }
 
     sendMessage(IpcMessage::makeResult(msg.seqId(), true));
+}
+
+void IpcClientHandler::handleShowIndexerFeed(const IpcMessage& msg)
+{
+    const QString name = msg.fieldString(0);
+    const auto* items = indexer::theIndexerFeeds && indexer::theIndexerSearchList
+                            ? indexer::theIndexerFeeds->items(name) : nullptr;
+    if (!items) {
+        sendMessage(IpcMessage::makeResult(
+            msg.seqId(), false,
+            QCborValue(indexer::theIndexerFeeds ? tr("There is no feed called \"%1\".").arg(name)
+                                                : tr("Feeds are not running."))));
+        return;
+    }
+
+    QString query;
+    IndexerFeedNetwork network = IndexerFeedNetwork::Auto;
+    const auto feeds = thePrefs.indexerFeeds();
+    const QString key = IndexerFeed{.name = name}.key();
+    for (const auto& feed : feeds) {
+        if (feed.key() == key) {
+            query = feed.kind == IndexerFeedKind::SavedSearch ? feed.query : QString();
+            network = feed.kind == IndexerFeedKind::Url ? feed.network : IndexerFeedNetwork::Auto;
+        }
+    }
+
+    // which columns the tab shows: what the feed says, else what most rows are
+    bool torrents = network == IndexerFeedNetwork::BitTorrent;
+    if (network == IndexerFeedNetwork::Auto) {
+        const auto usenet = std::ranges::count_if(
+            *items, [](const indexer::IndexerResult& row) { return row.isUsenet(); });
+        torrents = usenet * 2 < items->size();
+    }
+
+    const quint32 id = indexer::theIndexerSearchList->openFeed(name, query, torrents, *items);
+    IpcMessage reply = IpcMessage::makeResult(msg.seqId(), true, QCborValue(static_cast<qint64>(id)));
+    reply.append(torrents);
+    reply.append(static_cast<qint64>(items->size()));
+    reply.append(indexer::theIndexerFeeds->statusFor(name).lastError);
+    const bool empty = items->isEmpty();
+    sendMessage(std::move(reply));
+
+    // nothing kept yet: fetch it, the rows reach the open search when they arrive
+    if (empty) {
+        QString error;
+        indexer::theIndexerFeeds->pollNow(name, error);
+    }
 }
 
 void IpcClientHandler::handleTestIndexer(const IpcMessage& msg)
@@ -7137,6 +7248,29 @@ void IpcClientHandler::handleListUsenetArchiveEntries(const IpcMessage& msg)
         msg.seqId(), true, QCborValue(UsenetBridge::archiveEntriesToCbor(itemId, fileIndex))));
 }
 
+void IpcClientHandler::handleUsenetArchivePreview(const IpcMessage& msg)
+{
+    if (!usenet::theUsenetSession || !usenet::theUsenetSession->queue()) {
+        sendMessage(IpcMessage::makeError(msg.seqId(), 503,
+                                          QStringLiteral("Usenet engine unavailable")));
+        return;
+    }
+    const QString itemId = msg.fieldString(0);
+    const int fileIndex = int(msg.fieldInt(1));
+    if (msg.type() == IpcMsgType::RecoverUsenetArchive) {
+        UsenetBridge::recoverArchive(itemId, fileIndex, msg.seqId(),
+                                     [self = QPointer(this)](const IpcMessage& reply) {
+                                         if (self)
+                                             self->sendMessage(reply);
+                                     });
+        return;
+    }
+    const QCborMap preview = UsenetBridge::archivePreviewToCbor(itemId, fileIndex, msg.fieldBool(2));
+    sendMessage(preview.isEmpty()
+                    ? IpcMessage::makeError(msg.seqId(), 404, QStringLiteral("No such archive"))
+                    : IpcMessage::makeResult(msg.seqId(), true, QCborValue(preview)));
+}
+
 void IpcClientHandler::handleAddNzb(const IpcMessage& msg)
 {
     if (!usenet::theUsenetSession || !usenet::theUsenetSession->queue()) {
@@ -7544,15 +7678,45 @@ void IpcClientHandler::handleTakeArchiveFromDisk(const IpcMessage& msg)
 
 void IpcClientHandler::handleLocateLocalCopies(const IpcMessage& msg)
 {
+    // #251: the eD2K downloads first (core), then ed3k's (any network's joins); one reply
+    static LocalCopyScan* scan = new LocalCopyScan(qApp);
     QPointer<IpcClientHandler> self(this);
     const int seqId = msg.seqId();
     QStringList folders;
     for (const QCborValue& v : msg.field(0).toArray())
-        folders << v.toString();
-    ArchiveContentsBridge::locateLocalCopies(folders, [self, seqId](bool ok, const QCborValue& result) {
-        if (self)
-            self->sendMessage(IpcMessage::makeResult(seqId, ok, result));
+        folders << QDir::fromNativeSeparators(v.toString());
+    if (folders.isEmpty()) {
+        sendMessage(IpcMessage::makeError(seqId, 400, tr("No folder given.")));
+        return;
+    }
+    if (scan->running()) {
+        sendMessage(IpcMessage::makeError(seqId, 409, tr("A folder scan is running already.")));
+        return;
+    }
+    auto conn = std::make_shared<QMetaObject::Connection>();
+    *conn = connect(scan, &LocalCopyScan::finished, scan, [self, seqId, folders, conn](const LocalScanResult& ed2k) {
+        QObject::disconnect(*conn);
+        ArchiveContentsBridge::locateLocalCopies(folders, [self, seqId, ed2k](bool ok, const QCborValue& result) {
+            if (!self)
+                return;
+            // ed3k off, not built in or busy: the eD2K part alone
+            const QCborMap e = ok ? result.toMap() : QCborMap{};
+            if (!ok)
+                logInfo(QStringLiteral("Locate Files: ed3k not scanned: %1").arg(result.toString()));
+            const auto num = [&e](const char* key) { return e.value(QLatin1StringView(key)).toInteger(); };
+            QCborArray paths = QCborArray::fromStringList(ed2k.paths);
+            for (const QCborValue& p : e.value(QStringLiteral("paths")).toArray())
+                paths.append(p);
+            // both walk the same folders: files are counted once
+            self->sendMessage(IpcMessage::makeResult(seqId, true, QCborMap{
+                {QStringLiteral("files"), std::max<qint64>(ed2k.files, num("files"))},
+                {QStringLiteral("candidates"), qint64(ed2k.candidates) + num("candidates")},
+                {QStringLiteral("hashed"), qint64(ed2k.hashed) + num("hashed")},
+                {QStringLiteral("matched"), qint64(ed2k.matched) + num("matched")},
+                {QStringLiteral("paths"), paths}}));
+        });
     });
+    (void)scan->start(folders);   // false: finished() came already (nothing to look for)
 }
 
 void IpcClientHandler::handleSetUsenetFilesSkipped(const IpcMessage& msg)

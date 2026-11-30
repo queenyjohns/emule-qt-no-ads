@@ -108,7 +108,7 @@ void KademliaUDPListener::firewalledCheck(uint32 ip, uint16 udpPort,
         packet.writeUInt16(tcpPort);
         sendPacket(packet, KADEMLIA_FIREWALLED_REQ, ip, udpPort, senderKey, nullptr);
         logKad(QStringLiteral("Kad: Sent FIREWALLED_REQ (v1) to %1:%2, tcpPort=%3")
-                   .arg(ip).arg(udpPort).arg(tcpPort));
+                   .arg(ipToString(ip)).arg(udpPort).arg(tcpPort));
     }
 
     // Track so we accept the KADEMLIA_FIREWALLED_RES reply from this IP
@@ -450,6 +450,24 @@ void KademliaUDPListener::sendFindBuddyReq(uint32 ip, uint16 udpPort, const KadU
     // stock nodes ignore the byte
     packet.writeUInt8(prefs->myConnectOptions());
     sendPacket(packet, KADEMLIA_FINDBUDDY_REQ, ip, udpPort, targetKey, cryptTargetID);
+
+    // Remember per IP for the refresh gap; entries past any gap go when the map grows
+    const uint64 now = getTickCount();
+    if (m_findBuddyReqSent.size() > 256)
+        std::erase_if(m_findBuddyReqSent, [now](const auto& kv) { return now - kv.second > MIN2MS(5); });
+    m_findBuddyReqSent[ip] = now;
+}
+
+uint64 KademliaUDPListener::lastFindBuddyReqTick(uint32 ip) const
+{
+    const auto it = m_findBuddyReqSent.find(ip);
+    return it != m_findBuddyReqSent.end() ? it->second : 0;
+}
+
+KadUDPKey KademliaUDPListener::buddyOfferKey(uint32 ip, uint16 udpPort) const
+{
+    const auto it = m_buddyOfferKeys.find((uint64{ip} << 16) | udpPort);
+    return it != m_buddyOfferKeys.end() ? it->second : KadUDPKey(0);
 }
 
 void KademliaUDPListener::sendPacket(SafeMemFile& data, uint8 opcode, uint32 destIP,
@@ -2022,10 +2040,13 @@ void KademliaUDPListener::process_KADEMLIA_FIREWALLED_RES(const uint8* data, uin
     SafeMemFile io(data, len);
     uint32 externalIP = io.readUInt32();
 
-    // Update our known external IP in KadPrefs
+    // Our external IP, once another node confirms it. A bogus one is no answer: not counted
     if (auto* prefs = Kademlia::getInstancePrefs()) {
-        if (prefs->ipAddress() != externalIP)
-            prefs->setIPAddress(externalIP);
+        if (!prefs->reportIPAddress(externalIP, ip)) {
+            logKad(QStringLiteral("Kad: FIREWALLED_RES from %1 — unusable external IP %2 ignored")
+                       .arg(ipToString(ip)).arg(ipToString(externalIP)));
+            return;
+        }
         prefs->incRecheckIP();
     }
 
@@ -2147,7 +2168,7 @@ void KademliaUDPListener::process_KADEMLIA_FINDBUDDY_REQ(const uint8* data, uint
 
 void KademliaUDPListener::process_KADEMLIA_FINDBUDDY_RES(const uint8* data, uint32 len,
                                                           uint32 ip, uint16 udpPort,
-                                                          const KadUDPKey& /*senderKey*/)
+                                                          const KadUDPKey& senderKey)
 {
     // Matches MFC KademliaUDPListener.cpp:1725-1761
     if (len < 34) // 16 (checkID) + 16 (clientHash) + 2 (tcpPort)

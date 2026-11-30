@@ -31,6 +31,7 @@
 
 #include <algorithm>
 #include <limits>
+#include "utils/DateTimeFormat.h"
 
 namespace eMule {
 
@@ -103,7 +104,8 @@ QColor availabilityShade(int64_t sources)
 /// MFC CSearchFile::IsComplete (SearchFile.cpp:382-396): -1 unknown, 1 complete, 0 not.
 int completeness(const SearchResultRow& r)
 {
-    if (r.isKad || r.isMeta())   // eNode torrent/Usenet rows carry no eD2K completeness
+    // eNode torrent/Usenet rows carry no eD2K completeness; an ed3k row does
+    if (r.isKad || (r.isMeta() && !r.isEd3k()))
         return -1;
     // Found on Kad by the server: Kad seldom says how many sources are complete,
     // so a zero is "not reported", not "nobody has it all"
@@ -182,6 +184,16 @@ qint64 completePercent(const SearchResultRow& r)
 }
 
 } // anonymous namespace
+
+bool SearchResultRow::knownIncomplete() const
+{
+    if (isTorrent())
+        return sourceCount == 0;
+    // Kad sources are the publishers' complete count; a web page states none
+    if (isKad || (kadOrigin && !webOrigin))
+        return sourceCount == 0 && completeSourceCount == 0;
+    return !isMeta() || isEd3k() ? !webOrigin && completeness(*this) == 0 : false;
+}
 
 QString SearchResultRow::ed2kLink(const QString& name) const
 {
@@ -514,8 +526,7 @@ QString SearchResultsModel::seenText(const SearchResultRow& r)
 {
     if (!r.seenBefore)
         return {};
-    const QString since = QLocale().toString(
-        QDateTime::fromSecsSinceEpoch(r.firstSeen).date(), QLocale::ShortFormat);
+    const QString since = toDisplayString(QDateTime::fromSecsSinceEpoch(r.firstSeen).date());
     // More than one name for the same content is worth a look.
     return r.seenNames > 1 ? tr("%1 · %n name(s)", nullptr, r.seenNames).arg(since) : since;
 }

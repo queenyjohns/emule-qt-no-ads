@@ -439,8 +439,26 @@ Ed3kStatus Ed3kSession::status() const
         st.usersByTable = u->by_table;
         st.usersByLookups = u->by_lookups;
         st.leafPct = u->leaf_pct;
+        st.filesPerUser = u->files_per_user;
     }
     return st;
+}
+
+Ed3kBuddies Ed3kSession::buddies() const
+{
+    Ed3kBuddies b;
+    if (!m_engine)
+        return b;
+    if (const auto leaves = m_engine->relaysServed())
+        for (const auto& l : *leaves)
+            b.served.insert(hex(l.id), endpointText(ffi::Address::from(l.addr)));
+    const auto add = [&b](const QStringList& ids, const QStringList& addrs) {
+        for (qsizetype i = 0; i < ids.size(); ++i)
+            b.ours.insert(ids.at(i), addrs.value(i));
+    };
+    add(m_relayIds6, m_relays6);
+    add(m_relayIds4, m_relays4);
+    return b;
 }
 
 Ed3kTraffic Ed3kSession::traffic() const
@@ -529,6 +547,14 @@ void Ed3kSession::setUploadSlots(std::uint32_t count)
     m_uploadSlots = count;
     applyUploadSlots();
     pump();
+}
+
+void Ed3kSession::setPowerShareSlots(std::uint32_t percent)
+{
+    if (m_powerShareSlots == percent)
+        return;
+    m_powerShareSlots = percent;
+    applyUploadSlots();
 }
 
 std::uint64_t Ed3kSession::extensions() const
@@ -1061,6 +1087,7 @@ void Ed3kSession::applyUploadSlots()
         return;
     if (auto ok = m_engine->queueAuto(now(), true, m_uploadSlots); !ok)
         logEd3kWarning(QStringLiteral("ed3k: upload queue not set (error %1)").arg(errorName(ok.error())));
+    (void)m_engine->powerShareSlots(m_powerShareSlots);   // both nodes
     // the anonymous node's queue with the full limit too (both count from one upload limit)
     if (m_hide->hiding())
         if (auto ok = m_engine->queueAuto(now(), true, m_uploadSlots, ffi::KeyKind::Anon); !ok)

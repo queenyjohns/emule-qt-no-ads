@@ -34,6 +34,8 @@ class IPFilter;
 class UpDownClient;
 } // namespace eMule
 
+class tst_Kademlia;
+
 namespace eMule::kad {
 
 class Indexed;
@@ -78,9 +80,11 @@ public:
     [[nodiscard]] bool isFirewalled() const;
     /// Not MFC: served node keepalive. Repeats our FINDBUDDY_REQ to @p buddy so it sees
     /// our current outside UDP port (NAT-T endpoint hint) and the mapping stays open.
-    /// @p onDemand (a relayed OP_RENDEZVOUS): at most every kBuddyRefreshGapSecs.
+    /// @p onDemand: for a relayed OP_RENDEZVOUS, else the OP_BUDDYPING one. Either way
+    /// never within kBuddyRefreshGapMs of the last FINDBUDDY_REQ to that IP: the buddy's
+    /// flood check allows one per 30 s and charges dropped ones too (emule-qt#281).
     void sendBuddyRefresh(const UpDownClient& buddy, bool onDemand);
-    static constexpr time_t kBuddyRefreshGapSecs = 30;
+    static constexpr uint64 kBuddyRefreshGapMs = 45'000;
     /// Firewalled and the TCP check finished: not just the default while rechecking.
     [[nodiscard]] bool isFirewalledVerified() const;
     /// Starts a firewall re-check. At most one NodeFwCheckUDP lookup may run at
@@ -213,6 +217,8 @@ signals:
     void networkOfflineChanged(bool offline);
 
 private:
+    friend class ::tst_Kademlia;   // firewall check without the process clock
+
     void process();
     void countSessionStats();
     uint32 calculateKadUsersNew() const;
@@ -229,6 +235,8 @@ private:
     void startCatchUp(time_t now, const QString& why);
     /// HELLO_REQ to a few random contacts so their HELLO_RES carry FIREWALLED_REQs. Not MFC.
     void probeFirewall(time_t now);
+    /// @p keepOpen: a TCP verdict already open keeps its counts.
+    RecheckFirewallResult runFirewallCheck(bool keepOpen);
     /// Run the firewall recheck within kFwRecheckAfterWake (sleep, network back, IP change).
     void scheduleFirewallRecheck(time_t now);
 
@@ -243,12 +251,12 @@ private:
     time_t m_nextSelfLookup = 0;
     time_t m_nextFirewallCheck = 0;
     time_t m_tcpRecheckStart = 0;   ///< last TCP recheck reset (setRecheckIP)
+    bool m_firstFwCheck = true;     ///< the check after connect has not run yet
     time_t m_nextFwProbe = 0;
     uint32 m_fwProbeRounds = 0;     ///< probe rounds left for the running TCP recheck
     time_t m_nextFindBuddy = 0;
     uint32 m_buddySearchesWithoutBuddy = 0;
     BuddyStore m_buddyStore;
-    time_t m_lastBuddyRefresh = 0;   ///< last served node keepalive sent
     QString m_buddyStorePath;   ///< empty: memory only
     BuddyStore::SessionVerdict m_sessionVerdict = BuddyStore::SessionVerdict::Unknown;
     bool m_askBuddiesOnConnect = false;   ///< last session firewalled: ask on connect

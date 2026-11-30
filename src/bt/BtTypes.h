@@ -4,14 +4,23 @@
 /// @brief What eMule::Bt hands out: plain Qt values, no libtorrent type (research doc §4).
 
 #include <QByteArray>
+#include <QDir>
 #include <QList>
 #include <QString>
 #include <QStringList>
 
 #include <array>
 #include <optional>
+#include <string>
 
 namespace eMule::bt {
+
+/// A folder as libtorrent wants it. Windows: libtorrent knows UNC only by leading backslashes;
+/// Qt's "//nas/share" got a long-path prefix, became invalid, no write on a share worked.
+[[nodiscard]] inline std::string toLtPath(const QString& dir)
+{
+    return QDir::toNativeSeparators(dir).toStdString();
+}
 
 /// The session's settings, resolved by the daemon from Preferences.
 struct BtSettings {
@@ -110,6 +119,20 @@ struct BtStreamSpan {
     /// end of the bytes on disk from the asked offset on; == offset: none
     qint64 availableEnd = 0;
     bool complete = false;
+    /// incomplete and priority 0: nothing more of it comes (its bytes are in libtorrent's
+    /// part file, not at path)
+    bool skipped = false;
+};
+
+/// One file of a torrent as the archive preview reads it (BtSession::filePreview).
+struct BtFilePreview {
+    int index = -1;
+    QString path;   ///< on disk
+    QString name;
+    qint64 size = 0;
+    QList<std::pair<qint64, qint64>> gaps;   ///< not on disk, inclusive ends
+    bool complete = false;
+    bool skipped = false;   ///< as BtStreamSpan::skipped
 };
 
 /// State of a torrent as the GUI shows it. Values are IPC: append only.

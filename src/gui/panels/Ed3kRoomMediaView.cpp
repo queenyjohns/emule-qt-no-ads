@@ -5,6 +5,8 @@
 #include "panels/Ed3kRoomMediaView.h"
 
 #include "controls/LogTextView.h"
+#include "dialogs/FitDialog.h"
+#include "media/FfmpegLog.h"
 #include "prefs/Preferences.h"
 #include "utils/MediaSniff.h"
 #include "utils/ArgStr.h"
@@ -324,6 +326,7 @@ void Ed3kRoomMediaView::startVideo(Item& it)
     it.buffer->open(QIODevice::ReadOnly);
     it.sink = std::make_unique<QVideoSink>();
     it.player = std::make_unique<QMediaPlayer>();
+    captureFfmpegLog();
     it.player->setVideoSink(it.sink.get());
     it.player->setLoops(QMediaPlayer::Infinite);
     connect(it.sink.get(), &QVideoSink::videoFrameChanged, this, [this, root = it.ref.root](const QVideoFrame& frame) {
@@ -430,7 +433,7 @@ void Ed3kRoomMediaView::openFile(Item& it)
 
 void Ed3kRoomMediaView::showText(const Item& it)
 {
-    auto* dlg = new QDialog(m_log);
+    auto* dlg = new FitDialog(m_log);
     dlg->setAttribute(Qt::WA_DeleteOnClose);
     dlg->setWindowTitle(it.ref.name);
     auto* text = new QPlainTextEdit(dlg);
@@ -456,7 +459,7 @@ void Ed3kRoomMediaView::showText(const Item& it)
 
 void Ed3kRoomMediaView::showBig(Item& it, QWidget* parent)
 {
-    auto* dlg = new QDialog(parent);
+    auto* dlg = new FitDialog(parent);
     dlg->setAttribute(Qt::WA_DeleteOnClose);
     dlg->setWindowTitle(it.ref.name);
     auto* label = new QLabel(dlg);
@@ -476,6 +479,7 @@ void Ed3kRoomMediaView::showBig(Item& it, QWidget* parent)
     if (MediaSniff::isVideo(type)) {
         // clicked: with sound now
         auto* player = new QMediaPlayer(dlg);
+        captureFfmpegLog();
         auto* sink = new QVideoSink(dlg);
         auto* audio = new QAudioOutput(dlg);
         player->setAudioOutput(audio);

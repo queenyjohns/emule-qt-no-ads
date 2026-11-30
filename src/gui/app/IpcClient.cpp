@@ -41,6 +41,7 @@ static QString ipcMsgTypeName(Ipc::IpcMsgType type)
     case T::GetUploads:           return QStringLiteral("GetUploads");
     case T::GetDownloadClients:   return QStringLiteral("GetDownloadClients");
     case T::GetKnownClients:      return QStringLiteral("GetKnownClients");
+    case T::GetEd3kForwarding:    return QStringLiteral("GetEd3kForwarding");
     case T::GetServers:           return QStringLiteral("GetServers");
     case T::RemoveServer:         return QStringLiteral("RemoveServer");
     case T::RemoveAllServers:     return QStringLiteral("RemoveAllServers");
@@ -61,6 +62,7 @@ static QString ipcMsgTypeName(Ipc::IpcMsgType type)
     case T::DownloadSearchFile:   return QStringLiteral("DownloadSearchFile");
     case T::GetSharedFiles:       return QStringLiteral("GetSharedFiles");
     case T::SetSharedFilePriority: return QStringLiteral("SetSharedFilePriority");
+    case T::SetPowerShareMode:    return QStringLiteral("SetPowerShareMode");
     case T::ReloadSharedFiles:    return QStringLiteral("ReloadSharedFiles");
     case T::GetEd2kLink:          return QStringLiteral("GetEd2kLink");
     case T::GetFriends:           return QStringLiteral("GetFriends");
@@ -184,6 +186,8 @@ static QString ipcMsgTypeName(Ipc::IpcMsgType type)
     case T::SetUsenetItemPriority: return QStringLiteral("SetUsenetItemPriority");
     case T::SetUsenetItemPassword: return QStringLiteral("SetUsenetItemPassword");
     case T::CheckUsenetItem:      return QStringLiteral("CheckUsenetItem");
+    case T::GetUsenetArchivePreview: return QStringLiteral("GetUsenetArchivePreview");
+    case T::RecoverUsenetArchive: return QStringLiteral("RecoverUsenetArchive");
     case T::ListUsenetArchiveEntries: return QStringLiteral("ListUsenetArchiveEntries");
     case T::PushUsenetQueueItem:  return QStringLiteral("PushUsenetQueueItem");
     case T::PushUsenetItemRemoved: return QStringLiteral("PushUsenetItemRemoved");
@@ -219,6 +223,8 @@ static QString ipcMsgTypeName(Ipc::IpcMsgType type)
     case T::GetTorrentOptionsMany: return QStringLiteral("GetTorrentOptionsMany");
     case T::ExportTorrent:        return QStringLiteral("ExportTorrent");
     case T::GetBtStatus:          return QStringLiteral("GetBtStatus");
+    case T::GetTorrentFilePreview: return QStringLiteral("GetTorrentFilePreview");
+    case T::RecoverTorrentArchive: return QStringLiteral("RecoverTorrentArchive");
     case T::GetBtStats:           return QStringLiteral("GetBtStats");
     case T::CreateTorrent:        return QStringLiteral("CreateTorrent");
     case T::CancelTorrentCreation: return QStringLiteral("CancelTorrentCreation");
@@ -285,6 +291,13 @@ static QString ipcMsgTypeName(Ipc::IpcMsgType type)
     case T::PushEd3kRoomPresence: return QStringLiteral("PushEd3kRoomPresence");
     case T::PushEd3kRoomNotice:   return QStringLiteral("PushEd3kRoomNotice");
     case T::PushEd3kRoomMedia:    return QStringLiteral("PushEd3kRoomMedia");
+    case T::PushEd3kRoomDirectory: return QStringLiteral("PushEd3kRoomDirectory");
+    case T::GetEd3kRoomDirectory: return QStringLiteral("GetEd3kRoomDirectory");
+    case T::FindEd3kRooms:        return QStringLiteral("FindEd3kRooms");
+    case T::AskEd3kFriendRooms:   return QStringLiteral("AskEd3kFriendRooms");
+    case T::SetEd3kRoomListed:    return QStringLiteral("SetEd3kRoomListed");
+    case T::SetEd3kRoomRecommended: return QStringLiteral("SetEd3kRoomRecommended");
+    case T::Ed3kRoomPrivateChat:  return QStringLiteral("Ed3kRoomPrivateChat");
     case T::SetEd3kRoomLimits:    return QStringLiteral("SetEd3kRoomLimits");
     case T::PostEd3kRoomMedia:    return QStringLiteral("PostEd3kRoomMedia");
     case T::GetEd3kRoomMedia:     return QStringLiteral("GetEd3kRoomMedia");
@@ -341,6 +354,9 @@ static QString ipcMsgTypeName(Ipc::IpcMsgType type)
     case T::GetEd3kOwnSetLink:    return QStringLiteral("GetEd3kOwnSetLink");
     case T::GetEd3kFileLinks:     return QStringLiteral("GetEd3kFileLinks");
     case T::PushEd3kOwnSetsChanged: return QStringLiteral("PushEd3kOwnSetsChanged");
+    case T::GetProxyCache:        return QStringLiteral("GetProxyCache");
+    case T::ProxyCacheAction:     return QStringLiteral("ProxyCacheAction");
+    case T::PushProxyCache:       return QStringLiteral("PushProxyCache");
     case T::BurnEd3kStake:        return QStringLiteral("BurnEd3kStake");
     case T::ClaimEd3kStake:       return QStringLiteral("ClaimEd3kStake");
     case T::GetEd3kStakeClaims:   return QStringLiteral("GetEd3kStakeClaims");
@@ -1078,12 +1094,14 @@ int IpcClient::leaveEd3kRoom(const QString& room, bool dropRoomKey, ResponseCall
     return sendRequest(std::move(msg), std::move(callback));
 }
 
-int IpcClient::postEd3kRoom(const QString& room, const QString& text, const QString& replyTo, ResponseCallback callback)
+int IpcClient::postEd3kRoom(const QString& room, const QString& text, const QString& replyTo, ResponseCallback callback,
+                            bool withoutInfo)
 {
     IpcMessage msg(IpcMsgType::PostEd3kRoom);
     msg.append(room);
     msg.append(text);
     msg.append(replyTo);
+    msg.append(withoutInfo);
     return sendRequest(std::move(msg), std::move(callback));
 }
 
@@ -1211,6 +1229,65 @@ void IpcClient::getEd3kRoomMedia(const QString& root, std::function<void(bool, c
         });
     };
     (*askPart)(0);
+}
+
+void IpcClient::requestEd3kRoomDirectory(const QObject* owner, ResponseCallback callback)
+{
+    sendPoll(owner, IpcMessage(IpcMsgType::GetEd3kRoomDirectory), std::move(callback));
+}
+
+int IpcClient::findEd3kRooms(const QString& words, ResponseCallback callback)
+{
+    IpcMessage msg(IpcMsgType::FindEd3kRooms);
+    msg.append(words);
+    return sendRequest(std::move(msg), std::move(callback));
+}
+
+int IpcClient::askEd3kFriendRooms(ResponseCallback callback)
+{
+    return sendRequest(IpcMessage(IpcMsgType::AskEd3kFriendRooms), std::move(callback));
+}
+
+int IpcClient::setEd3kRoomListed(const QString& room, bool on, ResponseCallback callback)
+{
+    IpcMessage msg(IpcMsgType::SetEd3kRoomListed);
+    msg.append(room);
+    msg.append(on);
+    return sendRequest(std::move(msg), std::move(callback));
+}
+
+int IpcClient::setEd3kRoomRecommended(const QString& room, bool on, ResponseCallback callback)
+{
+    IpcMessage msg(IpcMsgType::SetEd3kRoomRecommended);
+    msg.append(room);
+    msg.append(on);
+    return sendRequest(std::move(msg), std::move(callback));
+}
+
+int IpcClient::startEd3kPrivateChat(const QString& room, const QString& member, ResponseCallback callback)
+{
+    IpcMessage msg(IpcMsgType::Ed3kRoomPrivateChat);
+    msg.append(qint64(0));
+    msg.append(room);
+    msg.append(member);
+    return sendRequest(std::move(msg), std::move(callback));
+}
+
+int IpcClient::acceptEd3kRoomInvite(const QString& id, const QString& nick, ResponseCallback callback)
+{
+    IpcMessage msg(IpcMsgType::Ed3kRoomPrivateChat);
+    msg.append(qint64(1));
+    msg.append(id);
+    msg.append(nick);
+    return sendRequest(std::move(msg), std::move(callback));
+}
+
+int IpcClient::declineEd3kRoomInvite(const QString& id, ResponseCallback callback)
+{
+    IpcMessage msg(IpcMsgType::Ed3kRoomPrivateChat);
+    msg.append(qint64(2));
+    msg.append(id);
+    return sendRequest(std::move(msg), std::move(callback));
 }
 
 int IpcClient::fetchEd3kRoomMedia(const QString& room, const QString& root, ResponseCallback callback)
@@ -1612,6 +1689,7 @@ void IpcClient::dispatchPushEvent(const IpcMessage& msg)
     case IpcMsgType::PushEd3kRoomPresence: emit ed3kRoomPresence(msg); break;
     case IpcMsgType::PushEd3kRoomNotice:   emit ed3kRoomNotice(msg); break;
     case IpcMsgType::PushEd3kRoomMedia:    emit ed3kRoomMedia(msg); break;
+    case IpcMsgType::PushEd3kRoomDirectory: emit ed3kRoomDirectoryChanged(msg); break;
     case IpcMsgType::PushEd3kDownloads:    emit ed3kDownloadsChanged(msg); break;
     case IpcMsgType::PushEd3kSetsChanged:  emit ed3kSetsChanged(msg); break;
     case IpcMsgType::PushEd3kSetVersion:   emit ed3kSetVersion(msg); break;
@@ -1625,6 +1703,7 @@ void IpcClient::dispatchPushEvent(const IpcMessage& msg)
     case IpcMsgType::PushEd3kSellingChanged: emit ed3kSellingChanged(msg); break;
     case IpcMsgType::PushEd3kSeasonStarted: emit ed3kSeasonStarted(msg); break;
     case IpcMsgType::PushEd3kOwnSetsChanged: emit ed3kOwnSetsChanged(msg); break;
+    case IpcMsgType::PushProxyCache:         emit proxyCacheChanged(msg); break;
     case IpcMsgType::PushEd3kSetOffer:     emit ed3kSetOffered(msg); break;
     case IpcMsgType::PushEd3kStakeClaims:  emit ed3kStakeClaimsChanged(msg); break;
     case IpcMsgType::PushEd3kStakeTx:      emit ed3kStakeTx(msg); break;

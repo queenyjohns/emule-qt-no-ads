@@ -12,6 +12,7 @@
 #include "prefs/Preferences.h"
 #include "stats/NetworkCounters.h"
 #include "stats/StatsHistory.h"
+#include "utils/CreditsText.h"
 #include "utils/Clipboard.h"
 #include "utils/CountryFlags.h"
 #include "utils/PanelPoller.h"
@@ -46,6 +47,7 @@
 #include <algorithm>
 #include <array>
 #include <tuple>
+#include "utils/DateTimeFormat.h"
 
 namespace eMule {
 
@@ -1399,7 +1401,7 @@ void StatisticsPanel::updateTree(const QCborMap& stats)
         const qint64 reached = cborInt(stats, QLatin1StringView("connMaxReached"));
         if (reached != m_lastMaxConnReached) {
             m_itemConnMaxReached->setText(0, tr("Max Connection Limit Reached: %1 : %2").arg(reached)
-                .arg(QLocale().toString(QDateTime::currentDateTime(), QLocale::ShortFormat)));
+                .arg(toDisplayString(QDateTime::currentDateTime())));
             m_lastMaxConnReached = reached;
         } else if (reached == 0) {
             m_itemConnMaxReached->setText(0, tr("Max Connection Limit Reached: %1").arg(reached));
@@ -1439,7 +1441,7 @@ void StatisticsPanel::updateTree(const QCborMap& stats)
     // separate numbers (srchybrid/StatisticsDlg.cpp:1543-1556).
     const qint64 lastReset = cborInt(stats, QLatin1StringView("statsLastReset"));
     const QString lastResetText = lastReset > 0
-        ? QLocale().toString(QDateTime::fromSecsSinceEpoch(lastReset), QLocale::ShortFormat)
+        ? toDisplayString(QDateTime::fromSecsSinceEpoch(lastReset))
         : tr("Unknown");
     if (lastReset > 0) {
         m_itemStatsLastReset->setText(0, tr("Statistics Last Reset: %1").arg(lastResetText));
@@ -1968,24 +1970,22 @@ void StatisticsPanel::applyEd3kStatus(const QCborMap& st)
     fillCounterRows(m_ed3kRows, v);
     fillCounterRows(m_ed3kCumulativeRows, scopeValues(QStringLiteral("cumulative"), m_cumRunTime));
 
-    // credits (credit.md): off by default
+    // credits (credit.md)
     const QCborMap c = st.value(QStringLiteral("credit")).toMap();
     const bool on = c.value(QStringLiteral("configured")).toBool();
-    const auto micro = [](qint64 m) {
-        return tr("%1.%2").arg(QLocale().toString(m / 1'000'000)).arg(m % 1'000'000, 6, 10, QLatin1Char('0'));
-    };
     const QString address = c.value(QStringLiteral("address")).toString();
     const qint64 balance = c.value(QStringLiteral("balance")).toInteger(-1);
     const QString rate = c.value(QStringLiteral("stakeRate")).toString();
     double perCredit = 0;
     for (const QChar ch : rate)
         perCredit = perCredit * 16 + QString(ch).toInt(nullptr, 16);
-    perCredit /= 1e18;   // stake units of 10^-18 E3S
+    perCredit /= 1e18;   // stake units of 10^-18 ED3K
     const QString texts[] = {
-        tr("Status: %1").arg(on ? tr("In use") : c.value(QStringLiteral("enabled")).toBool() ? tr("Not configured") : tr("Off")),
+        tr("Status: %1").arg(on ? tr("In use") : c.isEmpty() ? tr("Off") : tr("Not configured")),
         tr("Credit Address: %1").arg(address.isEmpty() ? tr("n/a") : address),
-        tr("Balance: %1").arg(on && balance >= 0 ? tr("%1 credits").arg(micro(balance)) : tr("n/a")),
+        tr("Balance: %1").arg(on && balance >= 0 ? tr("%1 credits").arg(creditsNumber(balance)) : tr("n/a")),
         tr("Account: %1").arg(!on ? tr("n/a")
+                              : c.value(QStringLiteral("ledgerDown")).toBool() ? tr("Ledger not reachable")
                               : c.value(QStringLiteral("overdrawn")).toBool() ? tr("Overdrawn")
                               : c.value(QStringLiteral("mature")).toBool()    ? tr("Mature")
                                                                               : tr("Not mature")),
@@ -1995,7 +1995,7 @@ void StatisticsPanel::applyEd3kStatus(const QCborMap& st)
                  argStr(formatByteSize(c.value(QStringLiteral("kibTaken")).toInteger() * 1024)),
                  argStr(c.value(QStringLiteral("slotHints")).toInteger())),
         tr("Stake: %1, claims waiting: %2")
-            .arg(rate.isEmpty() ? tr("n/a") : perCredit > 0 ? tr("%1 E3S per credit").arg(QLocale().toString(perCredit, 'g', 6)) : tr("burning off"))
+            .arg(rate.isEmpty() ? tr("n/a") : perCredit > 0 ? tr("%1 ED3K per credit").arg(QLocale().toString(perCredit, 'g', 6)) : tr("burning off"))
             .arg(c.value(QStringLiteral("claims")).toArray().size()),
     };
     for (size_t i = 0; i < m_ed3kCreditItems.size(); ++i)
@@ -2671,6 +2671,7 @@ std::span<const StatisticsPanel::CounterRow> StatisticsPanel::ed3kCounterRows()
         {QT_TR_NOOP("Network Traffic Sent: %1"), "wireSent", F::Bytes, nullptr, 1},
         {QT_TR_NOOP("File Data: %1 %2"), "sentFile", F::Bytes, "wireSent", 2},
         {QT_TR_NOOP("Other: %1 %2"), "sentOther", F::Bytes, "wireSent", 2},
+        {QT_TR_NOOP("Forwarded for Others: %1"), "forwarded", F::Bytes, nullptr, 1},
 
         {QT_TR_NOOP("Kad"), nullptr},
         {QT_TR_NOOP("Lookups Running: %1"), "lookups", F::Count, nullptr, 1, true},
@@ -3034,7 +3035,7 @@ void StatisticsPanel::updateKadVersions(const QCborArray& versions, qint64 conta
         const QString name = release ? tr("Version %1 (eMule %2)").arg(version)
                                            .arg(QLatin1StringView(release))
                                      : tr("Version %1").arg(version);
-        rows.append({QString::number(version),
+        rows.append(KeyedRow{QString::number(version),
                      tr("%1: %2 %3").arg(argStr(name), argStr(count), argStr(formatPercent(count, contacts))), {}});
     }
     syncKeyedChildren(m_itemKadVersions, rows);
@@ -3280,7 +3281,7 @@ void StatisticsPanel::updateNewsServers(const QCborArray& servers, qint64 sessio
             const QDate resets = QDate::fromString(
                 s.value(QStringLiteral("resetsOn")).toString(), Qt::ISODate);
             if (resets.isValid())
-                used += tr(", resets %1").arg(QLocale::system().toString(resets, QLocale::ShortFormat));
+                used += tr(", resets %1").arg(toDisplayString(resets));
         }
         if (s.value(QStringLiteral("overQuota")).toBool(false))
             used += tr(" — spent");

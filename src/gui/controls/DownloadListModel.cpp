@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <limits>
+#include "utils/DateTimeFormat.h"
 
 namespace eMule {
 
@@ -58,7 +59,7 @@ QString formatTimestamp(int64_t epoch, const QString& unknown)
 {
     if (epoch <= 0)
         return unknown;
-    return QLocale().toString(QDateTime::fromSecsSinceEpoch(epoch), QLocale::ShortFormat);
+    return toDisplayString(QDateTime::fromSecsSinceEpoch(epoch));
 }
 
 /// MFC appends the complete-source range to Seen Complete, also after "Never"
@@ -224,6 +225,8 @@ QString sourceTooltipText(const SourceRow& s, bool extended)
                                                ? QStringLiteral("(%1)").arg(DownloadListModel::tr("Unknown")) : s.userName);
     if (s.ed3k)
         info += u'\n' + ed3kNetworkText(s.ed3kAnon, ed3kJoinOf(s.ed3kJoin));
+    if (s.buddy != BuddyRole::None)
+        info += u'\n' + buddyText(s.buddy, s.ed3k);
     info += QStringLiteral("\n%1:%2:%3\n\n").arg(argStr(DownloadListModel::tr("Server")), argStr(s.serverAddr.isEmpty()
                                                         ? QStringLiteral("0.0.0.0") : s.serverAddr),
                      argStr(s.serverPort));
@@ -433,9 +436,10 @@ QVariant DownloadListModel::data(const QModelIndex& index, int role) const
         // (DownloadListCtrl.cpp:563-630).
         if (role == Qt::DecorationRole && index.column() == ColFileName)
             return CountryFlags::withFlag(
-                iconPair(sourceStateIcon(sourceStateIconKind(s.downloadState, s.remoteQueueFull, s.a4af)),
-                         s.ed3k ? ed3kClientIcon(s.ed3kAnon, ed3kJoinOf(s.ed3kJoin))
-                                : clientSoftwareIcon(s.softwareId, s.hasCredit, s.isFriend)),
+                withBuddyIcon(iconPair(sourceStateIcon(sourceStateIconKind(s.downloadState, s.remoteQueueFull, s.a4af)),
+                                       s.ed3k ? ed3kClientIcon(s.ed3kAnon, ed3kJoinOf(s.ed3kJoin))
+                                              : clientSoftwareIcon(s.softwareId, s.hasCredit, s.isFriend)),
+                              s.buddy),
                 s.cc);
 
         if (role == Qt::TextAlignmentRole)
@@ -684,7 +688,7 @@ QVariant DownloadListModel::data(const QModelIndex& index, int role) const
         else if (d.status == QLatin1String("paused") || d.isStopped)
             facts.state = CategoryRowFacts::Paused;
         else if (running)
-            facts.state = d.transferringSrcCount > 0 ? CategoryRowFacts::Transferring
+            facts.state = d.transferringSrcCount > 0 && !d.ed3kWaitingHashes ? CategoryRowFacts::Transferring
                                                      : CategoryRowFacts::Waiting;
         return QVariant::fromValue(facts);
     }
@@ -994,6 +998,9 @@ QString DownloadListModel::statusText(const DownloadRow& d) const
         default: return tr("Error (%1)").arg(tr("could not complete"));
         }
 
+    if (d.ed3kWaitingHashes)
+        return tr("Waiting for hashes");
+
     // Ready and Empty both land here: what the user cares about is not which of the
     // two the core latched, but whether anything is actually arriving.
     return d.transferringSrcCount > 0 ? tr("Downloading") : tr("Waiting");
@@ -1013,7 +1020,7 @@ int DownloadListModel::statusRank(const DownloadRow& d)
         return 4;
     if (d.status == QLatin1String("error"))
         return 8;
-    return d.transferringSrcCount > 0 ? 2 : 3;
+    return d.transferringSrcCount > 0 && !d.ed3kWaitingHashes ? 2 : 3;
 }
 
 QString DownloadListModel::sourceStatusText(const SourceRow& s) const

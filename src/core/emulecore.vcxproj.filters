@@ -228,6 +228,9 @@
     <ClCompile Include="crypto\FileIdentifier.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="media\FfmpegLog.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="media\FrameGrabThread.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -259,6 +262,12 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="transfer\ImportParts.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="transfer\LocalCopyScan.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="files\LocalCopyWalk.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="chat\IrcClient.cpp">
@@ -369,6 +378,18 @@
     <ClCompile Include="portmap\PortMapper.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="portmap\NatPmpBackend.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="portmap\PcpBackend.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="portmap\UdpMappingBackend.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="portmap\GluetunPortSync.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="portmap\UPnPBackend.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -430,6 +451,18 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="files\PartFileSizeLookup.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="files\SourceAvailability.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="files\AvailabilityLookup.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="transfer\PowerShare.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="search\ServerHashSearch.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="files\PartFileWriteThread.cpp">
@@ -603,6 +636,9 @@
     <ClCompile Include="net\SmtpClient.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="net\PinnedRelay.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="net\TlsRelay.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -708,6 +744,9 @@
     <ClCompile Include="transfer\BandwidthSplit.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="transfer\QueuePositions.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="webserver\WebServer.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -729,10 +768,25 @@
     <ClCompile Include="webserver\WebServerTorrents.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="webserver\WebServerUi.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="webserver\WebServerEd3k.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="webserver\WebServerIndexer.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="webserver\WebServerArr.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="webserver\ArrCompat.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="webserver\ArrSearchBridge.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="webserver\ArrWanted.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="webserver\StreamTokenStore.cpp">
@@ -887,6 +941,12 @@
     <ClInclude Include="utils\ArgStr.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="utils\CreditsText.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="utils\HosterLinkPrivacy.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="utils\ContainerUtils.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -980,6 +1040,9 @@
     <ClInclude Include="crypto\FileIdentifier.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="media\FfmpegLog.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <QtMoc Include="media\FrameGrabThread.h">
       <Filter>Header Files</Filter>
     </QtMoc>
@@ -1019,10 +1082,19 @@
     <ClInclude Include="transfer\ImportParts.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="transfer\LocalCopyScan.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="files\LocalCopyWalk.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="transfer\UploadQueueStore.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="transfer\BandwidthSplit.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="transfer\QueuePositions.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <QtMoc Include="chat\IrcClient.h">
@@ -1062,6 +1134,12 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="webserver\IndexerWebBackend.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="webserver\ArrCompat.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="webserver\FormParts.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="webserver\ApiOpBuilder.h">
@@ -1238,6 +1316,15 @@
     <ClInclude Include="portmap\PortMapper.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="portmap\NatPmpBackend.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="portmap\PcpBackend.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="portmap\UdpMappingBackend.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="portmap\UPnPBackend.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -1265,6 +1352,21 @@
     <QtMoc Include="files\PartFileSizeLookup.h">
       <Filter>Header Files</Filter>
     </QtMoc>
+    <ClInclude Include="files\SourceAvailability.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <QtMoc Include="files\AvailabilityLookup.h">
+      <Filter>Header Files</Filter>
+    </QtMoc>
+    <QtMoc Include="transfer\PowerShare.h">
+      <Filter>Header Files</Filter>
+    </QtMoc>
+    <ClInclude Include="search\ServerHashSearch.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="transfer\PowerShareMode.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <QtMoc Include="files\PartFileWriteThread.h">
       <Filter>Header Files</Filter>
     </QtMoc>
@@ -1326,6 +1428,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="prefs\IndexerConfig.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="prefs\ArrInstance.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="prefs\IndexerFeed.h">
@@ -1481,6 +1586,9 @@
     <QtMoc Include="net\SmtpClient.h">
       <Filter>Header Files</Filter>
     </QtMoc>
+    <QtMoc Include="net\PinnedRelay.h">
+      <Filter>Header Files</Filter>
+    </QtMoc>
     <QtMoc Include="net\TlsRelay.h">
       <Filter>Header Files</Filter>
     </QtMoc>
@@ -1524,6 +1632,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="utils\StringUtils.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="utils\DateTimeText.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="utils\UsenetDisplay.h">
@@ -1617,6 +1728,15 @@
       <Filter>Header Files</Filter>
     </QtMoc>
     <QtMoc Include="webserver\WebServer.h">
+      <Filter>Header Files</Filter>
+    </QtMoc>
+    <QtMoc Include="webserver\ArrSearchBridge.h">
+      <Filter>Header Files</Filter>
+    </QtMoc>
+    <QtMoc Include="webserver\ArrWanted.h">
+      <Filter>Header Files</Filter>
+    </QtMoc>
+    <QtMoc Include="portmap\GluetunPortSync.h">
       <Filter>Header Files</Filter>
     </QtMoc>
     <ClInclude Include="webserver\StreamTokenStore.h">

@@ -15,6 +15,7 @@
 #include <QHostAddress>
 #include <QLibraryInfo>
 #include <QLocale>
+#include <QLoggingCategory>
 #include <QMessageBox>
 #include <QPainter>
 #include <QPixmap>
@@ -92,6 +93,7 @@ static void unixSignalHandler(int)
 #include "panels/TorrentPanel.h"
 #endif
 #include "panels/UsenetPanel.h"
+#include "media/FfmpegLog.h"
 #include "prefs/Preferences.h"
 #include "utils/BundleEnvironment.h"
 #include "utils/CrashHandler.h"
@@ -100,6 +102,7 @@ static void unixSignalHandler(int)
 
 #include "IpcMessage.h"
 #include "utils/ArgStr.h"
+#include "utils/DateTimeFormat.h"
 
 namespace {
 
@@ -679,6 +682,7 @@ int main(int argc, char* argv[])
     // emitted before the window exists. The sink stays closed until
     // LogWidget::applyLogFileSettings() below opens it.
     eMule::installLogFileMessageHandler();
+    QLoggingCategory::setFilterRules(QLatin1StringView(eMule::kQuietMediaLogRule));
 
 #ifdef Q_OS_LINUX
     // Shown as the tray item's name (StatusNotifierItem Id/Title, issue #38)
@@ -769,6 +773,8 @@ int main(int argc, char* argv[])
     QLocale appLocale;
     if (const QString lang = eMule::theUiState.language(eMule::thePrefs.language()); !lang.isEmpty())
         appLocale = QLocale(lang);
+    eMule::setDateFormat(eMule::dateFormatModeFromInt(eMule::theUiState.dateFormat()),
+                         eMule::theUiState.language(eMule::thePrefs.language()));
 
     // Load Qt's own translations (dialogs, standard buttons, etc.)
     QTranslator qtTranslator;
@@ -1212,6 +1218,7 @@ int main(int argc, char* argv[])
                 if (!resp.fieldBool(0))
                     return;
                 eMule::thePrefs.updateFromCbor(resp.fieldMap(1));
+                mainWindow.updateBindScope();
                 // Pushes only report changes, so the starting value comes from here.
                 const QCborMap prefMap = resp.fieldMap(1);
                 ipcClient.setUsenetEnginePaused(

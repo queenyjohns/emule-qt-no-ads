@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(eMuleQt
-    VERSION 0.7.44
+    VERSION 0.8.0
     DESCRIPTION "eMule P2P file sharing client — Qt 6 port"
     LANGUAGES CXX
 )
@@ -156,7 +156,7 @@ find_package(OpenSSL REQUIRED)
 
 # ---------------------------------------------------------------------------
 # Allow older cmake_minimum_required() in third-party FetchContent deps
-# (libarchive 3.7.7 requires CMake 3.1, yaml-cpp 0.8 requires CMake 3.4)
+# (yaml-cpp 0.8 requires CMake 3.4)
 # ---------------------------------------------------------------------------
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5 CACHE STRING "" FORCE)
 
@@ -237,7 +237,7 @@ if(LibArchive_FOUND)
 else()
     FetchContent_Declare(libarchive
         GIT_REPOSITORY https://github.com/libarchive/libarchive.git
-        GIT_TAG        v3.7.7
+        GIT_TAG        v3.8.11
     )
     set(ENABLE_TEST         OFF CACHE BOOL "" FORCE)
     set(ENABLE_INSTALL      OFF CACHE BOOL "" FORCE)
@@ -658,6 +658,15 @@ if(EMULE_ED3K)
     add_compile_definitions(EMULE_HAVE_ED3K=1)
 endif()
 
+
+# ---------------------------------------------------------------------------
+# Transfers menu "Highspeed Download (Credits)" (src/gui/utils/CreditDownloadMenu.h).
+# OFF (default) drops the menu only; credits and their autostart stay
+# ---------------------------------------------------------------------------
+option(EMULE_CREDIT_DOWNLOAD_MENU "Transfers menu: highspeed download of single files for credits" OFF)
+if(EMULE_CREDIT_DOWNLOAD_MENU)
+    add_compile_definitions(EMULE_CREDIT_DOWNLOAD_MENU=1)
+endif()
 
 # ---------------------------------------------------------------------------
 # Promotions: the AirVPN referral link near the ports (src/gui/dialogs/VpnPromo.h).

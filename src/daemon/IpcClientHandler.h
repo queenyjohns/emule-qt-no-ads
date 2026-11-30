@@ -17,6 +17,7 @@
 #include <QHash>
 #include <QObject>
 #include <QStringList>
+#include <QTimer>
 
 #include <memory>
 
@@ -167,6 +168,7 @@ private:
     void handleGetKnownTypes(const Ipc::IpcMessage& msg);
     void handleGetSharedFiles(const Ipc::IpcMessage& msg);
     void handleSetSharedFilePriority(const Ipc::IpcMessage& msg);
+    void handleSetPowerShareMode(const Ipc::IpcMessage& msg);
     void handleReloadSharedFiles(const Ipc::IpcMessage& msg);
     void handleRehashAllSharedFiles(const Ipc::IpcMessage& msg);
     void handleMigrateEd2kCompat(const Ipc::IpcMessage& msg);
@@ -266,6 +268,7 @@ private:
     void handleGetIndexerFeeds(const Ipc::IpcMessage& msg);
     void handleSetIndexerFeeds(const Ipc::IpcMessage& msg);
     void handlePollIndexerFeedNow(const Ipc::IpcMessage& msg);
+    void handleShowIndexerFeed(const Ipc::IpcMessage& msg);
     void handleInspectIndexerResult(const Ipc::IpcMessage& msg);
 
     // Usenet (720-799)
@@ -316,6 +319,7 @@ private:
     void handleMetaLogout(const Ipc::IpcMessage& msg);
     void handleSetUsenetItemPassword(const Ipc::IpcMessage& msg);
     void handleListUsenetArchiveEntries(const Ipc::IpcMessage& msg);
+    void handleUsenetArchivePreview(const Ipc::IpcMessage& msg);
     void handleSetDownloadCategory(const Ipc::IpcMessage& msg);
     void handleGetDownloadDetails(const Ipc::IpcMessage& msg);
     void handlePreviewDownload(const Ipc::IpcMessage& msg);
@@ -378,6 +382,9 @@ private:
     bool m_isGui = false;
     qint64 m_guiPid = 0;
     QStringList m_guiRelaunch;
+    static constexpr qint64 kPreHandshakeInput = 256 * 1024;
+    static constexpr int kHandshakeTimeoutMs = 30'000;
+    QTimer m_handshakeTimer;
     /// Requests that arrived while theApp.loading and need the file lists.
     Ipc::DeferredRequests m_deferred;
     /// Replayed read seqId -> older identical reads that get a copy of its reply

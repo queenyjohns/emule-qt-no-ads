@@ -6,6 +6,8 @@
 #include "utils/FolderLister.h"
 #include "dialogs/OptionsDialog.h"
 #include "dialogs/BtI2pPage.h"
+#include "dialogs/IntegrationsPage.h"
+#include "dialogs/UploadsPage.h"
 #include "utils/ClientIcons.h"
 #include "dialogs/Ed3kOptionsPages.h"
 #include "dialogs/FirstStartWizard.h"
@@ -46,6 +48,7 @@
 #include "IpcMessage.h"
 #include "app/SkinIcons.h"
 
+#include <cstdint>
 #include <iterator>   // std::size, for the sidebar table asserts
 
 #include <QCborArray>
@@ -112,6 +115,7 @@
 #include <QDirIterator>
 #include <QFileInfo>
 #include <QVBoxLayout>
+#include "utils/DateTimeFormat.h"
 
 namespace eMule {
 
@@ -236,11 +240,15 @@ OptionsDialog::OptionsDialog(IpcClient* ipc, StatisticsPanel* statsPanel,
 
     // Restore last selected page — General when unset or out of range (a stale
     // index from an older build must not silently land on some other page).
-    const int storedPage = theUiState.optionsLastPage();
+    // the old Feeds page lives on as a tab of Indexers/RSS
+    const int storedPage = theUiState.optionsLastPage() == PageFeeds ? int{PageIndexers}
+                                                                     : theUiState.optionsLastPage();
     const int lastPage =
         hasPage(storedPage) ? storedPage : int{PageGeneral};
     m_sidebar->setCurrentItemId(lastPage);
     onPageChanged(lastPage);
+    if (theUiState.optionsLastPage() == PageFeeds && m_indexerTabs)
+        m_indexerTabs->setCurrentIndex(1);   // as selectPage(PageFeeds)
 
     // Load current settings into controls (before wiring change signals
     // so that loading doesn't immediately mark the dialog dirty).
@@ -274,6 +282,9 @@ OptionsDialog::OptionsDialog(IpcClient* ipc, StatisticsPanel* statsPanel,
     connect(m_transferDoubleClickCheck, &QCheckBox::toggled, this, &OptionsDialog::markDirty);
     connect(m_showDwlPercentageCheck, &QCheckBox::toggled, this, &OptionsDialog::markDirty);
     connect(m_downloadBarModeCombo, &QComboBox::currentIndexChanged, this, &OptionsDialog::markDirty);
+    connect(m_dateFormatCombo, &QComboBox::currentIndexChanged, this, &OptionsDialog::markDirty);
+    // the language sample follows the General page's pick before it is saved
+    connect(m_langCombo, &QComboBox::currentIndexChanged, this, &OptionsDialog::refreshDateFormatSamples);
     connect(m_showActiveDownloadsBoldCheck, &QCheckBox::toggled, this, &OptionsDialog::markDirty);
     connect(m_showRatesInTitleCheck, &QCheckBox::toggled, this, &OptionsDialog::markDirty);
     connect(m_showStatusBarFreeSpaceCheck, &QCheckBox::toggled, this, &OptionsDialog::markDirty);
@@ -420,6 +431,7 @@ OptionsDialog::OptionsDialog(IpcClient* ipc, StatisticsPanel* statsPanel,
     connect(m_chatUnreadBadgeCheck, &QCheckBox::toggled, this, &OptionsDialog::markDirty);
     connect(m_chatWebLinksCheck, &QCheckBox::toggled, this, &OptionsDialog::markDirty);
     connect(m_chatModStarCheck, &QCheckBox::toggled, this, &OptionsDialog::markDirty);
+    connect(m_chatRoomPrivateCheck, &QCheckBox::toggled, this, &OptionsDialog::markDirty);
     connect(m_chatRoomMediaCheck, &QCheckBox::toggled, this, &OptionsDialog::markDirty);
     connect(m_chatRoomVideosCheck, &QCheckBox::toggled, this, &OptionsDialog::markDirty);
 
@@ -582,6 +594,12 @@ OptionsDialog::~OptionsDialog() = default;
 
 void OptionsDialog::selectPage(int page)
 {
+    // the old Feeds page: the RSS tab of Indexers/RSS
+    if (page == PageFeeds) {
+        page = PageIndexers;
+        if (m_indexerTabs)
+            m_indexerTabs->setCurrentIndex(1);
+    }
     if (hasPage(page))
         m_sidebar->setCurrentItemId(page);
 }
@@ -767,14 +785,19 @@ void OptionsDialog::setupSidebar()
         {PageProxy,         QT_TR_NOOP("Proxy"),               QStyle::SP_BrowserReload,          "Proxy.ico"},
         {PageIRC,           QT_TR_NOOP("IRC"),                 QStyle::SP_DialogApplyButton,      "IRC.ico"},
         {PageStatistics,    QT_TR_NOOP("Statistics"),          QStyle::SP_DialogHelpButton,       "Statistics.ico"},
+        // no MFC original: PowerShare (MorphXT)
+        {PageUploads,       QT_TR_NOOP("Uploads"),             QStyle::SP_ArrowUp,                "Upload.ico"},
         {PageScheduler,     QT_TR_NOOP("Scheduler"),           QStyle::SP_DialogResetButton,      "Scheduler.ico"},
         {PageWebInterface,  QT_TR_NOOP("Web Interface"),       QStyle::SP_DriveNetIcon,           "Web.ico"},
+        // indexers and feeds serve Usenet and BitTorrent alike: one page, two tabs
+        {PageIndexers,      QT_TR_NOOP("Indexers/RSS"),        QStyle::SP_FileDialogContentsView, "UsenetSearch.ico"},
+        // no MFC original: Sonarr/Radarr, Gluetun
+        {PageIntegrations,  QT_TR_NOOP("Integrations"),        QStyle::SP_FileDialogContentsView, "FileTypeVideo.ico"},
         {PageExtended,      QT_TR_NOOP("Extended"),            QStyle::SP_DialogCancelButton,     "Tweak.ico"},
     };
     static constexpr PageDef kUsenetPages[] = {
         {PageUsenet,        QT_TR_NOOP("Usenet"),              QStyle::SP_DriveNetIcon,           "Usenet.ico"},
-        {PageIndexers,      QT_TR_NOOP("Indexers"),            QStyle::SP_FileDialogContentsView, "UsenetSearch.ico"},
-        {PageFeeds,         QT_TR_NOOP("Indexers/RSS"),        QStyle::SP_BrowserReload,          "SearchEdit.ico"},
+        {PageUsenetExtended, QT_TR_NOOP("Extended"),           QStyle::SP_DialogCancelButton,     "Tweak.ico"},
     };
     static constexpr PageDef kBitTorrentPages[] = {
         {PageBitTorrent,    QT_TR_NOOP("BitTorrent"),    QStyle::SP_DriveNetIcon,           "Torrent.ico"},
@@ -801,21 +824,23 @@ void OptionsDialog::setupSidebar()
     // unreachable, with nothing to say so. The count catches a missing entry, the bit set
     // catches a duplicated one -- neither alone catches both.
     constexpr auto idMask = [](const auto& table) constexpr {
-        unsigned mask = 0;
+        std::uint64_t mask = 0;
         for (const PageDef& def : table)
-            mask |= 1u << unsigned(def.id);
+            mask |= std::uint64_t{1} << unsigned(def.id);
         return mask;
     };
-    // + 2: PageEd3kCredits, PageEd3kSelling, hidden for now
+    // + 3: PageEd3kCredits, PageEd3kSelling hidden for now; PageFeeds is a tab of PageIndexers
     static_assert(std::size(kGeneralPages) + std::size(kAdvancedPages)
                           + std::size(kUsenetPages) + std::size(kBitTorrentPages)
-                          + std::size(kEd3kPages) + 2
+                          + std::size(kEd3kPages) + 3
                       == std::size_t(PageCount),
                   "every Page must appear in a sidebar group");
+    constexpr auto bit = [](Page id) constexpr { return std::uint64_t{1} << unsigned(id); };
+    static_assert(PageCount < 64, "idMask holds 64 pages");
     static_assert((idMask(kGeneralPages) | idMask(kAdvancedPages) | idMask(kUsenetPages)
-                   | idMask(kBitTorrentPages) | idMask(kEd3kPages) | (1u << unsigned(PageEd3kCredits))
-                   | (1u << unsigned(PageEd3kSelling)))
-                      == (1u << unsigned(PageCount)) - 1u,
+                   | idMask(kBitTorrentPages) | idMask(kEd3kPages) | bit(PageEd3kCredits) | bit(PageFeeds)
+                   | bit(PageEd3kSelling))
+                      == bit(PageCount) - 1u,
                   "every Page must appear in exactly one sidebar group");
 
     const bool useOriginal = thePrefs.useOriginalIcons();
@@ -889,12 +914,13 @@ void OptionsDialog::setupPages()
     addPage(PageScheduler,     createSchedulerPage());
     addPage(PageWebInterface,  createWebInterfacePage());
 
-    // Usenet — news server accounts (NNTP). Its two tabs scroll individually, so the
-    // tab bar stays put rather than scrolling away with the form under it.
+    // Usenet — news server accounts (NNTP). The account form scrolls on its own, so the
+    // enable row stays put; also builds m_usenetExtendedPage (added last).
     addPage(PageUsenet,        createUsenetPage(), PageScroll::Self);
 
-    addPage(PageIndexers,      createIndexersPage());
-    addPage(PageFeeds,         createFeedsPage());
+    // Indexers/RSS: two tabs that scroll on their own (as Usenet)
+    addPage(PageIndexers,      createIndexersRssPage(), PageScroll::Self);
+    addPage(PageFeeds,         new QWidget(this));   // slot only: the feeds are a tab of PageIndexers
 
     // Extended keeps its own scroll area: the red warning and the two sliders are
     // deliberately outside it, and a wrapper here would scroll them away.
@@ -927,6 +953,13 @@ void OptionsDialog::setupPages()
     addPage(PageBtI2p,          new QWidget(this));
 #endif
     addPage(PageEd3kExtended,   m_ed3kPages->extendedPage());
+    m_integrationsPage = new IntegrationsPage(this);
+    connect(m_integrationsPage, &IntegrationsPage::changed, this, &OptionsDialog::markDirty);
+    addPage(PageIntegrations,   m_integrationsPage);
+    addPage(PageUsenetExtended, m_usenetExtendedPage);   // built by createUsenetPage()
+    m_uploadsPage = new UploadsPage(this);
+    connect(m_uploadsPage, &UploadsPage::changed, this, &OptionsDialog::markDirty);
+    addPage(PageUploads,        m_uploadsPage);
     connect(m_ed3kPages, &Ed3kOptionsPages::changed, this, &OptionsDialog::markDirty);
     // single transfer mode (ed3k only): greyed while ed3k or the network is off
     for (QCheckBox* check : {m_ed3kPages->nodeEnabledCheck(), m_usenetEnabledCheck, m_btEnabledCheck})
@@ -1309,6 +1342,19 @@ QWidget* OptionsDialog::createDisplayPage()
     barModeRow->addWidget(m_downloadBarModeCombo);
     barModeRow->addStretch();
     layout->addLayout(barModeRow);
+
+    // index = DateFormatMode; item texts get a sample in refreshDateFormatSamples() (#250)
+    auto* dateFormatRow = new QHBoxLayout;
+    dateFormatRow->addWidget(new QLabel(tr("Date format"), page));
+    m_dateFormatCombo = new QComboBox(page);
+    for (int i = 0; i < 3; ++i)
+        m_dateFormatCombo->addItem(QString{});
+    m_dateFormatCombo->setItemData(0, tr("As set in the region settings of the operating system."), Qt::ToolTipRole);
+    m_dateFormatCombo->setItemData(1, tr("The usual format of the language chosen on the General page."), Qt::ToolTipRole);
+    m_dateFormatCombo->setItemData(2, tr("Year-month-day and 24-hour time, the same in every language."), Qt::ToolTipRole);
+    dateFormatRow->addWidget(m_dateFormatCombo);
+    dateFormatRow->addStretch();
+    layout->addLayout(dateFormatRow);
 
     // MorphXT "Show downloading files in bold" (PPgMorph); MFC INI only
     m_showActiveDownloadsBoldCheck = new QCheckBox(tr("Show active downloads in bold"), page);
@@ -2519,9 +2565,9 @@ QWidget* OptionsDialog::createFilesPage()
 
     m_downloadSeekingCheck = new QCheckBox(tr("Enable seeking in downloads"), miscGroup);
     m_downloadSeekingCheck->setToolTip(
-        tr("Preview of an unfinished download (eD2K, ed3k, web sources, BitTorrent): when the player "
+        tr("Preview of an unfinished download (eD2K, ed3k, web sources): when the player "
            "seeks, the parts there are downloaded first and the player waits for them. Off: the file "
-           "is played as it is on disk. Usenet and hoster previews always fetch what the player reads."));
+           "is played as it is on disk. BitTorrent, Usenet and hoster previews always fetch what the player reads."));
     m_downloadSeekingCheck->setVisible(thePrefs.showExtControls());
     miscLayout->addWidget(m_downloadSeekingCheck);
 
@@ -2871,7 +2917,7 @@ QWidget* OptionsDialog::createNotificationsPage()
 
     // SMTP server dialog
     connect(m_smtpServerBtn, &QPushButton::clicked, this, [this]() {
-        QDialog dlg(this);
+        FitDialog dlg(this);
         dlg.setWindowTitle(tr("SMTP Server Settings"));
         // MFC IDD_SMTPSERVER (emule.rc:464-482): a Connection and an Authentication group.
         auto* outer = new QVBoxLayout(&dlg);
@@ -3176,6 +3222,11 @@ QWidget* OptionsDialog::createMessagesPage()
         chatLayout->addLayout(row);
     }
     connect(m_chatRoomMediaCheck, &QCheckBox::toggled, m_chatRoomVideosCheck, &QWidget::setEnabled);
+    // room.md §2.7: told in our presences, so members see "Start private chat" for us
+    m_chatRoomPrivateCheck = new QCheckBox(tr("Allow room members to send me private messages (ed3k)"), chatGroup);
+    m_chatRoomPrivateCheck->setToolTip(tr("Members of your ed3k rooms can invite you to a private chat. You are asked each time. "
+                                          "In a chat you accept, the other member learns your node and IP address, unless you hide"));
+    chatLayout->addWidget(m_chatRoomPrivateCheck);
     layout->addWidget(chatGroup);
 
     // --- Comments group ---
@@ -4028,32 +4079,26 @@ QWidget* OptionsDialog::createUsenetPage()
     enableRow->addStretch();
     pageLayout->addLayout(enableRow);
 
-    // Two tabs rather than the one ~1300 px column this page used to be -- which, being
-    // the tallest of the eighteen, set the minimum height of every one of them.
+    // Split by *scope*, not by how advanced a setting looks: everything here belongs to
+    // the one server highlighted in the table, everything on Usenet > Extended applies
+    // to the whole Usenet engine. Anything else and a per-account field ends up on a page
+    // with no account chooser on it, reading as global.
     //
-    // The split is by *scope*, not by how advanced a setting looks: everything on
-    // Account belongs to the one server highlighted in the table there, everything on
-    // Advanced applies to the whole Usenet engine. Anything else and a per-account
-    // field ends up on a tab with no account chooser on it, reading as global.
-    auto* tabs = new QTabWidget(page);
-    pageLayout->addWidget(tabs, 1);
+    // The account body scrolls on its own so the enable row stays put; that is why
+    // setupPages() hands this page over as PageScroll::Self.
+    auto* accountBody = new QWidget;
+    auto* accountLayout = new QVBoxLayout(accountBody);
+    accountLayout->setContentsMargins(0, 0, 0, 0);
+    DialogSizing::enableHeightForWidth(accountBody);
+    auto* accountArea = new ContentScrollArea(page);
+    accountArea->setWidget(accountBody);
+    pageLayout->addWidget(accountArea, 1);
 
-    // Each tab scrolls on its own, so the tab bar stays put instead of scrolling away
-    // with the form under it. That is why setupPages() hands this page over as
-    // PageScroll::Self -- an outer wrapper on top would mean two vertical scrollbars.
-    const auto addTab = [tabs](const QString& title) {
-        auto* body = new QWidget;
-        auto* layout = new QVBoxLayout(body);
-        layout->setContentsMargins(4, 4, 4, 4);
-        DialogSizing::enableHeightForWidth(body);
-        auto* area = new ContentScrollArea(tabs);
-        area->setWidget(body);
-        tabs->addTab(area, title);
-        return layout;
-    };
-    auto* accountLayout  = addTab(tr("Account"));
-
-    auto* advancedLayout = addTab(tr("Advanced"));
+    // Engine-wide settings: own sidebar page (as ed3k > Extended), built here since the
+    // wiring below spans both pages. setupPages() adds it with the default scroll wrapper.
+    m_usenetExtendedPage = new QWidget(this);
+    auto* advancedLayout = new QVBoxLayout(m_usenetExtendedPage);
+    advancedLayout->setContentsMargins(4, 4, 4, 4);
 
     // -- Account list -------------------------------------------------------
     auto* serversGroup = new QGroupBox(tr("News servers"), page);
@@ -4980,7 +5025,7 @@ void OptionsDialog::updateNewsServerUsageLabel()
         // the wire, not for reading.
         const QDate when = QDate::fromString(resets, Qt::ISODate);
         text += tr(", resets %1").arg(when.isValid()
-                                          ? QLocale::system().toString(when, QLocale::ShortFormat)
+                                          ? toDisplayString(when)
                                           : resets);
     }
     if (s.value(QStringLiteral("overQuota")).toBool(false))
@@ -5138,6 +5183,24 @@ void OptionsDialog::testNewsServer()
 // two answers to that would be one too many.
 // ---------------------------------------------------------------------------
 
+QWidget* OptionsDialog::createIndexersRssPage()
+{
+    auto* page = new QWidget(this);
+    auto* pageLayout = new QVBoxLayout(page);
+    pageLayout->setContentsMargins(0, 0, 0, 0);
+    m_indexerTabs = new QTabWidget(page);
+    pageLayout->addWidget(m_indexerTabs, 1);
+    const auto addTab = [this](QWidget* body, const QString& title) {
+        DialogSizing::enableHeightForWidth(body);
+        auto* area = new ContentScrollArea(m_indexerTabs);
+        area->setWidget(body);
+        m_indexerTabs->addTab(area, title);
+    };
+    addTab(createIndexersPage(), tr("Indexers"));
+    addTab(createFeedsPage(), tr("RSS feeds"));
+    return page;
+}
+
 QWidget* OptionsDialog::createIndexersPage()
 {
     auto* page = new QWidget(this);
@@ -5145,9 +5208,9 @@ QWidget* OptionsDialog::createIndexersPage()
     mainLayout->setContentsMargins(4, 4, 4, 4);
 
     auto* intro = new QLabel(
-        tr("Search indexers answer keyword searches and hand back an NZB. They are "
-           "separate from your news servers: on Usenet the provider you download "
-           "from and the service you search are different businesses."), page);
+        tr("Search indexers answer keyword searches and hand back an NZB or a torrent. "
+           "They are separate from your news servers: on Usenet the provider you "
+           "download from and the service you search are different businesses."), page);
     intro->setWordWrap(true);
     mainLayout->addWidget(intro);
 
@@ -5332,6 +5395,11 @@ QWidget* OptionsDialog::createFeedsPage()
 
     auto* btnRow = new QHBoxLayout;
     btnRow->addStretch();
+    m_feedShowBtn = new QPushButton(tr("Show Feed"), listGroup);
+    m_feedShowBtn->setToolTip(
+        tr("List the releases this feed has found in a search tab. Download any of "
+           "them from there."));
+    btnRow->addWidget(m_feedShowBtn);
     m_feedAddBtn = new QPushButton(tr("Add"), listGroup);
     m_feedRemoveBtn = new QPushButton(tr("Remove"), listGroup);
     btnRow->addWidget(m_feedAddBtn);
@@ -5441,6 +5509,25 @@ QWidget* OptionsDialog::createFeedsPage()
            "suspended."));
     form->addRow(tr("Check every:"), m_feedIntervalSpin);
 
+    m_feedActionCombo = new QComboBox(details);
+    // Order is the value: 1 is listOnly.
+    m_feedActionCombo->addItem(tr("Download"));
+    m_feedActionCombo->addItem(tr("List only"));
+    m_feedActionCombo->setToolTip(
+        tr("What happens to new releases that match. \"List only\" downloads nothing "
+           "by itself: use Show Feed to look through them.\n\nSwitching back to "
+           "Download does not queue what was listed before."));
+    form->addRow(tr("New releases:"), m_feedActionCombo);
+
+    m_feedHistorySpin = new QSpinBox(details);
+    m_feedHistorySpin->setRange(1, IndexerFeed::kMaxHistory);
+    m_feedHistorySpin->setValue(IndexerFeed::kDefaultHistory);
+    m_feedHistorySpin->setSuffix(tr(" releases"));
+    m_feedHistorySpin->setToolTip(
+        tr("How many releases Show Feed keeps for this feed, also after the website "
+           "stops listing them. The oldest are dropped first."));
+    form->addRow(tr("Keep listed:"), m_feedHistorySpin);
+
     // The download category everything this feed queues lands in. Named in full
     // in the UI too: "Categories" three rows up is the *indexer's* category ids.
     m_feedDownloadCategoryCombo = new QComboBox(details);
@@ -5480,6 +5567,20 @@ QWidget* OptionsDialog::createFeedsPage()
     connect(m_feedAddBtn, &QPushButton::clicked, this, &OptionsDialog::addFeed);
     connect(m_feedRemoveBtn, &QPushButton::clicked, this, &OptionsDialog::removeFeed);
     connect(m_feedCheckBtn, &QPushButton::clicked, this, &OptionsDialog::checkFeedNow);
+    connect(m_feedShowBtn, &QPushButton::clicked, this, &OptionsDialog::showFeed);
+    m_feedTable->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_feedTable, &QWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
+        if (!m_feedTable->itemAt(pos))
+            return;
+        QMenu menu(this);
+        menu.addAction(tr("Show Feed"), this, &OptionsDialog::showFeed);
+        menu.addAction(tr("Check now"), this, &OptionsDialog::checkFeedNow);
+        menu.exec(m_feedTable->viewport()->mapToGlobal(pos));
+    });
+    connect(m_feedActionCombo, &QComboBox::currentIndexChanged, this, [this] {
+        updateFeedModeControls();
+        markDirty();
+    });
 
     connect(m_feedKindCombo, &QComboBox::currentIndexChanged, this, [this](int index) {
         // A URL feed carries its own query; a saved search builds one.
@@ -5499,7 +5600,7 @@ QWidget* OptionsDialog::createFeedsPage()
         connect(edit, &QLineEdit::textEdited, this, &OptionsDialog::markDirty);
     }
     for (QSpinBox* spin : {m_feedMinSizeSpin, m_feedMaxSizeSpin, m_feedMaxAgeSpin,
-                           m_feedIntervalSpin}) {
+                           m_feedIntervalSpin, m_feedHistorySpin}) {
         connect(spin, &QSpinBox::valueChanged, this, &OptionsDialog::markDirty);
     }
     for (QCheckBox* check : {m_feedEnabledCheck, m_feedGrabExistingCheck})
@@ -5703,7 +5804,7 @@ void OptionsDialog::updateFeedRow(int index)
     else if (!error.isEmpty())
         item->setText(3, error);
     else if (polled > 0)
-        item->setText(3, QDateTime::fromSecsSinceEpoch(polled).toString(Qt::TextDate));
+        item->setText(3, epochToDisplayString(polled));
     else
         item->setText(3, tr("never"));
 
@@ -5723,6 +5824,8 @@ void OptionsDialog::selectFeed(int index)
         m_feedRemoveBtn->setEnabled(have);
     if (m_feedCheckBtn)
         m_feedCheckBtn->setEnabled(have);
+    if (m_feedShowBtn)
+        m_feedShowBtn->setEnabled(have);
 }
 
 void OptionsDialog::populateFeedDetails(int index)
@@ -5749,6 +5852,8 @@ void OptionsDialog::populateFeedDetails(int index)
     const QSignalBlocker b14(m_feedGrabExistingCheck);
     const QSignalBlocker b15(m_feedDownloadCategoryCombo);
     const QSignalBlocker b16(m_feedNetworkCombo);
+    const QSignalBlocker b17(m_feedActionCombo);
+    const QSignalBlocker b18(m_feedHistorySpin);
 
     m_feedNameEdit->setText(feed.value(QStringLiteral("name")).toString());
     const bool isUrl = feed.value(QStringLiteral("kind")).toString() == QLatin1String("url");
@@ -5783,6 +5888,9 @@ void OptionsDialog::populateFeedDetails(int index)
     m_feedEnabledCheck->setChecked(feed.value(QStringLiteral("enabled")).toBool(true));
     m_feedGrabExistingCheck->setChecked(
         feed.value(QStringLiteral("grabExisting")).toBool(false));
+    m_feedActionCombo->setCurrentIndex(feed.value(QStringLiteral("listOnly")).toBool(false) ? 1 : 0);
+    m_feedHistorySpin->setValue(int(feed.value(QStringLiteral("historyLimit"))
+                                        .toInteger(IndexerFeed::kDefaultHistory)));
 
     // findData, not an index: the combo holds category *indices* as item data,
     // and a feed can name one the list no longer has. -1 then falls back to
@@ -5808,17 +5916,19 @@ void OptionsDialog::populateFeedDetails(int index)
                        static_cast<QWidget*>(m_feedMaxAgeSpin),
                        static_cast<QWidget*>(m_feedIntervalSpin),
                        static_cast<QWidget*>(m_feedEnabledCheck),
-                       static_cast<QWidget*>(m_feedGrabExistingCheck),
-                       static_cast<QWidget*>(m_feedDownloadCategoryCombo)}) {
+                       static_cast<QWidget*>(m_feedActionCombo),
+                       static_cast<QWidget*>(m_feedHistorySpin)}) {
         w->setEnabled(have);
     }
+    updateFeedModeControls();
 
     if (m_feedStatusLabel) {
         const qint64 matched = feed.value(QStringLiteral("lastMatched")).toInteger(0);
         const qint64 seen = feed.value(QStringLiteral("seenCount")).toInteger(0);
+        const qint64 listed = feed.value(QStringLiteral("itemCount")).toInteger(0);
         m_feedStatusLabel->setText(
-            have ? tr("%1 queued on the last check; %2 releases remembered.")
-                       .arg(matched).arg(seen)
+            have ? tr("%1 queued on the last check; %2 releases remembered, %3 listed.")
+                       .arg(matched).arg(seen).arg(listed)
                  : QString());
     }
 }
@@ -5877,6 +5987,8 @@ void OptionsDialog::applyFeedDetails()
     feed.insert(QStringLiteral("intervalMinutes"), m_feedIntervalSpin->value());
     feed.insert(QStringLiteral("enabled"), m_feedEnabledCheck->isChecked());
     feed.insert(QStringLiteral("grabExisting"), m_feedGrabExistingCheck->isChecked());
+    feed.insert(QStringLiteral("listOnly"), m_feedActionCombo->currentIndex() == 1);
+    feed.insert(QStringLiteral("historyLimit"), m_feedHistorySpin->value());
     feed.insert(QStringLiteral("downloadCategory"),
                 m_feedDownloadCategoryCombo->currentData().toInt());
 
@@ -5948,6 +6060,32 @@ void OptionsDialog::checkFeedNow()
     });
 }
 
+void OptionsDialog::showFeed()
+{
+    if (!m_ipc || m_currentFeed < 0 || m_currentFeed >= m_feeds.size())
+        return;
+
+    // The daemon lists the feed it has stored: save edits first.
+    if (m_applyBtn->isEnabled()) {
+        onApply();
+        if (m_applyBtn->isEnabled())
+            return;   // a page refused its values
+    }
+    const QString name = m_feeds.at(m_currentFeed).value(QStringLiteral("name")).toString();
+    if (name.isEmpty())
+        return;
+    emit showFeedRequested(name);
+    accept();
+}
+
+void OptionsDialog::updateFeedModeControls()
+{
+    const bool queues = m_currentFeed >= 0 && m_currentFeed < m_feeds.size()
+                        && m_feedActionCombo->currentIndex() == 0;
+    m_feedGrabExistingCheck->setEnabled(queues);
+    m_feedDownloadCategoryCombo->setEnabled(queues);
+}
+
 void OptionsDialog::applyFeedStatus(const QCborMap& status)
 {
     const QString name = status.value(QStringLiteral("name")).toString();
@@ -5958,7 +6096,7 @@ void OptionsDialog::applyFeedStatus(const QCborMap& status)
         QCborMap feed = m_feeds.at(i);
         for (const auto& key : {QStringLiteral("lastPolled"), QStringLiteral("lastError"),
                                 QStringLiteral("lastMatched"), QStringLiteral("seenCount"),
-                                QStringLiteral("polling")}) {
+                                QStringLiteral("itemCount"), QStringLiteral("polling")}) {
             feed.insert(key, status.value(key));
         }
         m_feeds[i] = feed;
@@ -7667,7 +7805,7 @@ void OptionsDialog::loadSettings()
         item->setText(0, e.hostPort);
         item->setText(1, e.fingerprint.left(23) + QStringLiteral("…"));
         item->setToolTip(1, e.fingerprint);
-        item->setText(2, QLocale().toString(e.firstSeen.toLocalTime(), QLocale::ShortFormat));
+        item->setText(2, toDisplayString(e.firstSeen.toLocalTime()));
     }
     loadTunnelPeers();
 
@@ -7682,6 +7820,8 @@ void OptionsDialog::loadSettings()
     m_transferDoubleClickCheck->setChecked(thePrefs.transferDoubleClick());
     m_showDwlPercentageCheck->setChecked(thePrefs.showDwlPercentage());
     m_downloadBarModeCombo->setCurrentIndex(thePrefs.downloadBarMode());
+    refreshDateFormatSamples();
+    m_dateFormatCombo->setCurrentIndex(static_cast<int>(dateFormatModeFromInt(theUiState.dateFormat())));
     m_showActiveDownloadsBoldCheck->setChecked(thePrefs.showActiveDownloadsBold());
     m_showRatesInTitleCheck->setChecked(thePrefs.showRatesInTitle());
     m_showStatusBarFreeSpaceCheck->setChecked(thePrefs.showStatusBarFreeSpace());
@@ -7928,6 +8068,10 @@ void OptionsDialog::saveSettings()
     thePrefs.setTransferDoubleClick(m_transferDoubleClickCheck->isChecked());
     thePrefs.setShowDwlPercentage(m_showDwlPercentageCheck->isChecked());
     thePrefs.setDownloadBarMode(m_downloadBarModeCombo->currentIndex());
+    // GUI-only like the language; applies now, lists repaint after the dialog
+    theUiState.setDateFormat(m_dateFormatCombo->currentIndex());
+    thePrefs.setDateFormat(m_dateFormatCombo->currentIndex());
+    setDateFormat(dateFormatModeFromInt(m_dateFormatCombo->currentIndex()), m_langCombo->currentData().toString());
     thePrefs.setShowActiveDownloadsBold(m_showActiveDownloadsBoldCheck->isChecked());
     thePrefs.setShowRatesInTitle(m_showRatesInTitleCheck->isChecked());
     thePrefs.setShowStatusBarFreeSpace(m_showStatusBarFreeSpaceCheck->isChecked());
@@ -8035,6 +8179,7 @@ void OptionsDialog::saveSettings()
     thePrefs.setChatUnreadBadge(m_chatUnreadBadgeCheck->isChecked());
     thePrefs.setChatWebLinks(m_chatWebLinksCheck->isChecked());
     thePrefs.setChatModStar(m_chatModStarCheck->isChecked());
+    thePrefs.setChatRoomPrivateMessages(m_chatRoomPrivateCheck->isChecked());
     thePrefs.setChatRoomMedia(m_chatRoomMediaCheck->isChecked());
     thePrefs.setChatRoomVideos(m_chatRoomVideosCheck->isChecked());
 
@@ -8416,6 +8561,9 @@ void OptionsDialog::saveSettings()
         m_btI2pPage->appendTo(req);
 #endif
 
+        m_integrationsPage->appendTo(req);
+        m_uploadsPage->appendTo(req);
+
         // Web Interface page
         req.append(QStringLiteral("webServerEnabled"));
         req.append(m_webEnabledCheck->isChecked());
@@ -8667,6 +8815,8 @@ void OptionsDialog::saveSettings()
         req.append(m_showDwlPercentageCheck->isChecked());
         req.append(QStringLiteral("downloadBarMode"));
         req.append(static_cast<qint64>(m_downloadBarModeCombo->currentIndex()));
+        req.append(QStringLiteral("dateFormat"));   // web interface dates
+        req.append(static_cast<qint64>(m_dateFormatCombo->currentIndex()));
         req.append(QStringLiteral("showActiveDownloadsBold"));
         req.append(m_showActiveDownloadsBoldCheck->isChecked());
         req.append(QStringLiteral("showRatesInTitle"));
@@ -8754,6 +8904,8 @@ void OptionsDialog::saveSettings()
         req.append(m_chatWebLinksCheck->isChecked());
         req.append(QStringLiteral("chatModStar"));
         req.append(m_chatModStarCheck->isChecked());
+        req.append(QStringLiteral("chatRoomPrivateMessages"));
+        req.append(m_chatRoomPrivateCheck->isChecked());
         req.append(QStringLiteral("chatRoomMedia"));
         req.append(m_chatRoomMediaCheck->isChecked());
         req.append(QStringLiteral("chatRoomVideos"));
@@ -8781,10 +8933,12 @@ void OptionsDialog::saveSettings()
             if (!ipc || !resp.isValid() || !resp.fieldBool(0))
                 return;
             Ipc::IpcMessage get(Ipc::IpcMsgType::GetPreferences);
-            ipc->sendRequest(std::move(get), [](const Ipc::IpcMessage& prefs) {
+            ipc->sendRequest(std::move(get), [ipc](const Ipc::IpcMessage& prefs) {
                 if (!prefs.isValid() || !prefs.fieldBool(0))
                     return;
                 thePrefs.updateFromCbor(prefs.fieldMap(1));
+                if (ipc)
+                    emit ipc->preferencesMirrored();
                 // a network switched on or off claims or drops its file types (#121)
                 if (theUiState.firstStartWizardDone())
                     applyDesktopIntegration();
@@ -9250,6 +9404,7 @@ void OptionsDialog::fillDaemonSettings(const QCborMap& prefs)
 
     // Messages and Comments page (daemon-side)
     m_msgFriendsOnlyCheck->setChecked(prefs.value(QStringLiteral("msgOnlyFriends")).toBool());
+    m_chatRoomPrivateCheck->setChecked(prefs.value(QStringLiteral("chatRoomPrivateMessages")).toBool());
     bool spamOn = prefs.value(QStringLiteral("enableSpamFilter")).toBool();
     m_advancedSpamFilterCheck->setChecked(spamOn);
     m_requireCaptchaCheck->setChecked(prefs.value(QStringLiteral("useChatCaptchas")).toBool());
@@ -9435,6 +9590,10 @@ void OptionsDialog::fillDaemonSettings(const QCborMap& prefs)
     m_btSeedMinSeedsSpin->setValue(int(prefs.value(QStringLiteral("btSeedMinSeeds")).toInteger(0)));
     m_btPortMappingCheck->setChecked(prefs.value(QStringLiteral("btPortMapping")).toBool(true));
     m_btI2pPage->load(prefs);
+#endif
+    m_integrationsPage->load(prefs);
+    m_uploadsPage->load(prefs);
+#ifdef EMULE_HAVE_BITTORRENT
     m_btMaxConnSpin->setValue(int(prefs.value(QStringLiteral("btMaxConnections"))
                                       .toInteger(Preferences::kDefaultBtMaxConnections)));
     m_btMaxConnPerTorrentSpin->setValue(
@@ -10042,7 +10201,7 @@ void OptionsDialog::showGeoIpStatus(const QCborMap& status, const QString& messa
                                  ? QStringLiteral("DB-IP Country Lite")
                                  : QStringLiteral("GeoLite2-Country");
         text = tr("Database: %1 from %2")
-                   .arg(name, QLocale().toString(built.date(), QLocale::ShortFormat));
+                   .arg(name, toDisplayString(built.date()));
     } else if (geoIpSourceSelection() == 1) {
         text = tr("Database: none — click \"Update now\" to download it");
     } else {
@@ -10059,7 +10218,7 @@ void OptionsDialog::showGeoIpStatus(const QCborMap& status, const QString& messa
 // Edited as one entry per line; stored '|'-separated like stock.
 void OptionsDialog::editFilenameCleanups()
 {
-    QDialog dlg(this);
+    FitDialog dlg(this);
     dlg.setWindowTitle(tr("Filename Cleanup"));
     auto* layout = new QVBoxLayout(&dlg);
     layout->addWidget(new QLabel(
@@ -10189,6 +10348,8 @@ bool OptionsDialog::hasPage(int page) const
         return false;
     // ToDo: selling page hidden until it is decided if/how selling is used
     if (page == PageEd3kSelling)
+        return false;
+    if (page == PageFeeds)   // a tab of PageIndexers now
         return false;
     return page >= 0 && page < m_pages->count();
 }
@@ -10535,10 +10696,12 @@ void OptionsDialog::reloadPreferencesFile()
         if (!ipc)
             return;
         ipc->sendRequest(Ipc::IpcMessage(Ipc::IpcMsgType::GetPreferences),
-                         [self](const Ipc::IpcMessage& prefs) {
+                         [self, ipc](const Ipc::IpcMessage& prefs) {
             if (!prefs.isValid() || !prefs.fieldBool(0))
                 return;
             thePrefs.updateFromCbor(prefs.fieldMap(1));
+            if (ipc)
+                emit ipc->preferencesMirrored();
             if (!self)
                 return;
             self->m_loading = true;
@@ -10673,6 +10836,20 @@ void OptionsDialog::loadTunnelPeers()
             item->setData(1, Qt::UserRole, node);
         }
     });
+}
+
+void OptionsDialog::refreshDateFormatSamples()
+{
+    if (!m_dateFormatCombo)
+        return;
+    const QDateTime now = QDateTime::currentDateTime();
+    const QString lang = m_langCombo ? m_langCombo->currentData().toString() : QString{};
+    m_dateFormatCombo->setItemText(0, tr("Operating system locale (%1)")
+        .arg(dateFormatSample(DateFormatMode::System, lang, now)));
+    m_dateFormatCombo->setItemText(1, tr("Language setting (%1)")
+        .arg(dateFormatSample(DateFormatMode::Language, lang, now)));
+    m_dateFormatCombo->setItemText(2, tr("ISO 8601 (%1)")
+        .arg(dateFormatSample(DateFormatMode::Iso, lang, now)));
 }
 
 } // namespace eMule

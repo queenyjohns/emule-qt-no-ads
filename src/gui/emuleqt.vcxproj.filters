@@ -28,10 +28,19 @@
     <ClCompile Include="dialogs\AddFriendDialog.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="dialogs\IntegrationsPage.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="dialogs\UploadsPage.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="dialogs\CategoryDialog.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="dialogs\AddSourceDialog.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="dialogs\ArchivePreviewPage.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="dialogs\ArchivePreviewPanel.cpp">
@@ -53,6 +62,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="controls\ClientListModel.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="controls\ForwardingListModel.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="app\CommandLineExec.cpp">
@@ -124,6 +136,12 @@
     <ClCompile Include="controls\UsenetProgressDelegate.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="controls\UsenetQueueModel.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="panels\UsenetPanel.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="app\Ed2kSchemeHandler.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -137,6 +155,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="dialogs\RememberedSizeDialog.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="dialogs\FitDialog.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="dialogs\FileDetailDialog.cpp">
@@ -230,6 +251,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="utils\LocateFilesAction.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="utils\CreditDownloadMenu.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="utils\Ed3kLinkMenu.cpp">
@@ -331,10 +355,16 @@
     <ClCompile Include="panels\Ed3kOwnSetsView.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="panels\Ed3kProxyCacheView.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="panels\Ed3kRoomMediaView.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="panels\Ed3kRoomTab.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="panels\Ed3kRoomFinder.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="panels\Ed3kRoomList.cpp">
@@ -594,6 +624,12 @@
     <QtMoc Include="dialogs\AddFriendDialog.h">
       <Filter>Header Files</Filter>
     </QtMoc>
+    <QtMoc Include="dialogs\IntegrationsPage.h">
+      <Filter>Header Files</Filter>
+    </QtMoc>
+    <QtMoc Include="dialogs\UploadsPage.h">
+      <Filter>Header Files</Filter>
+    </QtMoc>
     <QtMoc Include="dialogs\CategoryDialog.h">
       <Filter>Header Files</Filter>
     </QtMoc>
@@ -604,6 +640,9 @@
       <Filter>Header Files</Filter>
     </QtMoc>
     <QtMoc Include="dialogs\UsenetDetailsDialog.h">
+      <Filter>Header Files</Filter>
+    </QtMoc>
+    <QtMoc Include="dialogs\ArchivePreviewPage.h">
       <Filter>Header Files</Filter>
     </QtMoc>
     <QtMoc Include="dialogs\ArchivePreviewPanel.h">
@@ -678,6 +717,12 @@
     <ClInclude Include="utils\PriorityText.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="controls\ElidedLabel.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="controls\HighSpeedCreditsLabel.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="utils\Ed3kKeyText.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -685,6 +730,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="utils\CompleteSourcesText.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="utils\DateTimeFormat.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="utils\SharedDirState.h">
@@ -697,6 +745,12 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="dialogs\RouterPage.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="controls\LocalTextBrowser.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="utils\PlainMessageBox.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="dialogs\VpnPromo.h">
@@ -739,6 +793,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="utils\LocateFilesAction.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="utils\CreditDownloadMenu.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="utils\Ed3kLinkMenu.h">
@@ -840,6 +897,9 @@
     <QtMoc Include="controls\ClientListModel.h">
       <Filter>Header Files</Filter>
     </QtMoc>
+    <QtMoc Include="controls\ForwardingListModel.h">
+      <Filter>Header Files</Filter>
+    </QtMoc>
     <ClInclude Include="app\CommandLineExec.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -894,6 +954,12 @@
     <QtMoc Include="controls\UsenetProgressDelegate.h">
       <Filter>Header Files</Filter>
     </QtMoc>
+    <QtMoc Include="controls\UsenetQueueModel.h">
+      <Filter>Header Files</Filter>
+    </QtMoc>
+    <QtMoc Include="panels\UsenetPanel.h">
+      <Filter>Header Files</Filter>
+    </QtMoc>
     <ClInclude Include="app\Ed2kSchemeHandler.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -907,6 +973,9 @@
       <Filter>Header Files</Filter>
     </QtMoc>
     <QtMoc Include="dialogs\RememberedSizeDialog.h">
+      <Filter>Header Files</Filter>
+    </QtMoc>
+    <QtMoc Include="dialogs\FitDialog.h">
       <Filter>Header Files</Filter>
     </QtMoc>
     <QtMoc Include="dialogs\FileDetailDialog.h">
@@ -957,10 +1026,16 @@
     <QtMoc Include="panels\Ed3kOwnSetsView.h">
       <Filter>Header Files</Filter>
     </QtMoc>
+    <QtMoc Include="panels\Ed3kProxyCacheView.h">
+      <Filter>Header Files</Filter>
+    </QtMoc>
     <QtMoc Include="panels\Ed3kRoomMediaView.h">
       <Filter>Header Files</Filter>
     </QtMoc>
     <QtMoc Include="panels\Ed3kRoomTab.h">
+      <Filter>Header Files</Filter>
+    </QtMoc>
+    <QtMoc Include="panels\Ed3kRoomFinder.h">
       <Filter>Header Files</Filter>
     </QtMoc>
     <QtMoc Include="panels\Ed3kRoomList.h">
@@ -1867,6 +1942,15 @@
       <Filter>Resource Files</Filter>
     </None>
     <None Include="..\..\resources\icons\Torrent.ico">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="..\..\resources\icons\BuddyServed.ico">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="..\..\resources\icons\BuddyOurs.ico">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="..\..\resources\icons\Forwarding.ico">
       <Filter>Resource Files</Filter>
     </None>
     <None Include="..\..\resources\icons\I2P.ico">

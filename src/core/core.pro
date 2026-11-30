@@ -108,6 +108,10 @@ SOURCES += \
     files/PartFile.cpp \
     files/PartFileConvert.cpp \
     files/PartFileSizeLookup.cpp \
+    files/SourceAvailability.cpp \
+    files/AvailabilityLookup.cpp \
+    transfer/PowerShare.cpp \
+    search/ServerHashSearch.cpp \
     files/PartFileWriteThread.cpp \
     files/PublishKeywordList.cpp \
     files/ShareableFile.cpp \
@@ -142,6 +146,7 @@ SOURCES += \
     kademlia/KadSearchManager.cpp \
     kademlia/KadUDPListener.cpp \
     kademlia/KadUInt128.cpp \
+    media/FfmpegLog.cpp \
     media/FrameGrabThread.cpp \
     media/ContainerSniffer.cpp \
     media/MediaContainers.cpp \
@@ -180,6 +185,7 @@ SOURCES += \
     net/Pinger.cpp \
     net/ServerSocket.cpp \
     net/SmtpClient.cpp \
+    net/PinnedRelay.cpp \
     net/TlsRelay.cpp \
     net/UDPSocket.cpp \
     net/quic/QuicNatConnection.cpp \
@@ -213,6 +219,7 @@ SOURCES += \
     stats/SaveFolderSpace.cpp \
     stats/StatsSnapshot.cpp \
     transfer/BandwidthSplit.cpp \
+    transfer/QueuePositions.cpp \
     transfer/DownloadQueue.cpp \
     transfer/ImportParts.cpp \
     transfer/Scheduler.cpp \
@@ -252,8 +259,13 @@ SOURCES += \
     webserver/WebServerApi.cpp \
     webserver/WebServerMcp.cpp \
     webserver/WebServerTorrents.cpp \
+    webserver/WebServerUi.cpp \
     webserver/WebServerEd3k.cpp \
     webserver/WebServerIndexer.cpp \
+    webserver/WebServerArr.cpp \
+    webserver/ArrCompat.cpp \
+    webserver/ArrSearchBridge.cpp \
+    webserver/ArrWanted.cpp \
     webserver/StreamTokenStore.cpp \
     webserver/WebSessionManager.cpp \
     webserver/WebTemplateEngine.cpp
@@ -300,6 +312,11 @@ HEADERS += \
     files/PartFile.h \
     files/PartFileConvert.h \
     files/PartFileSizeLookup.h \
+    files/SourceAvailability.h \
+    files/AvailabilityLookup.h \
+    transfer/PowerShare.h \
+    search/ServerHashSearch.h \
+    transfer/PowerShareMode.h \
     files/PartFileWriteThread.h \
     files/PublishKeywordList.h \
     files/ShareableFile.h \
@@ -340,6 +357,7 @@ HEADERS += \
     kademlia/KadUDPKey.h \
     kademlia/KadUDPListener.h \
     kademlia/KadUInt128.h \
+    media/FfmpegLog.h \
     media/FrameGrabThread.h \
     media/ContainerSniffer.h \
     media/MediaInfo.h \
@@ -380,6 +398,7 @@ HEADERS += \
     net/Pinger.h \
     net/ServerSocket.h \
     net/SmtpClient.h \
+    net/PinnedRelay.h \
     net/TlsRelay.h \
     net/ThrottledSocket.h \
     net/UDPSocket.h \
@@ -392,6 +411,7 @@ HEADERS += \
     prefs/DownloadCategory.h \
     prefs/CategoryView.h \
     prefs/IndexerConfig.h \
+    prefs/ArrInstance.h \
     prefs/IndexerFeed.h \
     prefs/Preferences.h \
     prefs/SpeedRules.h \
@@ -422,6 +442,7 @@ HEADERS += \
     stats/SaveFolderSpace.h \
     stats/StatsSnapshot.h \
     transfer/BandwidthSplit.h \
+    transfer/QueuePositions.h \
     transfer/DownloadQueue.h \
     transfer/ImportParts.h \
     transfer/Scheduler.h \
@@ -451,6 +472,8 @@ HEADERS += \
     utils/OtherFunctions.h \
     utils/SidecarProcess.h \
     utils/FileRelocate.h \
+    utils/CreditsText.h \
+    utils/HosterLinkPrivacy.h \
     utils/FolderList.h \
     utils/PathUtils.h \
     utils/SafeRemove.h \
@@ -460,6 +483,7 @@ HEADERS += \
     utils/SafeFile.h \
     utils/SettingsUtils.h \
     utils/StringUtils.h \
+    utils/DateTimeText.h \
     utils/UsenetDisplay.h \
     utils/ThreadUtils.h \
     utils/TimeUtils.h \
@@ -477,6 +501,10 @@ HEADERS += \
     webserver/HosterWebBackend.h \
     webserver/Ed3kWebBackend.h \
     webserver/IndexerWebBackend.h \
+    webserver/ArrCompat.h \
+    webserver/ArrSearchBridge.h \
+    webserver/ArrWanted.h \
+    webserver/FormParts.h \
     webserver/ApiOpBuilder.h \
     webserver/MetaGrabWebBackend.h \
     webserver/TorrentWebBackend.h \
