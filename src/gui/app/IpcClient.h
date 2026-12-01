@@ -218,6 +218,9 @@ public:
     /// replyTo: a post id (hex), empty none -> ids
     int postEd3kRoom(const QString& room, const QString& text, const QString& replyTo = {},
                      ResponseCallback callback = nullptr, bool withoutInfo = false);
+    /// Changes the own post @p target, or takes it back (room.md §2.8)
+    int changeEd3kRoomPost(const QString& room, const QString& target, const QString& text, bool retract,
+                           ResponseCallback callback = nullptr);
     int setEd3kRoomNick(const QString& room, const QString& nick, ResponseCallback callback = nullptr);
     /// Owner: flags _CLOSED 2, _MODERATED 4; mods: member keys
     int setEd3kRoomInfo(const QString& room, const QString& title, const QString& about, int flags,
@@ -413,7 +416,8 @@ signals:
     void logMessageReceived(const Ipc::IpcMessage& msg);
     void sharedFileUpdated(const Ipc::IpcMessage& msg);
     void sharedFileRemoved(const Ipc::IpcMessage& msg);
-    void sharedHashingChanged(int count);
+    /// @p secondsLeft -1: not known yet
+    void sharedHashingChanged(int count, int percent, qint64 secondsLeft);
     void uploadUpdated(const Ipc::IpcMessage& msg);
     void kadUpdated(const Ipc::IpcMessage& msg);
     void kadSearchesChanged(const Ipc::IpcMessage& msg);

@@ -83,7 +83,6 @@ Ed3kSession::Ed3kSession(QObject* parent)
     : QObject(parent)
     , m_hide(std::make_unique<Ed3kHide>(*this))
 {
-    m_readPool.setMaxThreadCount(2);
     m_timer.setSingleShot(true);
     m_timer.setTimerType(Qt::PreciseTimer);
     connect(&m_timer, &QTimer::timeout, this, &Ed3kSession::onTimer);
@@ -319,6 +318,7 @@ void Ed3kSession::stop()
     if (const QStringList watched = m_declineWatch.files() + m_declineWatch.directories(); !watched.isEmpty())
         m_declineWatch.removePaths(watched);
     saveState(true);
+    emit aboutToStop();
     m_lan.reset();
     if (m_http)
         m_http->clear();

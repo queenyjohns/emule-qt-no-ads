@@ -149,6 +149,7 @@ public:
     QStringList openSteps;       ///< open() sends these status events first
     bool holdAfterSteps = false; ///< open() stops after its steps (a plugin stuck on a captcha)
     QSet<QString> puzzleUrls;    ///< open() asks an image puzzle; no answer ends needsUser{skipped}
+    QSet<QString> downHosts;     ///< accountCheck(): no answer
     QSet<QString> captchaHosts;  ///< accountCheck(): a login captcha, then a puzzle to solve in the browser
     QList<TaskId> cancelled;
     std::map<std::uint64_t, TaskId> puzzles;   ///< asked, not answered yet
@@ -356,6 +357,12 @@ public:
             return t;
         }
         ResolverEvent e;
+        if (downHosts.contains(host)) {
+            e.kind = ResolverEvent::Kind::Failed;
+            e.code = QStringLiteral("network");
+            later(t, e);
+            return t;
+        }
         e.kind = ResolverEvent::Kind::Account;
         e.valid = true;
         e.premium = premiumHosts.contains(host);
@@ -2176,6 +2183,32 @@ private slots:
         QCOMPARE(r.resolver.accountChecks, 2);
     }
 
+    /// a check that gets no answer says nothing of the login: premium stays, the failure shows
+    void account_aFailedCheckKeepsWhatIsKnown()
+    {
+        Rig r;
+        const QString prem = QStringLiteral("prem.example");
+        r.resolver.hosts += prem;
+        r.resolver.premiumHosts = {prem};
+        r.prefs.accounts = {{prem, QStringLiteral("u"), QStringLiteral("p")}};
+        QVERIFY(r.start(true));
+        QTRY_COMPARE_WITH_TIMEOUT(r.join->accountTier(prem), 2, 10000);
+        r.resolver.downHosts = {prem};
+        const auto error = [&] { return r.join->loginCheck(prem, QStringLiteral("u")).error; };
+        r.join->checkAccount(prem, QStringLiteral("u"), {});
+        QTRY_COMPARE_WITH_TIMEOUT(error(), QStringLiteral("network"), 10000);
+        QCOMPARE(r.join->accountTier(prem), 2);
+        QVERIFY(r.join->ownAccount(prem)->known);
+        // not of another password
+        r.join->checkAccount(prem, QStringLiteral("u"), QStringLiteral("other"));
+        QTRY_VERIFY_WITH_TIMEOUT(!r.join->ownAccount(prem)->known, 10000);
+        // an answer clears it
+        r.resolver.downHosts.clear();
+        r.join->checkAccount(prem, QStringLiteral("u"), {});
+        QTRY_COMPARE_WITH_TIMEOUT(r.join->accountTier(prem), 2, 10000);
+        QVERIFY(error().isEmpty());
+    }
+
     /// streams per hoster: a premium account JD's limit (capped by maxStreams), a free one 1
     void streams_premiumAccountLimit()
     {
@@ -2307,6 +2340,37 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(unusable(), QStringLiteral("login"), 10000);
         QTest::qWait(300);
         QCOMPARE(saved.count(), 0);
+    }
+
+    /// Options' Hoster page: only logins without a check of the last hour are asked (solvers too,
+    /// no browser login); a running check and its failure show
+    void account_staleChecksForOptions()
+    {
+        Rig r;
+        const QString cap = QStringLiteral("cap.example");
+        const QString solver = QStringLiteral("solver.example");
+        r.resolver.captchaHosts = {cap};
+        r.prefs.accounts = {{cap, QStringLiteral("u"), QStringLiteral("p")}};
+        r.prefs.solversEnabled = true;
+        r.prefs.solvers = {{solver, {}, QStringLiteral("key")}};
+        QVERIFY(r.start(true));
+        QSignalSpy asked(r.join.get(), &Ed3kHosterJoin::puzzleAsked);
+        QTRY_COMPARE_WITH_TIMEOUT(asked.count(), 1, 10000);
+        QCOMPARE(r.resolver.accountChecks, 1);
+        QVERIFY(r.join->loginCheck(cap, QStringLiteral("u")).checking);
+        // the running one is not doubled, the solver is asked
+        r.join->checkStaleAccounts();
+        QCOMPARE(r.resolver.accountChecks, 2);
+        QVERIFY(!r.resolver.checkedAccounts.last().askLogin);
+        QVERIFY(r.join->loginCheck(solver, {}).checking);
+        QTRY_VERIFY_WITH_TIMEOUT(!r.join->loginCheck(solver, {}).checking, 10000);
+        QVERIFY(r.join->loginCheck(solver, {}).at > 0);
+        QVERIFY(r.join->loginCheck(solver, {}).error.isEmpty());
+        // a failed check tells why, and is a check too
+        r.join->answerPuzzle(asked.at(0).at(1).toULongLong(), {});
+        QTRY_COMPARE_WITH_TIMEOUT(r.join->loginCheck(cap, QStringLiteral("u")).error, QStringLiteral("captcha"), 10000);
+        r.join->checkStaleAccounts();
+        QCOMPARE(r.resolver.accountChecks, 2);
     }
 
     /// a login needs a confirmation code: the check waits, the user's code finishes it; a Check

@@ -247,12 +247,14 @@ static QString ipcMsgTypeName(Ipc::IpcMsgType type)
     case T::GetEd3kMyFriendLink:  return QStringLiteral("GetEd3kMyFriendLink");
     case T::SendEd3kChat:         return QStringLiteral("SendEd3kChat");
     case T::EndEd3kChat:          return QStringLiteral("EndEd3kChat");
+    case T::GetEd3kChatLog:       return QStringLiteral("GetEd3kChatLog");
     case T::PushEd3kFriendsChanged: return QStringLiteral("PushEd3kFriendsChanged");
     case T::PushEd3kChatMessage:  return QStringLiteral("PushEd3kChatMessage");
     case T::PushEd3kChatSent:     return QStringLiteral("PushEd3kChatSent");
     case T::PushEd3kChatFailed:   return QStringLiteral("PushEd3kChatFailed");
     case T::PushEd3kFriendRequest: return QStringLiteral("PushEd3kFriendRequest");
     case T::PushEd3kChatState:    return QStringLiteral("PushEd3kChatState");
+    case T::PushEd3kChatLog:      return QStringLiteral("PushEd3kChatLog");
     case T::ResolveEd3kName:      return QStringLiteral("ResolveEd3kName");
     case T::OpenEd3kName:         return QStringLiteral("OpenEd3kName");
     case T::GetEd3kNames:         return QStringLiteral("GetEd3kNames");
@@ -376,6 +378,7 @@ static QString ipcMsgTypeName(Ipc::IpcMsgType type)
     case T::HosterAction:         return QStringLiteral("HosterAction");
     case T::AnswerHosterPuzzle:   return QStringLiteral("AnswerHosterPuzzle");
     case T::CheckHosterAccount:   return QStringLiteral("CheckHosterAccount");
+    case T::CheckHosterAccounts:  return QStringLiteral("CheckHosterAccounts");
     case T::AnswerHosterAccountCode: return QStringLiteral("AnswerHosterAccountCode");
     case T::StatStream:           return QStringLiteral("StatStream");
     case T::ReadStream:           return QStringLiteral("ReadStream");
@@ -1104,6 +1107,19 @@ int IpcClient::postEd3kRoom(const QString& room, const QString& text, const QStr
     return sendRequest(std::move(msg), std::move(callback));
 }
 
+int IpcClient::changeEd3kRoomPost(const QString& room, const QString& target, const QString& text, bool retract,
+                                  ResponseCallback callback)
+{
+    IpcMessage msg(IpcMsgType::PostEd3kRoom);
+    msg.append(room);
+    msg.append(text);
+    msg.append(QString());
+    msg.append(false);
+    msg.append(target);
+    msg.append(retract);
+    return sendRequest(std::move(msg), std::move(callback));
+}
+
 int IpcClient::setEd3kRoomNick(const QString& room, const QString& nick, ResponseCallback callback)
 {
     IpcMessage msg(IpcMsgType::SetEd3kRoomNick);
@@ -1720,7 +1736,7 @@ void IpcClient::dispatchPushEvent(const IpcMessage& msg)
     case IpcMsgType::PushSharedFileRemoved: emit sharedFileRemoved(msg); break;
     case IpcMsgType::PushSharedHashing:
         m_sharedHashing = static_cast<int>(msg.fieldInt(0));
-        emit sharedHashingChanged(m_sharedHashing);
+        emit sharedHashingChanged(m_sharedHashing, static_cast<int>(msg.fieldInt(1)), msg.fieldInt(2));
         break;
     case IpcMsgType::PushUploadUpdate:     emit uploadUpdated(msg); break;
     case IpcMsgType::PushKadUpdate:        emit kadUpdated(msg); break;
