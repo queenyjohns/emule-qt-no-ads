@@ -46,6 +46,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QDirIterator>
+#include <QSet>
 #include <QTimer>
 
 #include <ctime>
@@ -174,6 +175,31 @@ void DownloadQueue::loadPartMet(const QString& metFile, const PartMetPreload* pr
                       argStr(partFile->gapList().size()),
                       argStr(static_cast<uint64>(partFile->completedSize())),
                       argStr(static_cast<uint64>(partFile->fileSize()))));
+}
+
+int DownloadQueue::takeUpPartMets(const std::vector<PartMetPreload>& mets)
+{
+    // same folding as eMule::samePath: a case or separator difference is not a new file
+    const auto key = [](const QString& path) {
+        const QString clean = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+        return clean.toCaseFolded();
+#else
+        return clean;
+#endif
+    };
+    QSet<QString> loaded;
+    for (const PartFile* f : m_items)
+        if (f)
+            loaded.insert(key(f->fullName() + QStringLiteral(".met")));
+    const qsizetype before = m_items.size();
+    for (const PartMetPreload& pre : mets)
+        if (!loaded.contains(key(pre.metPath)))
+            loadPartMet(pre.metPath, &pre);
+    const int added = int(m_items.size() - before);
+    if (added > 0)
+        sortByPriority();
+    return added;
 }
 
 // ===========================================================================

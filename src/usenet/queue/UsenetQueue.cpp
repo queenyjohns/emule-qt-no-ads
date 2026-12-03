@@ -5830,7 +5830,17 @@ void UsenetQueue::noteRefetchResolved(ItemRuntime& rt, int fileIndex, int segmen
 
 void UsenetQueue::refreshDiskState(bool force)
 {
-    if (!thePrefs.checkDiskspace()) {
+    // The checks below are syscalls and the tick runs four times a second; a stat
+    // on an offline share can block for seconds.
+    if (!force && m_diskCheckClock.isValid()
+        && m_diskCheckClock.elapsed() < kDiskCheckIntervalMs) {
+        return;
+    }
+    m_diskCheckClock.start();
+
+    // an unplugged disk parks the queue even with the space check off: every article
+    // written there fails, and a failed item reports a good release as bad
+    if (!thePrefs.checkDiskspace() && !eMule::volumeMissing(thePrefs.usenetTempDir())) {
         if (m_diskBlocked) {
             m_diskBlocked = false;
             m_diskStallLogged = false;
@@ -5840,15 +5850,8 @@ void UsenetQueue::refreshDiskState(bool force)
         return;
     }
 
-    // QStorageInfo is a syscall and the tick runs four times a second.
-    if (!force && m_diskCheckClock.isValid()
-        && m_diskCheckClock.elapsed() < kDiskCheckIntervalMs) {
-        return;
-    }
-    m_diskCheckClock.start();
-
     const QString dir = thePrefs.usenetTempDir();
-    const qint64 floor = qint64(thePrefs.minFreeDiskSpace());
+    const qint64 floor = thePrefs.checkDiskspace() ? qint64(thePrefs.minFreeDiskSpace()) : 0;
     const std::optional<std::uint64_t> free = eMule::tryFreeDiskSpace(dir);
 
     // Unknown counts as blocked. Writing into a volume nothing can measure is
@@ -5866,7 +5869,8 @@ void UsenetQueue::refreshDiskState(bool force)
     m_diskBlocked = blocked;
 
     const QString reason = !free.has_value()
-        ? tr("cannot read free space on the download folder")
+        ? (eMule::volumeMissing(dir) ? tr("the download folder is not available")
+                                     : tr("cannot read free space on the download folder"))
         : tr("waiting for disk space — %1 free, %2 required")
               .arg(formatByteSize(qint64(*free)), formatByteSize(floor));
 
@@ -5892,12 +5896,11 @@ bool UsenetQueue::itemDiskBlocked(const ItemRuntime& rt)
     const QString& root = rt.item->workRoot;
     if (root.isEmpty())
         return m_diskBlocked;
-    if (!thePrefs.checkDiskspace())
-        return false;
     RootRoom& room = m_rootRoom[root];
     if (!room.clock.isValid() || room.clock.elapsed() >= kDiskCheckIntervalMs) {
         room.clock.start();
-        room.blocked = !volumeHasRoom(root);
+        // unplugged: blocked with the space check off too
+        room.blocked = thePrefs.checkDiskspace() ? !volumeHasRoom(root) : eMule::volumeMissing(root);
     }
     return room.blocked;
 }
