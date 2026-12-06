@@ -6,6 +6,7 @@
 #include "Ed3kEd2kJoin.h"
 #include "Ed3kSession.h"
 #include "Ed3kShared.h"
+#include "Ed3kStore.h"
 
 #include "app/AppContext.h"
 #include "client/ClientList.h"
@@ -125,8 +126,10 @@ private slots:
     void aHintedSourceIsUsedOverEd3k();
     void anUnansweredHintFallsBackToEd2k();
     void aClientWaitsForEd3kThenFallsBack();
+    void aQueuedSourceIsOfferedToEd3kWithoutADial();
     void aContradictedSizeIsNotJoinedAndACorrectedOneIsLookedUpAgain();
     void anEd3kFileOfKnownEd2kHashIsOneJointDownload();
+    void aJointDownloadKeepsItsRootOverARestart();
 
 private:
     /// B's eD2K part file for @p md4 of @p size (owned by the queue).
@@ -218,6 +221,11 @@ void tst_Ed3kEd2kJoin::anEd2kDownloadIsFedFromEd3k()
         QCOMPARE(info->bytes, join.ed3kBytes(md4));
         QVERIFY(info->bytes > 0);
         QVERIFY(info->transferring <= info->sources);
+        // file bar: the seeder holds every part, none may read "no sources"
+        if (!info->partSources.empty()) {
+            QCOMPARE(info->partSources.size(), std::size_t(pf->partCount()));
+            QVERIFY(std::ranges::all_of(info->partSources, [](std::uint16_t n) { return n >= 1; }));
+        }
     }
     QVERIFY(!join.infoOf(md4Of(payload(kFileSize, 9))).has_value());   // not a download here
     join.stop();
@@ -328,6 +336,14 @@ void tst_Ed3kEd2kJoin::aHintedSourceIsUsedOverEd3k()
     // QTRY counts steps, not wall time, and retries on failure: well under the 300 s watchdog
     QTRY_COMPARE_WITH_TIMEOUT(client->ed3kRoute(), Ed3kRoute::Preferred, 30000);
     QCOMPARE(client->downloadStateDisplayString(), QStringLiteral("ViaEd3k"));
+    // its source row goes by the node that answered, not the 12 hint bytes: Hello (agent) found
+    const auto root = *join.rootOf(md4);
+    const auto node = *w.a.nodeId();
+    QTRY_VERIFY_WITH_TIMEOUT(std::ranges::any_of(join.sourcesOf(root), [&](const auto& s) { return s.node == node; }), 10000);
+    QVERIFY(std::ranges::none_of(join.sourcesOf(root), [&](const auto& s) { return !(s.node == node); }));
+    const auto hello = w.b.engine()->peerHello(node);
+    QVERIFY(hello.has_value());
+    QVERIFY(!hello->agent.empty());
 
     // a legacy hash is no hint
     auto legacy = std::make_unique<UpDownClient>();
@@ -441,6 +457,45 @@ void tst_Ed3kEd2kJoin::aClientWaitsForEd3kThenFallsBack()
     viaEd3k->setReqFile(nullptr);
 }
 
+// A queued source is re-asked over UDP, never through askForDownload(): the hint goes out
+// from the UDP re-ask (no wait), and an answer takes it off the eD2K queue
+void tst_Ed3kEd2kJoin::aQueuedSourceIsOfferedToEd3kWithoutADial()
+{
+    PartFile* pf = addPartFile(md4Of(payload(1000, 9)), 1000, QStringLiteral("queued.bin"));
+    QVERIFY(pf);
+    QList<bool> waits;
+    theApp.ed3kHint = [&waits](UpDownClient&, bool wait) {
+        waits.append(wait);
+        return AppContext::Ed3kHint::Started;
+    };
+    auto client = std::make_unique<UpDownClient>();
+    std::array<uint8, 16> hash{};
+    hash.fill(0x33);
+    client->setUserHash(hash.data());
+    client->setConnectAddress(Address::fromString(QStringLiteral("127.0.0.1")));
+    client->setUserIDHybrid(0x7F000003);
+    client->setUserPort(9);
+    client->setReqFile(pf);
+    client->setDownloadState(DownloadState::OnQueue);
+    client->udpReaskForDownload();
+    QCOMPARE(waits, QList<bool>{false});
+    QCOMPARE(client->ed3kRoute(), Ed3kRoute::Pending);
+    QCOMPARE(client->downloadState(), DownloadState::OnQueue);
+    // pending: not offered twice
+    client->udpReaskForDownload();
+    QCOMPARE(waits.size(), 1);
+    // answered over ed3k: off the eD2K queue
+    client->setEd3kRoute(Ed3kRoute::Preferred);
+    QCOMPARE(client->downloadState(), DownloadState::None);
+    QCOMPARE(client->downloadStateDisplayString(), QStringLiteral("ViaEd3k"));
+    // a fresh hard failure: an eD2K answer right after it does not try ed3k again
+    client->setEd3kRoute(Ed3kRoute::Failed);
+    client->udpReaskACK(5);
+    QCOMPARE(client->ed3kRoute(), Ed3kRoute::Failed);
+    QCOMPARE(waits.size(), 1);
+    client->setReqFile(nullptr);
+}
+
 // wrong-download-size.md: a file whose size is in doubt is not joined; once corrected, the
 // ed2k alias is looked up under the new md4 ‖ size (dropped first, or seen changed on a tick)
 void tst_Ed3kEd2kJoin::aContradictedSizeIsNotJoinedAndACorrectedOneIsLookedUpAgain()
@@ -520,10 +575,18 @@ void tst_Ed3kEd2kJoin::anEd3kFileOfKnownEd2kHashIsOneJointDownload()
     src.entries.push_back(SharedEntry{md4, path, name, std::uint64_t(data.size())});
     Ed3kShared shared(w.a, src, w.da.path());
     QSignalSpy sharedSpy(&shared, &Ed3kShared::fileShared);
+    // A's source record stored: B's one source search (no re-search within the test) finds it
+    bool sourcesStored = false;
+    const auto storedConn = QObject::connect(&w.a, &Ed3kSession::eventPolled, [&](const ::ed3k::Event& ev, bool*) {
+        if (const auto* p = std::get_if<::ed3k::event::SourcesPublished>(&ev); p && p->nodes > 0)
+            sourcesStored = true;
+    });
     shared.start();
     QTRY_COMPARE_WITH_TIMEOUT(sharedSpy.count(), 1, 20000);
     QVERIFY(shared.aliasPublished(md4));
     const ::ed3k::Root root = *shared.rootOf(md4);
+    QTRY_VERIFY_WITH_TIMEOUT(sourcesStored, 30000);
+    QObject::disconnect(storedConn);
 
     Ed3kEd2kJoin join(w.b, *m_queue, w.db.path());
     join.setSearchGap(60 * 60 * 1000);   // the root comes from the row, not an alias search
@@ -570,6 +633,51 @@ void tst_Ed3kEd2kJoin::anEd3kFileOfKnownEd2kHashIsOneJointDownload()
     QCOMPARE(pairSpy.first().at(1).value<Ed3kEd2kJoin::Pair>(), Ed3kEd2kJoin::Pair::Trusted);
     join.stop();
     shared.stop();
+}
+
+// the row's root is no ALIAS anybody publishes: a restart takes it from roots.tsv, no
+// alias search; gone with the download
+void tst_Ed3kEd2kJoin::aJointDownloadKeepsItsRootOverARestart()
+{
+    World w;
+    QVERIFY(w.up());
+    const QString name = QStringLiteral("kept-root.bin");
+    const QByteArray data = payload(kFileSize, 17);
+    const QByteArray md4 = md4Of(data);
+    ::ed3k::Root root{};
+    for (std::size_t i = 0; i < root.bytes.size(); ++i)
+        root.bytes[i] = std::uint8_t(i * 7 + 3);
+    {
+        IdleJoin join(w.b, *m_queue, w.db.path());
+        join.setSearchGap(60 * 60 * 1000);
+        join.start();
+        const auto added = join.addDownload(root, md4, std::uint64_t(data.size()), name, 0, false);
+        QVERIFY2(added.has_value() && *added, qPrintable(added.has_value() ? QString() : added.error()));
+        QCOMPARE(join.rootOf(md4), std::optional(root));
+        join.stop();
+    }
+    flushBlobWrites();
+
+    // the next run: the part file is there, the root at once
+    IdleJoin again(w.b, *m_queue, w.db.path());
+    again.setSearchGap(60 * 60 * 1000);
+    QCOMPARE(again.seededRoot(md4), std::optional(root));
+    again.start();
+    QCOMPARE(again.rootOf(md4), std::optional(root));
+    const auto info = again.infoOf(md4);
+    QVERIFY(info.has_value());
+    QVERIFY(!info->searching);
+
+    // removed: not kept any more
+    PartFile* pf = m_queue->fileByID(reinterpret_cast<const uint8*>(md4.constData()));
+    QVERIFY(pf);
+    m_queue->removeFile(pf);
+    delete pf;
+    QVERIFY(!again.seededRoot(md4).has_value());
+    again.stop();
+    flushBlobWrites();
+    IdleJoin third(w.b, *m_queue, w.db.path());
+    QVERIFY(!third.seededRoot(md4).has_value());
 }
 
 // ---------------------------------------------------------------------------

@@ -57,6 +57,7 @@ static QString ipcMsgTypeName(Ipc::IpcMsgType type)
     case T::GetSearchResults:     return QStringLiteral("GetSearchResults");
     case T::StopSearch:           return QStringLiteral("StopSearch");
     case T::SearchMore:           return QStringLiteral("SearchMore");
+    case T::FindSimilarFiles:     return QStringLiteral("FindSimilarFiles");
     case T::RemoveSearch:         return QStringLiteral("RemoveSearch");
     case T::ClearAllSearches:     return QStringLiteral("ClearAllSearches");
     case T::DownloadSearchFile:   return QStringLiteral("DownloadSearchFile");
@@ -221,6 +222,7 @@ static QString ipcMsgTypeName(Ipc::IpcMsgType type)
     case T::ExportTorrent:        return QStringLiteral("ExportTorrent");
     case T::GetBtStatus:          return QStringLiteral("GetBtStatus");
     case T::GetTorrentFilePreview: return QStringLiteral("GetTorrentFilePreview");
+    case T::GetTorrentKnownTypes: return QStringLiteral("GetTorrentKnownTypes");
     case T::GetBtStats:           return QStringLiteral("GetBtStats");
     case T::CreateTorrent:        return QStringLiteral("CreateTorrent");
     case T::CancelTorrentCreation: return QStringLiteral("CancelTorrentCreation");
@@ -351,6 +353,12 @@ static QString ipcMsgTypeName(Ipc::IpcMsgType type)
     case T::PublishEd3kOwnSet:    return QStringLiteral("PublishEd3kOwnSet");
     case T::Ed3kOwnSetControl:    return QStringLiteral("Ed3kOwnSetControl");
     case T::GetEd3kOwnSetLink:    return QStringLiteral("GetEd3kOwnSetLink");
+    case T::GetEd3kAuthorKeys:    return QStringLiteral("GetEd3kAuthorKeys");
+    case T::IssueEd3kCert:        return QStringLiteral("IssueEd3kCert");
+    case T::JoinEd3kCoOwner:      return QStringLiteral("JoinEd3kCoOwner");
+    case T::GetEd3kSitePosts:     return QStringLiteral("GetEd3kSitePosts");
+    case T::AnswerEd3kSitePost:   return QStringLiteral("AnswerEd3kSitePost");
+    case T::PushEd3kSitePost:     return QStringLiteral("PushEd3kSitePost");
     case T::GetEd3kFileLinks:     return QStringLiteral("GetEd3kFileLinks");
     case T::PushEd3kOwnSetsChanged: return QStringLiteral("PushEd3kOwnSetsChanged");
     case T::GetProxyCache:        return QStringLiteral("GetProxyCache");
@@ -418,6 +426,7 @@ static QString ipcMsgTypeName(Ipc::IpcMsgType type)
     case T::GetHosterFavicons:    return QStringLiteral("GetHosterFavicons");
     case T::PushHosterCatalog:    return QStringLiteral("PushHosterCatalog");
     case T::PushLinkGrabber:      return QStringLiteral("PushLinkGrabber");
+    case T::PushHosterUploads:    return QStringLiteral("PushHosterUploads");
     default:
         return QStringLiteral("Unknown(%1)").arg(static_cast<int>(type));
     }
@@ -1324,7 +1333,7 @@ int IpcClient::requestEd3kOwnSets(ResponseCallback callback)
 }
 
 int IpcClient::publishEd3kOwnSet(const QString& folder, const QStringList& files, const QString& title, int kind,
-                                 const QStringList& exts, ResponseCallback callback)
+                                 const QStringList& exts, ResponseCallback callback, const QCborMap& part)
 {
     IpcMessage msg(IpcMsgType::PublishEd3kOwnSet);
     msg.append(folder);
@@ -1332,6 +1341,8 @@ int IpcClient::publishEd3kOwnSet(const QString& folder, const QStringList& files
     msg.append(title);
     msg.append(qint64(kind));
     msg.append(QCborArray::fromStringList(exts));
+    if (!part.isEmpty())
+        msg.append(part);
     return sendRequest(std::move(msg), std::move(callback));
 }
 
@@ -1516,6 +1527,7 @@ void IpcClient::onMessageReceived(const IpcMessage& msg)
             m_lastKadId = m_lastUsenetId = m_lastServerId = m_lastLogId = m_lastVerboseId = 0;
             m_lastEd3kId = m_lastEd3kVerboseId = m_lastEd3kKadId = m_lastLeecherId = 0;
             m_lastTorrentId = m_lastHosterId = m_lastTorrentVerboseId = m_lastHosterVerboseId = 0;
+            m_lastHosterUploadId = 0;
             m_lastServerMsgId = 0;
             m_daemonToken = newToken;
         }
@@ -1725,6 +1737,7 @@ void IpcClient::dispatchPushEvent(const IpcMessage& msg)
     case IpcMsgType::PushEd3kOwnSetsChanged: emit ed3kOwnSetsChanged(msg); break;
     case IpcMsgType::PushProxyCache:         emit proxyCacheChanged(msg); break;
     case IpcMsgType::PushEd3kSetOffer:     emit ed3kSetOffered(msg); break;
+    case IpcMsgType::PushEd3kSitePost:     emit ed3kSitePost(msg); break;
     case IpcMsgType::PushEd3kJoinFiles:    emit ed3kJoinFilesAsked(msg); break;
     case IpcMsgType::PushEd3kStakeClaims:  emit ed3kStakeClaimsChanged(msg); break;
     case IpcMsgType::PushEd3kStakeTx:      emit ed3kStakeTx(msg); break;
@@ -1738,6 +1751,7 @@ void IpcClient::dispatchPushEvent(const IpcMessage& msg)
     case IpcMsgType::PushHosterAccount:    emit hosterAccountChecked(msg); break;
     case IpcMsgType::PushHosterLinkCheck:  emit hosterLinkChecked(msg); break;
     case IpcMsgType::PushLinkGrabber:      emit linkGrabberChanged(msg); break;
+    case IpcMsgType::PushHosterUploads:    emit hosterUploadsChanged(msg); break;
     case IpcMsgType::PushHosterCatalog:    emit hosterCatalogChanged(msg); break;
     case IpcMsgType::PushSharedFileUpdate: emit sharedFileUpdated(msg); break;
     case IpcMsgType::PushSharedFileRemoved: emit sharedFileRemoved(msg); break;
@@ -1785,7 +1799,8 @@ void IpcClient::requestLogSync()
                                      m_lastLogId,  m_lastVerboseId, m_lastEd3kId,
                                      m_lastEd3kVerboseId, m_lastEd3kKadId, m_lastLeecherId,
                                      m_lastTorrentId, m_lastHosterId,
-                                     m_lastTorrentVerboseId, m_lastHosterVerboseId});
+                                     m_lastTorrentVerboseId, m_lastHosterVerboseId,
+                                     m_lastHosterUploadId});
     IpcMessage req(IpcMsgType::SyncLogs);
     req.append(static_cast<qint64>(fromId));
 
@@ -2101,6 +2116,8 @@ int64_t& IpcClient::lastLogId(const QString& cat, QtMsgType severity)
         return m_lastUsenetId;
     if (cat == QStringLiteral("emule.torrent"))
         return severity == QtDebugMsg ? m_lastTorrentVerboseId : m_lastTorrentId;
+    if (cat == QStringLiteral("emule.hoster.upload"))
+        return m_lastHosterUploadId;
     if (cat == QStringLiteral("emule.hoster"))
         return severity == QtDebugMsg ? m_lastHosterVerboseId : m_lastHosterId;
     if (cat == QStringLiteral("emule.server"))

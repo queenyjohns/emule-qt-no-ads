@@ -43,6 +43,9 @@
 #include "dialogs/CollectionCreateDialog.h"
 #include "dialogs/CollectionViewDialog.h"
 #include "dialogs/Ed3kOwnSetDialog.h"
+#ifdef EMULE_HAVE_HOSTER_UPLOAD
+#include "dialogs/Ed3kHosterUploadDialog.h"
+#endif
 #ifdef EMULE_HAVE_BITTORRENT
 #include "dialogs/TorrentCreatorDialog.h"
 #endif
@@ -634,6 +637,17 @@ void SharedFilesPanel::onFileContextMenu(const QPoint& pos)
         addMode(tr("On"), static_cast<int>(PowerShareMode::On));
         addMode(tr("Automatic"), static_cast<int>(PowerShareMode::Auto));
     }
+
+#ifdef EMULE_HAVE_HOSTER_UPLOAD
+    // Upload to Hosters — complete files with an eD2K hash (docs/hoster-upload.local.md §6.7)
+    {
+        QStringList md4s;
+        for (const SharedFileRow* f : sel)
+            if (!f->isPartFile && !f->ed3kOnly)
+                md4s << f->hash;
+        Ed3kHosterUploadDialog::addMenu(m_contextMenu, m_ipc, this, md4s);
+    }
+#endif
 
     // Collection submenu — advanced mode only
     if (thePrefs.showExtControls()) {
@@ -2262,6 +2276,7 @@ void SharedFilesPanel::onFolderContextMenu(const QPoint& pos)
             ->setEnabled(m_ipc && m_ipc->isConnected());
         menu.addAction(tr("Publish New Version..."), this, [this] { m_ownSetsView->choosePublishNewVersion(this); })
             ->setEnabled(m_ipc && m_ipc->isConnected());
+        m_ownSetsView->addPanelActions(&menu, this);
         menu.exec(m_folderTree->viewport()->mapToGlobal(pos));
         return;
     }

@@ -146,6 +146,8 @@ SOURCES += \
     dialogs/AddFriendDialog.cpp \
     dialogs/IntegrationsPage.cpp \
     dialogs/UploadsPage.cpp \
+    dialogs/Ed3kHosterUploadDialog.cpp \
+    dialogs/Ed3kHosterUploadPage.cpp \
     dialogs/CategoryDialog.cpp \
     dialogs/ArchivePreviewPage.cpp \
     dialogs/ArchivePreviewLoader.cpp \
@@ -176,6 +178,7 @@ SOURCES += \
     dialogs/Ed3kFilterPage.cpp \
     dialogs/Ed3kDeclineDialog.cpp \
     dialogs/Ed3kOwnSetDialog.cpp \
+    dialogs/Ed3kSetAuthorDialogs.cpp \
     dialogs/Ed3kSellDialogs.cpp \
     dialogs/Ed3kSellPage.cpp \
     dialogs/Ed3kStakeGroup.cpp \
@@ -312,6 +315,8 @@ HEADERS += \
     dialogs/AddFriendDialog.h \
     dialogs/IntegrationsPage.h \
     dialogs/UploadsPage.h \
+    dialogs/Ed3kHosterUploadDialog.h \
+    dialogs/Ed3kHosterUploadPage.h \
     dialogs/CategoryDialog.h \
     dialogs/ArchivePreviewPage.h \
     dialogs/ArchivePreviewLoader.h \
@@ -345,6 +350,7 @@ HEADERS += \
     dialogs/Ed3kFilterPage.h \
     dialogs/Ed3kDeclineDialog.h \
     dialogs/Ed3kOwnSetDialog.h \
+    dialogs/Ed3kSetAuthorDialogs.h \
     dialogs/Ed3kSellDialogs.h \
     dialogs/Ed3kSellPage.h \
     dialogs/Ed3kStakeGroup.h \

@@ -91,7 +91,7 @@ struct Ed3kCreditPrefs {
     static constexpr uint64 kAutoThresholdMin = 200;
     /// YAML only: the balance is read this often (s) while a GUI shows it, else every 10 min
     uint32 visibleReadS = 60;
-    static constexpr uint32 kVisibleReadMin = 10;
+    static constexpr uint32 kVisibleReadMin = 60;   // credit.md §11: at most once a minute
     static constexpr uint32 kVisibleReadMax = 600;
     /// credits per MiB → tenths, rounded and held to 2.0..50.0
     [[nodiscard]] static uint32 autoFactorOf(double credits)
@@ -151,6 +151,45 @@ struct Ed3kHosterAccount {
     }
 };
 
+/// Uploads to file hosters (docs/hoster-upload.local.md §6.7), YAML `ed3k: hoster: upload:`,
+/// IPC keys `ed3kHosterUpload*`. Used by builds with EMULE_HAVE_HOSTER_UPLOAD; kept by all.
+struct Ed3kHosterUploadPrefs {
+    static constexpr int kPartSizeMin = 10;     ///< MiB
+    static constexpr int kPartSizeMax = 4096;   ///< MiB: a sealed hoster link covers at most 4 GiB
+    /// WinRAR, stored, volumes of {part} bytes; a token holding {password} is dropped without one
+    static constexpr const char* kDefaultArchiverCommand = "rar a -m0 -ep1 -idq -v{part}b -hp{password} {out}.rar {in}";
+    bool enabled = false;          ///< ed3kHosterUploadEnabled: uploads allowed at all
+    int partSize = 200;            ///< ed3kHosterUploadPartSize: MiB per volume, one size for every hoster
+    int mode = 0;                  ///< ed3kHosterUploadMode: 0 plain archive, 1 sealed volumes
+    int archiver = 0;              ///< ed3kHosterUploadArchiver: 0 built-in zip (libarchive), 1 external tool
+    QString archiverCommand = QString::fromLatin1(kDefaultArchiverCommand);   ///< ed3kHosterUploadArchiverCommand
+    QString password;              ///< ed3kHosterUploadPassword: archive password, public in PACKED records
+    QStringList hosts;             ///< ed3kHosterUploadHosts: account domains, in order of preference
+    int copies = 2;                ///< ed3kHosterUploadCopies: hosters per volume
+    int maxParallel = 1;           ///< ed3kHosterUploadMaxParallel
+    int maxRate = 0;               ///< ed3kHosterUploadMaxRate: KiB/s cap on top of the split; 0 = none (YAML only)
+    int rateShare = 25;            ///< ed3kHosterUploadRateShare: % of the upload limit kept while all upload; idle line is borrowed
+    int dayCapGB = 40;             ///< ed3kHosterUploadDayCap: GiB per day; 0 = no cap
+    bool keepVolumes = true;       ///< ed3kHosterUploadKeepVolumes: volumes stay shared after upload
+    bool reupload = true;          ///< ed3kHosterUploadReupload: dead own links uploaded again
+    bool withdraw = true;          ///< ed3kHosterUploadWithdraw: links withdrawn when the file is unshared
+    bool autoUpload = false;       ///< ed3kHosterUploadAuto: automatic uploads
+    bool autoChosen = true;        ///< ed3kHosterUploadAutoChosen: files marked "Keep on hosters"
+    QStringList autoCategories;    ///< ed3kHosterUploadAutoCategories: files completing there are uploaded
+    bool autoPopular = true;       ///< ed3kHosterUploadAutoPopular
+    int autoMinRequests = 20;      ///< ed3kHosterUploadAutoMinRequests: within autoDays
+    int autoDays = 7;              ///< ed3kHosterUploadAutoDays
+    int autoMaxSources = 20;        ///< ed3kHosterUploadAutoMaxSources: complete sources at most
+    int autoMinSizeMB = 50;        ///< ed3kHosterUploadAutoMinSize
+    int autoMaxSizeGB = 20;        ///< ed3kHosterUploadAutoMaxSize
+    int autoMinAgeHours = 6;      ///< ed3kHosterUploadAutoMinAge: shared at least this long
+    QString autoExclude;           ///< ed3kHosterUploadAutoExclude: name wildcards by ';'
+    int autoMaxJobs = 300;           ///< ed3kHosterUploadAutoMaxJobs: automatic jobs per day
+    /// part size in bytes
+    [[nodiscard]] quint64 partBytes() const { return quint64(std::clamp(partSize, kPartSizeMin, kPartSizeMax)) << 20; }
+    bool operator==(const Ed3kHosterUploadPrefs&) const = default;
+};
+
 /// Links at file hosters (hoster.md), YAML `ed3k: hoster:`, IPC keys `ed3kHoster*`.
 /// Hoster downloads are on by default (they need the ed3k node); vouched links are published by
 /// default (the user's choice; hoster.md §4.1 holds them back by default).
@@ -200,6 +239,7 @@ struct Ed3kHosterPrefs {
     quint64 proxyBuyRootlessCap = 8ULL << 30;   ///< ed3kHosterProxyBuyRootlessCap: bytes from a single proxy with nothing to compare with; 0 = no cap
     quint64 proxyBuyDayCap = 0;            ///< ed3kHosterProxyBuyDayCap: YAML/IPC only: µ credits per local day; 0 = no cap
     bool proxyBuySamples = true;           ///< ed3kHosterProxyBuySamples: pieces compared between proxies (proxy.md §7)
+    Ed3kHosterUploadPrefs upload;          ///< uploads to hosters (docs/hoster-upload.local.md §6)
     bool operator==(const Ed3kHosterPrefs&) const = default;
 };
 
@@ -1861,6 +1901,11 @@ public:
     /// the node. IPC/REST key `ed3kForceOpen`.
     [[nodiscard]] bool ed3kForceOpen() const;
     void setEd3kForceOpen(bool val);
+    /// While a player waits on an ed3k download (preview, seeking): few block requests per
+    /// source, by its rate and the media bitrate, so a seek isn't stuck behind 16 old ranges
+    /// (Protocol.md §12.6). YAML `ed3k.playFewRanges` only, no GUI. Default on.
+    [[nodiscard]] bool ed3kPlayFewRanges() const;
+    void setEd3kPlayFewRanges(bool val);
     /// Dial the index node an eD2K server names (ST_ED3K, ed3k §11) on its own. Default off:
     /// kept only. Live; off again drops a dialled one at a node restart. IPC/REST `ed3kAutoIndexNode`.
     [[nodiscard]] bool ed3kAutoIndexNode() const;

@@ -265,8 +265,9 @@ public:
     int requestEd3kOwnSets(ResponseCallback callback);
     /// @p folder (every file below it) or @p files -> {id, link} (a paid one: SellEd3k next)
     /// @p exts: file types suggested to followers (file-set.md §5.3)
+    /// @p part: kind 4 (a part of another's set): {link, cert}
     int publishEd3kOwnSet(const QString& folder, const QStringList& files, const QString& title, int kind,
-                          const QStringList& exts, ResponseCallback callback = nullptr);
+                          const QStringList& exts, ResponseCallback callback = nullptr, const QCborMap& part = {});
     /// action 1 new version, 2 unpublish, 3 retitle (@p title)
     int controlEd3kOwnSet(int action, const QString& id, const QString& title = {}, ResponseCallback callback = nullptr);
     /// action 5: the file types suggested to followers (a published set gets a new version)
@@ -518,6 +519,8 @@ signals:
     void proxyCacheChanged(const Ipc::IpcMessage& msg);
     /// [link] — a set opened as a website is no website: offer it for download.
     void ed3kSetOffered(const Ipc::IpcMessage& msg);
+    /// name.md §6.6: a website posted; [post] (GetEd3kSitePosts), answered with AnswerEd3kSitePost
+    void ed3kSitePost(const Ipc::IpcMessage& msg);
     /// PushEd3kJoinFiles: which other files of a download's set to download too
     void ed3kJoinFilesAsked(const Ipc::IpcMessage& msg);
     /// [room, {id, author, authorId, nick, moderator, sent, text, replyTo}] — a post.
@@ -558,6 +561,8 @@ signals:
     void hosterLinkChecked(const Ipc::IpcMessage& msg);
     /// PushLinkGrabber: the Link Grabber list changed
     void linkGrabberChanged(const Ipc::IpcMessage& msg);
+    /// PushHosterUploads: hoster upload jobs changed (the GetHosterUploads data)
+    void hosterUploadsChanged(const Ipc::IpcMessage& msg);
 
     /// [searchId, rows] — a batch of indexer results, as each indexer answers.
     void indexerResultsReceived(const Ipc::IpcMessage& msg);
@@ -662,6 +667,7 @@ private:
     int64_t m_lastHosterId  = 0;    // Hoster tab
     int64_t m_lastTorrentVerboseId = 0;   // Torrent Verbose / Hoster Verbose tabs
     int64_t m_lastHosterVerboseId = 0;
+    int64_t m_lastHosterUploadId = 0;    // Hoster Uploads tab
     int64_t m_lastServerId  = 0;
     int64_t m_lastLogId     = 0;  // Log tab
     int64_t m_lastVerboseId = 0;

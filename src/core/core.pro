@@ -81,6 +81,7 @@ SOURCES += \
     archive/ArchiveScan.cpp \
     archive/ArchiveContentsHook.cpp \
     archive/ExternalUnpacker.cpp \
+    archive/ArchiveVolumeWriter.cpp \
     archive/ArchiveRecovery.cpp \
     archive/ArchiveUnpack.cpp \
     chat/IrcClient.cpp \
@@ -106,6 +107,7 @@ SOURCES += \
     files/AbstractFile.cpp \
     files/CollectionFile.cpp \
     files/KnownFile.cpp \
+    files/DownloadHistory.cpp \
     files/KnownFileList.cpp \
     files/PartFile.cpp \
     files/PartFileConvert.cpp \
@@ -286,6 +288,7 @@ HEADERS += \
     archive/ArchiveScan.h \
     archive/ArchiveContentsHook.h \
     archive/ExternalUnpacker.h \
+    archive/ArchiveVolumeWriter.h \
     archive/ArchiveRecovery.h \
     archive/ArchiveUnpack.h \
     chat/IrcClient.h \
@@ -312,6 +315,7 @@ HEADERS += \
     files/AbstractFile.h \
     files/CollectionFile.h \
     files/KnownFile.h \
+    files/DownloadHistory.h \
     files/KnownFileList.h \
     files/HashProgress.h \
     files/SideHasher.h \
@@ -448,6 +452,7 @@ HEADERS += \
     stats/SaveFolderSpace.h \
     stats/StatsSnapshot.h \
     transfer/BandwidthSplit.h \
+    transfer/EndgameTrim.h \
     transfer/QueuePositions.h \
     transfer/DownloadQueue.h \
     transfer/ImportParts.h \
@@ -467,6 +472,7 @@ HEADERS += \
     utils/OwnerOnly.h \
     utils/SystemMemory.h \
     utils/BackgroundFileWriter.h \
+    utils/CounterRate.h \
     utils/DiskLoadLimiter.h \
     utils/ReadOnceHint.h \
     utils/StallWatchdog.h \

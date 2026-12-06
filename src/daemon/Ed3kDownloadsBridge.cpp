@@ -375,6 +375,19 @@ bool downloadOf([[maybe_unused]] const QByteArray& root, bool& inProgress, QStri
 #endif
 }
 
+bool wasCancelled([[maybe_unused]] const QByteArray& root)
+{
+#ifdef EMULE_HAVE_ED3K
+    ffi::Root r;
+    if (!s_downloads || root.size() != qsizetype(r.bytes.size()))
+        return false;
+    std::memcpy(r.bytes.data(), root.constData(), r.bytes.size());
+    return s_downloads->wasCancelled(r);
+#else
+    return false;
+#endif
+}
+
 bool fileOf([[maybe_unused]] const QString& hexRoot, [[maybe_unused]] QString& path, [[maybe_unused]] QString& name)
 {
 #ifdef EMULE_HAVE_ED3K
@@ -561,7 +574,8 @@ std::optional<QCborMap> detailsOf([[maybe_unused]] const QString& hexRoot, [[may
 #endif
 }
 
-UsenetStreamSource streamFrom([[maybe_unused]] const QString& hexRoot, [[maybe_unused]] qint64 offset)
+UsenetStreamSource streamFrom([[maybe_unused]] const QString& hexRoot, [[maybe_unused]] qint64 offset,
+                              [[maybe_unused]] bool steer)
 {
     UsenetStreamSource src;
 #ifdef EMULE_HAVE_ED3K
@@ -571,7 +585,7 @@ UsenetStreamSource streamFrom([[maybe_unused]] const QString& hexRoot, [[maybe_u
     const auto info = s_downloads->info(*r);
     if (!info || info->state == ed3k::Ed3kDownloadInfo::State::Failed || info->path.isEmpty())
         return src;
-    const auto held = s_downloads->playFrom(*r, std::uint64_t(offset));
+    const auto held = s_downloads->playFrom(*r, std::uint64_t(offset), steer);
     if (!held)
         return src;
     src.found = true;
@@ -579,6 +593,7 @@ UsenetStreamSource streamFrom([[maybe_unused]] const QString& hexRoot, [[maybe_u
     src.totalSize = qint64(info->size);
     src.availableEnd = qint64(*held);
     src.complete = info->state == ed3k::Ed3kDownloadInfo::State::Complete;
+    src.progress = qint64(info->done);
     src.pieces = {{info->path, 0, 0, qint64(info->size)}};
 #endif
     return src;

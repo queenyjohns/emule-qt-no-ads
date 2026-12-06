@@ -66,6 +66,7 @@
 #include "client/UpDownClient.h"
 #include "files/KnownFile.h"
 #include "files/KnownFileList.h"
+#include "files/SimilarNames.h"
 #include "files/PartFileConvert.h"
 #include "files/PartFile.h"
 #include "media/MediaInfo.h"
@@ -322,7 +323,7 @@ QString localFolderOf(const uint8* hash)
 
 /// determineKnownType() for an ed3k row: its 16 B hash is half the root, no MD4. An ed3k
 /// download of the root, else the MD4 (the row's alias, or a shared file hashed to that
-/// root) through the eD2K lists. @p sharedRoots: Ed3kBridge::sharedRootIndex(), built lazily.
+/// root) through the eD2K lists, else ed3k's own cancelled list. @p sharedRoots: Ed3kBridge::sharedRootIndex(), built lazily.
 SearchFile::KnownType determineEd3kKnownType(const QByteArray& root, QByteArray md4,
                                              std::optional<QHash<QByteArray, QByteArray>>& sharedRoots,
                                              QString& folder)
@@ -350,6 +351,8 @@ SearchFile::KnownType determineEd3kKnownType(const QByteArray& root, QByteArray 
         folder = dlFolder;
         return SearchFile::KnownType::Downloaded;
     }
+    if (Ed3kDownloadsBridge::wasCancelled(root))
+        return SearchFile::KnownType::Cancelled;
     return SearchFile::KnownType::Unknown;
 }
 
@@ -575,6 +578,7 @@ void IpcClientHandler::onMessageReceived(const IpcMessage& msg)
     case IpcMsgType::ClearAllSearches:     handleClearAllSearches(msg); break;
     case IpcMsgType::DownloadSearchFile:   handleDownloadSearchFile(msg); break;
     case IpcMsgType::GetKnownTypes:        handleGetKnownTypes(msg); break;
+    case IpcMsgType::FindSimilarFiles:     handleFindSimilarFiles(msg); break;
     case IpcMsgType::GetSharedFiles:       handleGetSharedFiles(msg); break;
     case IpcMsgType::SetSharedFilePriority: handleSetSharedFilePriority(msg); break;
     case IpcMsgType::SetPowerShareMode: handleSetPowerShareMode(msg); break;
@@ -1713,6 +1717,11 @@ void IpcClientHandler::handleGetKnownTypes(const IpcMessage& msg)
             QString folder;
             types.append(static_cast<int>(determineEd3kKnownType(root, md4, sharedRoots, folder)));
             folders.append(folder);
+        } else if (hashStr.startsWith(QStringLiteral("bt:"))) {
+            // torrent id: in the list, or its history (BtBridge::knownTypeOf)
+            const int t = BtBridge::knownTypeOf(hashStr);
+            types.append(t != 0 ? t : static_cast<int>(SearchFile::KnownType::Unknown));
+            folders.append(QString());
         } else if (hexToHash(hashStr, hashBuf)) {
             types.append(static_cast<int>(determineKnownType(hashBuf)));
             folders.append(localFolderOf(hashBuf));
@@ -1724,6 +1733,83 @@ void IpcClientHandler::handleGetKnownTypes(const IpcMessage& msg)
     IpcMessage reply = IpcMessage::makeResult(msg.seqId(), true, QCborValue(types));
     reply.append(QCborValue(folders));
     sendMessage(reply);
+}
+
+void IpcClientHandler::handleFindSimilarFiles(const IpcMessage& msg)
+{
+    // [name, hash?, excludeSame?]: Similar Files tab. Nothing is indexed: the names are
+    // copied here (shared QStrings), scored on the pool and dropped with the reply.
+    constexpr int kMinScore = 50;
+    constexpr std::size_t kMaxResults = 100;
+    struct Snapshot {
+        QString query;
+        std::vector<QString> names;
+        std::vector<MD4Key> hashes;
+    };
+    struct Ranked {
+        std::vector<MD4Key> hashes;
+        std::vector<int> scores;
+    };
+    auto snap = std::make_shared<Snapshot>();
+    snap->query = msg.fieldString(0);
+    uint8 subject[16]{};
+    const bool hasSubject = hexToHash(msg.fieldString(1), subject);
+    const bool excludeSame = msg.fieldBool(2);
+    bool sameFound = false;
+
+    const auto take = [&](const KnownFile* f) {
+        if (hasSubject && std::memcmp(f->fileHash(), subject, 16) == 0) {
+            sameFound = !excludeSame;   // the same file: 100 %, whatever its name
+            return;
+        }
+        snap->names.push_back(f->fileName());
+        snap->hashes.emplace_back(f->fileHash());
+    };
+    // known.met holds every hashed file (shared or not); unfinished downloads are only
+    // in the queue. A file in both counts once, as the download.
+    if (theApp.downloadQueue) {
+        for (const PartFile* pf : theApp.downloadQueue->files())
+            take(pf);
+    }
+    if (theApp.knownFileList) {
+        theApp.knownFileList->forEachFile([&](const KnownFile* f) {
+            if (!theApp.downloadQueue || !theApp.downloadQueue->userFileByID(f->fileHash()))
+                take(f);
+        });
+    }
+    const MD4Key subjectKey = hasSubject ? MD4Key(subject) : MD4Key();
+
+    offCoreThread(this, [snap] {
+        const auto matches = SimilarNames::rank(snap->query, snap->names, kMinScore, kMaxResults);
+        Ranked r;
+        for (const auto& m : matches) {
+            r.hashes.push_back(snap->hashes[m.index]);
+            r.scores.push_back(m.score);
+        }
+        return r;
+    }, [seqId = msg.seqId(), sameFound, subjectKey](IpcClientHandler& self, const Ranked& r) {
+        QCborArray rows;
+        const auto add = [&rows](const MD4Key& key, int score) {
+            const uint8* hash = key.data.data();
+            const KnownFile* f = theApp.downloadQueue ? theApp.downloadQueue->userFileByID(hash) : nullptr;
+            if (!f && theApp.knownFileList)
+                f = theApp.knownFileList->findKnownFileByID(hash);
+            if (!f)
+                return;   // gone while scoring
+            rows.append(QCborMap{
+                {QStringLiteral("name"), f->fileName()},
+                {QStringLiteral("hash"), encodeBase16(std::span<const uint8>(hash, 16))},
+                {QStringLiteral("size"), static_cast<qint64>(static_cast<uint64>(f->fileSize()))},
+                {QStringLiteral("folder"), localFolderOf(hash)},
+                {QStringLiteral("status"), static_cast<int>(determineKnownType(hash))},
+                {QStringLiteral("score"), score}});
+        };
+        if (sameFound)
+            add(subjectKey, 100);
+        for (std::size_t i = 0; i < r.hashes.size(); ++i)
+            add(r.hashes[i], r.scores[i]);
+        self.sendMessage(IpcMessage::makeResult(seqId, true, QCborValue(rows)));
+    });
 }
 
 void IpcClientHandler::handleGetSharedFiles(const IpcMessage& msg)

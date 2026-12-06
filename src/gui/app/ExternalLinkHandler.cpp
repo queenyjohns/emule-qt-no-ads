@@ -31,6 +31,8 @@
 #include "utils/ModalHost.h"
 #include "utils/PlainMessageBox.h"
 #include "utils/ArgStr.h"
+#include "utils/AsyncMessageBox.h"
+#include "utils/StringUtils.h"
 
 #include <QDesktopServices>
 #include <QEvent>
@@ -90,6 +92,8 @@ void ExternalLinkHandler::setIpcClient(IpcClient* ipc)
         connect(ipc, &IpcClient::ed3kSetVersion, this, &ExternalLinkHandler::tellEd3kSetVersion, Qt::UniqueConnection);
         // subscription.md §5.1: a bought pass of several scopes waits for the user's word
         connect(ipc, &IpcClient::ed3kPaidScopesWarn, this, &ExternalLinkHandler::askEd3kPassScopes, Qt::UniqueConnection);
+        // name.md §6.6: a page posted to a website: the user says yes before anything is signed
+        connect(ipc, &IpcClient::ed3kSitePost, this, &ExternalLinkHandler::askEd3kSitePost, Qt::UniqueConnection);
         // §9.3: ed3k:pass links pasted by hand (Paste Links, Transfers) come here too
         Ed2kLinkImporter::setEd3kPassLinkHandler([self = QPointer(this)](const QStringList& links, QWidget* parent) {
             if (!self)
@@ -111,7 +115,7 @@ void ExternalLinkHandler::setIpcClient(IpcClient* ipc)
     flushPending();
 }
 
-void ExternalLinkHandler::open(const QString& link)
+void ExternalLinkHandler::open(const QString& link, bool askKnown)
 {
     if (link.isEmpty())
         return;
@@ -122,14 +126,14 @@ void ExternalLinkHandler::open(const QString& link)
                              || link.startsWith(QStringLiteral("ed3k:"), Qt::CaseInsensitive)
                              || link.startsWith(QStringLiteral("magnet:"), Qt::CaseInsensitive);
     if (needsDaemon && !canOpenNow()) {
-        queueForLater({link, false});
+        queueForLater({link, false, askKnown});
         return;
     }
 
-    openNow(link);
+    openNow(link, askKnown);
 }
 
-void ExternalLinkHandler::openFile(const QString& path)
+void ExternalLinkHandler::openFile(const QString& path, bool askKnown)
 {
     if (path.isEmpty())
         return;
@@ -137,11 +141,11 @@ void ExternalLinkHandler::openFile(const QString& path)
     // No needsDaemon test, unlike open(): the file's bytes go to the daemon, so there
     // is nothing useful to do with one without it.
     if (!canOpenNow()) {
-        queueForLater({path, true});
+        queueForLater({path, true, askKnown});
         return;
     }
 
-    openFileNow(path);
+    openFileNow(path, askKnown);
 }
 
 bool ExternalLinkHandler::eventFilter(QObject* watched, QEvent* event)
@@ -185,7 +189,7 @@ bool ExternalLinkHandler::eventFilter(QObject* watched, QEvent* event)
     return QObject::eventFilter(watched, event);
 }
 
-void ExternalLinkHandler::openNow(const QString& link)
+void ExternalLinkHandler::openNow(const QString& link, bool askKnown)
 {
     if (link == QStringLiteral("emuleqt:versioncheck")) {
         // The reference opens the version-check page in a browser rather than checking
@@ -219,7 +223,7 @@ void ExternalLinkHandler::openNow(const QString& link)
             return;
         m_mainWindow->switchToTab(MainWindow::TabTorrents);
         // was: if (thePrefs.bringToFrontOnLinkClick()) m_mainWindow->restoreWindow();
-        panel->addMagnets({link});
+        panel->addMagnets({link}, askKnown);
         return;
     }
 #endif
@@ -363,7 +367,7 @@ void ExternalLinkHandler::openNow(const QString& link)
         window && window->searchPanel() ? window->searchPanel()->downloadCategory() : 0);
 }
 
-void ExternalLinkHandler::openFileNow(const QString& path)
+void ExternalLinkHandler::openFileNow(const QString& path, bool askKnown)
 {
     // a link container (.dlc): the Hoster tab
     if (gui::isContainerFilePath(path)) {
@@ -406,7 +410,7 @@ void ExternalLinkHandler::openFileNow(const QString& path)
         if (!m_mainWindow->requireBitTorrent())
             return;
         m_mainWindow->switchToTab(MainWindow::TabTorrents);
-        torrents->addTorrentFiles({path});
+        torrents->addTorrentFiles({path}, askKnown);
         return;
     }
 #endif
@@ -432,9 +436,9 @@ void ExternalLinkHandler::flushPending()
 
     m_pending.release([this](const PendingOpen& item) {
         if (item.isFile)
-            openFileNow(item.value);
+            openFileNow(item.value, item.askKnown);
         else
-            openNow(item.value);
+            openNow(item.value, item.askKnown);
     });
 }
 
@@ -551,6 +555,51 @@ void ExternalLinkHandler::askEd3kJoinFiles(const Ipc::IpcMessage& msg)
 void ExternalLinkHandler::askEd3kPassScopes(const Ipc::IpcMessage& msg)
 {
     Ed3kSetsDialog::askPassScopes(m_mainWindow, m_ipc, msg.fieldString(0), msg.fieldString(1), int(msg.fieldInt(2)));
+}
+
+void ExternalLinkHandler::askEd3kSitePost(const Ipc::IpcMessage& msg)
+{
+    const QCborMap post = msg.fieldMap(0);
+    const qint64 id = post.value(QStringLiteral("id")).toInteger();
+    const QString title = post.value(QStringLiteral("title")).toString();
+    const QString authorKey = post.value(QStringLiteral("authorKey")).toString();
+    const QString certName = post.value(QStringLiteral("certName")).toString();
+    QStringList lines;
+    for (const auto& v : post.value(QStringLiteral("files")).toArray()) {
+        const QCborMap f = v.toMap();
+        lines << QStringLiteral("%1 (%2)").arg(f.value(QStringLiteral("path")).toString(),
+                                              formatByteSize(quint64(f.value(QStringLiteral("size")).toInteger())));
+    }
+    // the site's own words (title, paths) as plain text only
+    QString text = tr("A page of the ed3k website \"%1\" wants to publish a post as you:").arg(title.isEmpty() ? tr("(no title)") : title);
+    text += QStringLiteral("\n\n") + lines.join(QLatin1Char('\n')) + QStringLiteral("\n\n");
+    text += authorKey.isEmpty() ? tr("It is signed with a new key of its own for this site.")
+                                : tr("It is signed with your author key for this site:\n%1").arg(authorKey);
+    if (!certName.isEmpty())
+        text += QLatin1Char('\n') + tr("Certified name: %1").arg(certName);
+    text += QStringLiteral("\n\n") + tr("The files are shared and found by everyone who opens the site. Publish it?");
+    // non-modal: the browser goes on; the post waits in the core for an hour
+    auto* box = new QMessageBox(QMessageBox::Question, tr("Post to an ed3k website"), text, QMessageBox::NoButton, m_mainWindow);
+    box->setTextFormat(Qt::PlainText);
+    box->setAttribute(Qt::WA_DeleteOnClose);
+    QPushButton* publish = box->addButton(tr("Publish"), QMessageBox::AcceptRole);
+    box->addButton(tr("Discard"), QMessageBox::RejectRole);
+    QPointer<MainWindow> window = m_mainWindow;
+    QPointer<IpcClient> ipc = m_ipc;
+    connect(box, &QMessageBox::buttonClicked, this, [window, ipc, publish, id](QAbstractButton* b) {
+        if (!ipc)
+            return;
+        Ipc::IpcMessage req(Ipc::IpcMsgType::AnswerEd3kSitePost);
+        req.append(id);
+        req.append(b == publish);
+        ipc->sendRequest(std::move(req), [window](const Ipc::IpcMessage& r) {
+            if (r.fieldBool(0) || !window)
+                return;
+            AsyncMessageBox::warning(window, tr("Post to an ed3k website"),
+                                     r.fieldMap(1).value(QStringLiteral("error")).toString());
+        });
+    });
+    ModalHost::open(box);
 }
 
 void ExternalLinkHandler::tellEd3kSetVersion(const Ipc::IpcMessage& msg)

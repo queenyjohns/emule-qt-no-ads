@@ -91,6 +91,9 @@ signals:
     /// The kept set and ALIAS records of @p owner were published again after a start
     /// (@p aliases: records taken; 0 while holding back).
     void keptRecordsPublished(const QString& owner, int aliases);
+    /// A source lookup of @p root answered plain links at hosters for the whole file
+    /// (hoster.md §2: riders of SOURCE records; sealed and partial ones left out).
+    void sourceLinksFound(const ::ed3k::Root& root, const QStringList& links);
 
 public:
     /// Whether this node serves @p root (a member or a blob) now.
@@ -246,6 +249,12 @@ protected:
         bool copying = false;
         bool copied = false;   ///< the local copy was read through once
         int copiedBlocks = 0;
+        /// stream → when it got its slot and the bytes of the last seconds (endgame trim)
+        struct StreamRate {
+            qint64 slotSince = 0;                              ///< ms since the epoch; 0: no slot
+            std::deque<std::pair<qint64, std::uint64_t>> got;  ///< (ms, bytes) of recent blocks
+        };
+        std::map<std::uint64_t, StreamRate> rates;
     };
 
     /// A file read for a worker. size, mtimeMs >= 0: the file must still have them.
@@ -345,6 +354,12 @@ protected:
     /// once), the same in arrival order. Also the weight of a download in the session's
     /// block-request depth and its stream cap (priorityWeight). Default 0.
     [[nodiscard]] virtual int downloadPriority(const Download& d) const { Q_UNUSED(d) return 0; }
+    /// A player waits on @p d (Protocol.md §12.6): the media rate in bytes of file per second,
+    /// 0 when not known; nullopt: none waits (or the pref is off), the full depth.
+    [[nodiscard]] virtual std::optional<std::uint64_t> playingMediaRate(const Download& d) const
+    {
+        Q_UNUSED(d) return std::nullopt;
+    }
     /// The download's own stream cap (eD2K's per-file source limit); 0: by priority (streamCap).
     [[nodiscard]] virtual int downloadSourceLimit(const Download& d) const { Q_UNUSED(d) return 0; }
     /// Whether @p owner still wants a set: the candidates of its set searches are tried only then.
@@ -414,6 +429,19 @@ protected:
     /// Sources (open streams) holding each 4 MiB piece of @p d, as their FileStatus told it
     /// (255 at most); empty: no stream told a bitmap.
     [[nodiscard]] static std::vector<std::uint8_t> pieceAvailability(const Download& d);
+    /// Bytes per second @p stream delivered over the last kRateWindowMs before @p nowMs.
+    [[nodiscard]] static std::uint64_t streamRate(const Download& d, std::uint64_t stream, qint64 nowMs);
+    /// Ranges outstanding on a stream while a player waits (§12.6: only enough to keep the
+    /// source busy, a seek waits behind them): about @p streamRate times a lag that grows as
+    /// the download's @p rate nears @p mediaRate (0: not known), 2 to @p depth.
+    [[nodiscard]] static std::size_t playRanges(std::uint64_t streamRate, std::uint64_t rate, std::uint64_t mediaRate,
+                                                std::size_t depth);
+    /// Endgame trim (endgame::toDrop): slot streams of @p d to close, slowest first, given the
+    /// blocks still wanted (outstanding ones included). Streams whose slot is younger than
+    /// endgame::kGraceMs or whose bitmap is not known stay.
+    [[nodiscard]] static std::vector<std::uint64_t> endgameDrops(const Download& d, std::span<const std::uint64_t> wanted,
+                                                                 qint64 nowMs);
+    static constexpr qint64 kRateWindowMs = 3000;
     /// Weight of a download (eD2K's order: very low 1 … very high 5).
     [[nodiscard]] int priorityWeight(const Download& d) const;
 
@@ -745,6 +773,10 @@ private:
     /// Kad sources of a download again (when allowed by the gap).
     void searchSourcesAgain(const ffi::Root& root, bool force);
     void onResearchTimer();
+    /// Every endgame::kIntervalMs: endgame trim of every download.
+    void onEndgameTimer();
+    /// Blocks of @p d still wanted, outstanding ones included (memory or wantedBlocks).
+    [[nodiscard]] std::vector<std::uint64_t> stillWanted(const Download& d) const;
     void onSetAliasFound(const ffi::event::AliasFound& found);
     /// The next candidate of @p owner's search; another search with roots after the last.
     bool tryNextSet(const QString& owner);
@@ -822,6 +854,10 @@ private:
     bool waitTurn(const ffi::Root& root, const ffi::Source& source);
     /// The node a stream of this join holds.
     [[nodiscard]] std::optional<TurnNode> nodeHeldBy(std::uint64_t stream) const;
+    /// A hint source's stream answered from @p node: its turn re-keyed from the hint bytes to the node.
+    void nodeAnswered(std::uint64_t stream, const ffi::NodeId& node);
+    /// @p source as the node a turn is held at when its hint bytes match one, else unchanged.
+    [[nodiscard]] ffi::Source heldNodeOf(const ffi::Root& root, const ffi::Source& source) const;
     /// @p node under the key the download of @p root is under.
     [[nodiscard]] TurnNode turnNode(const ffi::Root& root, const ffi::NodeId& node) const;
     /// The node is free: the next waiting download takes it (its FileRequest replaces an
@@ -863,6 +899,7 @@ private:
     QSet<QString> m_dirty;
     QTimer m_saveTimer;
     QTimer m_researchTimer;
+    QTimer m_endgameTimer;
     int m_researchGapMs = 60 * 1000;
     std::size_t m_sourceSearches = 0;
     /// kept members of an owner whose first hash after start is still running

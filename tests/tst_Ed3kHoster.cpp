@@ -1360,6 +1360,47 @@ private slots:
         QVERIFY(r.join->items().isEmpty());
     }
 
+    /// #307: removed links, complete or not, are remembered over a restart while "remember
+    /// cancelled downloads" (off forgets); added again, they are no longer removed
+    void removedLinks_remembered()
+    {
+        const bool keepCancelled = thePrefs.rememberCancelledFiles();
+        const bool keepDownloaded = thePrefs.rememberDownloadedFiles();
+        thePrefs.setRememberCancelledFiles(true);
+        thePrefs.setRememberDownloadedFiles(true);
+        Rig r;
+        QVERIFY(r.start(true));
+        const QString unfinished = QStringLiteral("https://fake.example/f/cancel");
+        const QString done = QStringLiteral("https://fake.example/f/done");
+        QVERIFY(!r.join->wasRemoved(unfinished));
+        const auto a = r.join->addLinks(unfinished);
+        r.join->remove(a[0], false);
+        QVERIFY(r.join->wasRemoved(unfinished));
+        const auto b = r.join->addLinks(done);
+        QTRY_COMPARE_WITH_TIMEOUT(r.state(b[0]), Ed3kHosterJoin::State::Complete, 60000);
+        r.join->remove(b[0], true);
+
+        QVERIFY(r.restart());
+        QVERIFY(r.join->wasRemoved(unfinished));
+        QVERIFY(r.join->wasRemoved(done));
+        QVERIFY(!r.join->wasRemoved(QStringLiteral("https://fake.example/f/other")));
+        thePrefs.setRememberDownloadedFiles(false);   // not the governing pref
+        QVERIFY(r.join->wasRemoved(done));
+        thePrefs.setRememberDownloadedFiles(true);
+        thePrefs.setRememberCancelledFiles(false);
+        QVERIFY(!r.join->wasRemoved(unfinished));
+        QVERIFY(!r.join->wasRemoved(done));
+        thePrefs.setRememberCancelledFiles(true);
+
+        r.join->addLinks(done);
+        QVERIFY(!r.join->wasRemoved(done));
+        QVERIFY(r.restart());
+        QVERIFY(!r.join->wasRemoved(done));
+        QVERIFY(r.join->wasRemoved(unfinished));
+        thePrefs.setRememberCancelledFiles(keepCancelled);
+        thePrefs.setRememberDownloadedFiles(keepDownloaded);
+    }
+
     /// a package: one id and name for its items, its own folder under incoming, kept over a
     /// restart; joining by id, never nested; the folder goes with its last file
     void packages_groupAndFolder()
@@ -3163,6 +3204,98 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!events.isEmpty(), 10000);
         QCOMPARE(events.first().at(0).value<Ed3kResolver::TaskId>(), id);
         QCOMPARE(events.first().at(1).value<ResolverEvent>().kind, ResolverEvent::Kind::Failed);
+        QTRY_VERIFY_WITH_TIMEOUT(!r.running(), 10000);
+#endif
+    }
+
+    /// uploadSession: request carries host + account; "session" → uploadSessionReady minus id/ev,
+    /// "error" → uploadSessionFailed. The test plays the sidecar (as jdResolver_socketNeedsToken)
+    void jdResolver_uploadSession()
+    {
+#ifdef Q_OS_WIN
+        QSKIP("fake java is a shell script");
+#else
+        QTemporaryDir tmp;
+        const QString zip = tmp.filePath(QStringLiteral("resolver.zip"));
+        QVERIFY(writeResolverZip(zip));
+        const QString java = tmp.filePath(QStringLiteral("java"));
+        {
+            QFile f(java);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("#!/bin/sh\n"
+                    "read t\n"
+                    "for a in \"$@\"; do case \"$a\" in -Demuleqt.port=*) printf '%s' \"${a#-Demuleqt.port=}\" > port;; esac; done\n"
+                    "printf '%s' \"$t\" > token.tmp && mv token.tmp token\n"
+                    "exec sleep 30\n");
+            f.close();
+            QVERIFY(f.setPermissions(f.permissions() | QFileDevice::ExeOwner));
+        }
+        Ed3kJdResolver r;
+        JdResolverConfig cfg;
+        cfg.dataDir = tmp.filePath(QStringLiteral("resolver"));
+        cfg.zip = zip;
+        cfg.java = java;
+        r.setConfig(cfg);
+        QVERIFY2(r.available(), qPrintable(r.unavailableReason()));
+        QSignalSpy ready(&r, &Ed3kJdResolver::uploadSessionReady);
+        QSignalSpy failed(&r, &Ed3kJdResolver::uploadSessionFailed);
+        const quint64 id = r.uploadSession(QStringLiteral("x.example"), QStringLiteral("u"), QStringLiteral("p"),
+                                           QByteArrayLiteral(R"({"cookies":"c"})"));
+        QVERIFY(id != 0);
+        const QString tokenFile = QDir(cfg.dataDir).filePath(QStringLiteral("token"));
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(tokenFile), 10000);
+        const auto slurp = [](const QString& path) {
+            QFile f(path);
+            return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+        };
+        const QByteArray token = slurp(tokenFile);
+        const quint16 port = slurp(QDir(cfg.dataDir).filePath(QStringLiteral("port"))).toUShort();
+        const auto line = [](const QJsonObject& o) { return QJsonDocument(o).toJson(QJsonDocument::Compact) + '\n'; };
+        QTcpSocket sock;
+        sock.connectToHost(QHostAddress::LocalHost, port);
+        QVERIFY(sock.waitForConnected(5000));
+        sock.write(line({{QStringLiteral("ev"), QStringLiteral("auth")}, {QStringLiteral("token"), QString::fromLatin1(token)}}));
+        QList<QJsonObject> reqs;
+        const auto readReqs = [&](const QString& op) {
+            while (sock.canReadLine())
+                reqs << QJsonDocument::fromJson(sock.readLine()).object();
+            return std::ranges::find_if(reqs, [&](const QJsonObject& o) { return o.value(QStringLiteral("op")).toString() == op; })
+                   != reqs.end();
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(readReqs(QStringLiteral("uploadSession")), 5000);
+        const QJsonObject req = reqs.last();
+        QCOMPARE(req.value(QStringLiteral("host")).toString(), QStringLiteral("x.example"));
+        QCOMPARE(req.value(QStringLiteral("id")).toInteger(), qint64(id));
+        const QJsonObject acc = req.value(QStringLiteral("account")).toObject();
+        QCOMPARE(acc.value(QStringLiteral("user")).toString(), QStringLiteral("u"));
+        QCOMPARE(acc.value(QStringLiteral("state")).toObject().value(QStringLiteral("cookies")).toString(), QStringLiteral("c"));
+
+        sock.write(line({{QStringLiteral("id"), reqs.first().value(QStringLiteral("id"))}, {QStringLiteral("ev"), QStringLiteral("hello")},
+                         {QStringLiteral("protocol"), Ed3kJdResolver::kProtocol}, {QStringLiteral("uploadSession"), true}}));
+        const QJsonArray cookies{QJsonObject{{QStringLiteral("name"), QStringLiteral("xfss")}, {QStringLiteral("value"), QStringLiteral("v")},
+                                             {QStringLiteral("domain"), QStringLiteral("x.example")}, {QStringLiteral("path"), QStringLiteral("/")}}};
+        sock.write(line({{QStringLiteral("id"), qint64(id)}, {QStringLiteral("ev"), QStringLiteral("session")},
+                         {QStringLiteral("host"), QStringLiteral("x.example")}, {QStringLiteral("cookies"), cookies},
+                         {QStringLiteral("userAgent"), QStringLiteral("UA")}, {QStringLiteral("apiKey"), QStringLiteral("k")}}));
+        QTRY_COMPARE_WITH_TIMEOUT(ready.size(), 1, 5000);
+        QCOMPARE(ready.first().at(0).value<quint64>(), id);
+        const QJsonObject session = ready.first().at(1).value<QJsonObject>();
+        QVERIFY(!session.contains(QStringLiteral("id")) && !session.contains(QStringLiteral("ev")));
+        QCOMPARE(session.value(QStringLiteral("cookies")).toArray(), cookies);
+        QCOMPARE(session.value(QStringLiteral("apiKey")).toString(), QStringLiteral("k"));
+        QVERIFY(r.canUploadSession());
+
+        const quint64 id2 = r.uploadSession(QStringLiteral("x.example"), QStringLiteral("u"), QStringLiteral("bad"));
+        QVERIFY(id2 != 0 && id2 != id);
+        QTRY_VERIFY_WITH_TIMEOUT(readReqs(QStringLiteral("uploadSession")) && reqs.last().value(QStringLiteral("id")).toInteger() == qint64(id2), 5000);
+        sock.write(line({{QStringLiteral("id"), qint64(id2)}, {QStringLiteral("ev"), QStringLiteral("error")},
+                         {QStringLiteral("code"), QStringLiteral("login")}, {QStringLiteral("text"), QStringLiteral("wrong password")}}));
+        QTRY_COMPARE_WITH_TIMEOUT(failed.size(), 1, 5000);
+        QCOMPARE(failed.first().at(0).value<quint64>(), id2);
+        QCOMPARE(failed.first().at(1).toString(), QStringLiteral("login"));
+        QCOMPARE(failed.first().at(2).toString(), QStringLiteral("wrong password"));
+        QCOMPARE(ready.size(), 1);
+        sock.disconnectFromHost();
         QTRY_VERIFY_WITH_TIMEOUT(!r.running(), 10000);
 #endif
     }

@@ -809,9 +809,7 @@ int main(int argc, char* argv[])
                 profile ? QCoreApplication::applicationDirPath() : QString(),
                 profile ? configDir : QString());
             if (!singleInstance->tryBecomePrimary()) {
-                const QStringList args =
-                    eMule::SingleInstance::absoluteArgs(cli.positionalArgs());
-                if (singleInstance->forwardToPrimary(args)) {
+                if (singleInstance->forwardToPrimary(cli.forwardedArgs())) {
                     eMule::logInfo(QStringLiteral("Already running for this profile, "
                                                   "handed over to it"));
                     return 0;
@@ -1130,6 +1128,8 @@ int main(int argc, char* argv[])
                 logWidget->routeUsenet(severity, colored, timestamp, seqId);
             else if (cat == QStringLiteral("emule.torrent"))
                 logWidget->routeTorrent(severity, colored, timestamp, seqId);
+            else if (cat == QStringLiteral("emule.hoster.upload"))
+                logWidget->routeHosterUpload(severity, colored, timestamp, seqId);
             else if (cat == QStringLiteral("emule.hoster"))
                 logWidget->routeHoster(severity, colored, timestamp, seqId);
             else if (cat == QStringLiteral("emule.ed3k") || cat == QStringLiteral("emule.ed3k.kad"))
@@ -1659,7 +1659,7 @@ int main(int argc, char* argv[])
                                   && (!screenshot || *weOwnDaemon);
             if (stopCore && ipcClient.isConnected()) {
                 eMule::logInfo(QStringLiteral("Shutting down daemon (attached)..."));
-                const qint64 corePid = ipcClient.corePid();
+                [[maybe_unused]] const qint64 corePid = ipcClient.corePid();   // used off Windows only
                 ipcClient.sendShutdown();
 #ifndef Q_OS_WIN
                 // SIGTERM too: a core whose event loop is stuck never reads the request,

@@ -131,6 +131,7 @@ The `ed3k:` block in `preferences.yml`, with IPC/REST keys `ed3kEnabled` and `ed
 | `extOff` | `[]` | IPC/REST `ed3kExtOff` (names separated by spaces): optional extensions turned off (`Preferences::ed3kExtensionNames()`: the names of `extensions/*.md`, `lan` = `lan-discovery`) → `Config::extOff`; unknown names are logged and ignored. A change restarts the node |
 | `lan` | `false` | IPC/REST `ed3kLan`: LAN discovery (`Ed3kLan`). A change restarts the node |
 | `forceOpen` | `false` | IPC/REST `ed3kForceOpen`: the operator declares the node open in both families, `ROUTER` without reach tests (Protocol.md §9.2 "The first nodes of a network"). Seed nodes only. A change restarts the node |
+| `playFewRanges` | `true` | YAML only, no GUI. While a player waits on a download (preview, seeking): per source only about its rate × 0.5–1.5 s in block requests (longer as the download rate nears the media rate, read from the container header; 0.75 s when not known), 2 to the normal depth, so a seek doesn't wait behind 16 ranges asked before it (Protocol.md §12.6). Off: the normal depth |
 | `autoIndexNode` | `false` | IPC/REST `ed3kAutoIndexNode`: the index node an eD2K server names (ST_ED3K, ed2k-signals.md §3) is dialled (`Ed3kSession::setAutoIndexNodes`); off: only kept. Both live, no node restart; off keeps an index node already connected. The server list's Disconnect of that server drops it (`Ed3kSession::removeIndexLink`, packmule `ed3k_remove_index_node`); the next index node of the list is dialled only with auto connect on. A server naming a connected index node is shown like the connected eD2K server (colour, bold), so two rows may be marked. Docker test: `ed3knet.py --index`. GUI: Options → ed3k → Extended → Connection |
 | `nodeLists` | `[]` | IPC/REST `ed3kNodeLists` (links separated by spaces): node list sources as `ed3k:nodes?url=…&key=…` links (`Ed3kBootstrap`); a source the user said yes to is added. No restart |
 | `declineUrls` | `[]` | YAML only; set by the Declined records dialog (`SetEd3kDeclined` 1209): URLs of shared decline lists (declined-records.md §2 "Shared lists": the operator's choice, never on by default), fetched at start, on a change and every 24 h, cached as `decline-url-<n>.txt`, merged with `decline.txt` (see "Declined records"). No restart |
@@ -1580,6 +1581,16 @@ served root. Transfers row stays the ed3k download; each helper is hidden and fe
   the user); tasks go through `Ed3kHosterJoin::setForeignTasksOf` / `setForeignOpensOf`.
   Pref `ed3kJoinPremiumHostersOnly` (default on): links only at hosters with a premium or
   multi-hoster account (`accountTier` ≥ 2).
+- Hoster links of the file itself (hoster.md §2): plain whole-file links riding on the root's own
+  `SOURCE` records (`KadFound.links` → `Ed3kJoinBase::sourceLinksFound`) → a `HosterHelperFeed`
+  under the same gate. Sealed and partial links are left out.
+- Archives that hold the file (hoster.md §6 "Searcher"): with each lookup, while no ed3k source
+  delivers, an alias search `b3` / `ED3K_REL_PACKED` of the root; an archive bigger than what is
+  missing (+⅛) only without a delivering source. The volumes manifest is fetched; every volume needs
+  a link the gate lets through (sealed volumes: ed3k clients only, skipped). `PackedHosterFeed`
+  fetches the volumes in order (a `HosterHelperFeed` each), unpacks the member (`ArchiveReader`, the
+  file's name, else its size) on a thread, then offers the whole file. Needs hoster downloads on
+  (`hosterDownloadsOn`), not the upload build switch.
 - Judge: block values (`Ed3kDownloads::offerBlock`), else the whole file under the root. Unproven
   helper gets 2 units; a wrong block drops it for the run.
 - Gates: network running; under the anonymous key only per `ed3kAnonTorrent`/`Usenet`/`Hoster`, and

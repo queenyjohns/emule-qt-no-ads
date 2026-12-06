@@ -853,8 +853,8 @@ void SearchPanel::sendSearchRequest(const SearchRequest& req)
         m_cancelBtn->setEnabled(true);
         m_statusLabel->setText(tabStatusText(m_tabs[static_cast<size_t>(m_tabBar->currentIndex())]));
 
-        // A Kad search is indexed under a single keyword; when the first one is
-        // already busy the daemon falls back to a later word of the expression.
+        // A Kad search is indexed under its longest word; when that one is
+        // already busy the daemon falls back to the next longest.
         const QString keyword = data.value(QStringLiteral("keyword")).toString();
         const QString primaryKeyword = data.value(QStringLiteral("primaryKeyword")).toString();
         if (!keyword.isEmpty() && keyword != primaryKeyword) {
@@ -915,9 +915,15 @@ void SearchPanel::onSearchStatePush(const IpcMessage& msg)
         tab.waitReason = msg.fieldString(2);
         tab.failure = msg.fieldString(3);
         tab.hasMore = tab.runState == 2 && msg.fieldBool(7);
-        // "Automatic" is resolved when the search is sent, which may be now.
-        if (tab.runState == 1) {
-            tab.method = static_cast<int>(msg.fieldInt(4));
+        // "Automatic" is resolved when the search is sent, which may be now. Not only
+        // on Running: coalesced pushes can skip it and go straight to Finished.
+        if (const int method = static_cast<int>(msg.fieldInt(4));
+            method != static_cast<int>(SearchType::Automatic)) {
+            if (tab.method != method) {
+                tab.method = method;
+                // a queued Automatic tab got the Automatic icon; show the network used
+                m_tabBar->setTabIcon(static_cast<int>(i), tabIcon(tab));
+            }
             applyNetworkFilter(tab);
         }
 
@@ -3254,6 +3260,7 @@ void SearchPanel::fetchAndShowSearchDetails(uint32_t searchID, const QString& ha
             if (!resp.fieldBool(0))
                 return;
             auto* dlg = new SearchDetailDialog(resp.field(1).toMap(), page, this);
+            dlg->setIpc(m_ipc);   // Similar Files tab
 
             // Multi-field request, hence the factory overload rather than the opcode
             // one. The dialog is our child, so `this` outlives every use.

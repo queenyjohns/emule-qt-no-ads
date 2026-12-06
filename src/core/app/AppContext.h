@@ -330,9 +330,11 @@ struct AppContext {
     std::function<void(const QString& link)> ed3kIndexDrop;
     /// eD2K part @p part of @p file passed (true) or failed its MD4 hash (§14.4 pair trust).
     std::function<void(PartFile& file, uint32 part, bool ok)> partVerdict;
-    /// The peer of eD2K user hash @p hash waits or holds a slot on ed3k already (§14.4: a
-    /// dual peer is served over ed3k only).
-    std::function<bool(const uint8* hash)> isEd3kUploadPeer;
+    /// Bytes/s ed3k brings into @p file (joint download, §14.4): PartFile::shownDatarate().
+    std::function<uint32(const PartFile& file)> jointDatarate;
+    /// The peer of eD2K user hash @p hash waits or holds a slot on ed3k and file @p fileHash
+    /// is shared on ed3k (§14.4: a dual peer is served over ed3k only).
+    std::function<bool(const uint8* hash, const uint8* fileHash)> isEd3kUploadPeer;
     /// ed3k runs and has Kad contacts. Set by the daemon; null: ed3k counts as offline.
     std::function<bool()> ed3kConnected;
     /// Searches the NOTE records of the ed3k file @p root (32 B, Protocol.md §10.7): found

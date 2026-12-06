@@ -637,6 +637,7 @@ QList<quint32> Ed3kHosterJoin::addMirrored(const QList<QStringList>& files, cons
                 urls << l.first();
         if (urls.isEmpty())
             continue;
+        forgetRemoved(urls);   // asked for again
         const auto knownAt = std::ranges::find_if(m_items, [&urls](const auto& p) {
             const Item& it = p.second->item;
             return it.state != State::Failed && (urls.contains(it.url) || std::ranges::any_of(it.mirrors, [&urls](const QString& m) {
@@ -848,6 +849,7 @@ void Ed3kHosterJoin::remove(quint32 id, bool deleteFile)
     const bool complete = e->item.state == State::Complete;
     if (e->item.retired)
         return;
+    rememberRemoved(e->item, complete);   // a copied link of it is not offered again (#307)
     // the file stays in incoming, or is a volume deleted after unpacking (alias.md §3): its
     // links stay published (and rechecked) while it does, or until the deleted one ends
     const bool deleted = e->root && isDeleted(*e->root) && !QFileInfo::exists(e->item.file);
@@ -885,6 +887,11 @@ void Ed3kHosterJoin::remove(quint32 id, bool deleteFile)
     emit itemRemoved(id);
     save();
     pumpSession();
+}
+
+bool Ed3kHosterJoin::wasRemoved(const QString& url) const
+{
+    return m_removed.contains(url);   // prefs gated there
 }
 
 void Ed3kHosterJoin::answerPuzzle(quint64 puzzle, const QString& text, bool skipHoster)
@@ -2060,6 +2067,7 @@ void Ed3kHosterJoin::askOpen(Entry& e)
         return;
     }
     if (activeStreams() >= int(m_prefs.maxStreams)) {
+        logDebug([&]() -> QString { return QStringLiteral("%1: queued, %2 stream(s) open").arg(argStr(e.item.name), argStr(activeStreams())); });
         e.nextAskAt = nowMs() + 5000;
         setState(e, State::Queued);
         return;
@@ -2070,6 +2078,7 @@ void Ed3kHosterJoin::askOpen(Entry& e)
     // one after the blocks held from 0
     if (auto ok = eng->linkAsk(m_session.now(), e.link, ED3K_LINK_OPEN, resumeOffset(e)); !ok) {
         if (ok.error() == ffi::Error::Busy) {
+            logDebug([&]() -> QString { return QStringLiteral("%1: queued, the core has %2 busy").arg(argStr(e.item.name), argStr(e.item.host)); });
             // the hoster's streams in use: a peer's link elsewhere may go now
             if (tryPeerLink(e))
                 return;
@@ -4015,6 +4024,7 @@ void Ed3kHosterJoin::load()
 {
     // complete items; an unfinished one is in its .met in Temp (scanTempDirs)
     const auto raw = BackgroundFileWriter::readFile(itemsFile());   // a queued save is newer
+    m_removed.load(QDir(joinDir(QStringLiteral("hoster"))).filePath(QStringLiteral("removed.met")));
     if (!raw)
         return;
     const QJsonArray list = QJsonDocument::fromJson(*raw).array();
@@ -4073,6 +4083,21 @@ void Ed3kHosterJoin::save()
 QString Ed3kHosterJoin::itemsFile() const
 {
     return QDir(joinDir(QStringLiteral("hoster"))).filePath(QStringLiteral("items.json"));
+}
+
+void Ed3kHosterJoin::rememberRemoved(const Item& it, bool complete)
+{
+    QStringList urls{it.url};
+    urls << it.mirrors << it.tried;
+    urls.removeAll(QString());
+    m_removed.add(urls, complete);   // prefs gated there
+    m_removed.save();
+}
+
+void Ed3kHosterJoin::forgetRemoved(const QStringList& urls)
+{
+    if (m_removed.remove(urls))
+        m_removed.save();
 }
 
 QString Ed3kHosterJoin::workDir(quint32 id) const

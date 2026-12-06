@@ -96,6 +96,11 @@ enum class IpcMsgType : int {
     /// [searchID: int] → bool. Next page of a finished Usenet / torrent (Server)
     /// search whose PushSearchState said hasMore; false when it has none.
     SearchMore           = 157,
+    /// [name, excludeHash?] → [{name, hash, size, folder, status (KnownType), score 0-100}]
+    /// Similar Files tab: names like this one among downloads, shared and known files,
+    /// best first. Scanned on demand in a worker, nothing indexed (no network search).
+    FindSimilarFiles     = 158,
+    /// hashes: MD4 hex, ed3k "<root>[:<md4>]", or a torrent id "bt:v1:<hex>" (list, else BT history)
     GetKnownTypes        = 156,  ///< [hashes: QCborArray of strings] → [types: QCborArray of ints, localFolders: QCborArray of strings]
     /// [afterHash?, limit?] -> {files: [row], more, total}. Rows in hash order behind
     /// afterHash; no fields = all rows in one reply (may not fit a frame for a large share).
@@ -950,7 +955,10 @@ enum class IpcMsgType : int {
     /// (inclusive), complete, skipped (not selected for download), canRecover}] or error.
     /// What Preview of a torrent file opens; fetch: its first and last pieces come first.
     GetTorrentFilePreview   = 824,
-    // 825 free (was RecoverTorrentArchive, now CreateArchivePreview 1237)
+    /// [items: array of magnet strings or .torrent bytes] -> [ok, types: array of int]. Each in
+    /// GetKnownTypes numbering: 2 in the list, 3 removed complete, 4 removed unfinished (BT
+    /// history, rememberCancelledFiles), 5 none or unreadable. Engine off: history only.
+    GetTorrentKnownTypes    = 825,   // was RecoverTorrentArchive, now CreateArchivePreview 1237
 
     // -- ed3k (1000-1049; more in 1100-1149) -----------------------------------------------------
     //
@@ -1221,7 +1229,7 @@ enum class IpcMsgType : int {
     /// [id, dir ("" the default)] -> [ok] — refused once a file of the set is downloaded
     SetEd3kSetFolder        = 1241,
 
-    // -- hoster proxy store (proxy.md §10.1), daemon/Ed3kProxyBridge.cpp; 1245-1249 free for it
+    // -- hoster proxy store (proxy.md §10.1), daemon/Ed3kProxyBridge.cpp; (was: 1245-1249 free for it; now multi-author sets)
     /// [] -> [ok, {running, cap, used, seed (pref), rows: [{link (hex), size, name, host, have
     ///   (pieces), total, lastUse (s), pinnedUntil (s), seed, whole, root (hex, "" unknown),
     ///   sold}]}]
@@ -1240,6 +1248,24 @@ enum class IpcMsgType : int {
     ///   ("connected"|"checking"|"queued"|"turn"|"waiting"|"dropped"|"idle"), note, resumeAt (s), sampled, ownSampled,
     ///   host (the mirror it fetches, "" the file's own link)}]}]
     GetHosterProxyBuy       = 1244,
+
+    // -- sets with several authors (multi-author-set.md, 2026-12-04), Ed3kOwnSetsBridge.cpp
+    /// [] -> [ok, {coOwnerKey, issuerKey}] — this node's keys (base32), made once: an owner adds the
+    /// co-owner key, a set's rules name the issuer key
+    GetEd3kAuthorKeys       = 1245,
+    /// [authorKey (base32 or hex), name, days (0: no end)] -> [ok, {cert}] — "ed3kcert:…" of this
+    /// node's issuer key for the author (§3.2)
+    IssueEd3kCert           = 1246,
+    /// [invite ("ed3kgrant:…"), title, folder ("" = files), files: [path]] -> [ok, {id}] — joins
+    /// another's set as a co-owner with this node's co-owner key (§1)
+    JoinEd3kCoOwner         = 1247,
+    /// [] -> [ok, {posts: [post]}] — posts from websites waiting for the user's yes (name.md §6.6);
+    /// post = {id, link (of the set), title, files: [{path, size}], authorKey (base32; "" = a new
+    /// key at the yes), certName}
+    GetEd3kSitePosts        = 1248,
+    /// [id, yes] -> [ok, {partId}] — the user's answer to a post: yes publishes it as a new version
+    /// of this node's part of the set (Ed3kOwnSets::post), no drops it; [false, {error}]: gone or failed
+    AnswerEd3kSitePost      = 1249,
 
     // hoster links (1100-1109, hoster.md), Ed3kHosterBridge.cpp. An item: {id, url, host,
     // name, size, done, speed, state (Ed3kHosterJoin::State), reason (Ed3kHosterJoin::Reason, the
@@ -1403,6 +1429,22 @@ enum class IpcMsgType : int {
     ///   [1, invite id, nick ("" the shared room's)] -> [ok, {room}] — accept; [2, invite id] -> [ok] — decline
     Ed3kRoomPrivateChat     = 1259,
 
+    // -- hoster uploads (docs/hoster-upload.local.md §6.8), daemon/Ed3kHosterUploadBridge.cpp; builds
+    // without EMULE_HAVE_HOSTER_UPLOAD answer [false, {error}]. Failure: [false, {error}]
+    /// [] -> [ok, {enabled, auto, dayBytes, keep: [md4 hex], jobs: [{id, md4, root, name, size, mode
+    ///   ("plain"|"sealed"), partSize, hosts, copies, state, created, uploaded, error?, auto?, why?,
+    ///   doneAt?, manifest?, published?, withdrawn?, running?: [{volume, host}], volumes: [{name, size,
+    ///   root?, digest?, refused?, links: [{host, url, at, fileId?, checkedAt?, offline?}]}]}]}]
+    GetHosterUploads        = 1260,
+    /// [md4 hex list, hosts ([] the prefs'), mode (-1 the prefs', 0 plain, 1 sealed)] -> [ok, {ids}]
+    StartHosterUpload       = 1261,
+    /// [job id, action: pause|resume|retry|cancel|remove|deleteRemote] -> [ok]
+    HosterUploadAction      = 1262,
+    /// [md4 hex list, keep] -> [ok] — "Keep on hosters" marks (automatic uploads)
+    SetHosterUploadKeep     = 1263,
+    /// [] -> [ok, {ready, hosts: [{host, domains, login (api|web|none), maxSize, account, chosen}]}]
+    GetHosterUploadHosts    = 1264,
+
     // -- ed3k filters + rooms polish (batch 13): Ed3kFiltersBridge / Ed3kRoomsBridge. Failure as
     // their blocks above.
     /// [title, on: bool] -> [ok, {link}] — publish the own filter list as a set (filter-list
@@ -1525,14 +1567,24 @@ enum class IpcMsgType : int {
     // "Anonymous", "" none yet), offerKey (hops.md §1: a version was refused for files under that
     // key; action 4 shares the set there after the user agreed, "" none), exts (file types
     // suggested to followers, file-set.md §5.3)}.
+    // multi-author-set.md (2026-12-04): kind 4 a part of another's open set; a set also has open
+    // ({dir, maxSize, maxFiles, issuers: [{key (base32), name, maxSize, maxFiles}], changes:
+    // [{author (32 hex), banned, below, maxSize, maxFiles}]}; absent: no open parts), mounts:
+    // [{path, link, maxSize, maxFiles}], coOwners: [base32, this node's first], coOwned (joined as
+    // a co-owner), partOf (a part: the set's link), authorKey (a part: base32), certName.
     /// [] -> [ok, {running, sets: [set]}]
     GetEd3kOwnSets          = 1145,
     /// [folder ("" = files), files: [path], title, kind, exts: [ext]] -> [ok, {id, link}] — published at once
     /// (a paid one waits for SellEd3k); link "" for a hidden set
+    /// kind 4 (a part): + field 5 {link (the open set's), cert ("ed3kcert:…", "" none)}
     PublishEd3kOwnSet       = 1146,
     /// [action (1 publish a new version: folder scanned again, seq + 1; 2 unpublish; 3 retitle;
     /// 4 share under key: title = "Node" / "Anonymous"; 5 file types: [ext] in place of title),
     /// id, title (3, 4)] -> [ok]
+    /// multi-author-set.md: 6 open parts: {open} (a map without dir: none); 7 co-owners: [base32
+    /// keys of others] -> [ok, {invite}]; 8 add a mount: {path, link, maxSize, maxFiles}; 9 remove
+    /// the mount at path (text); 10 a part's certificate (text, "" none); 11 [ok, {invite}] the
+    /// co-owners' invitation ("ed3kgrant:…")
     Ed3kOwnSetControl       = 1147,
     /// [id] -> [ok, {link, hidden}] — a hidden set's carries `s` (a credential: never logged)
     GetEd3kOwnSetLink       = 1148,
@@ -1743,6 +1795,9 @@ enum class IpcMsgType : int {
     /// [{...GetEd3kStatus "hide"...}] — hiding started or stopped, paths built or lost, or a
     /// file moved key (a state push): the status, Shared Files and ed3k transfers' Key column
     PushEd3kHideChanged    = 1081,
+    /// [post] — a website posted (name.md §6.6): ask the user, answer with AnswerEd3kSitePost
+    /// (post as GetEd3kSitePosts)
+    PushEd3kSitePost       = 1082,
 
     // hoster links (1150-1159)
     /// [item] — added or changed; coalesced on the id
@@ -1803,6 +1858,9 @@ enum class IpcMsgType : int {
     // -- hoster proxy store, see GetProxyCache
     /// [{...GetProxyCache...}] — a blob was added, changed or removed (a state push)
     PushProxyCache         = 1167,
+    // -- hoster uploads, see GetHosterUploads
+    /// [{...GetHosterUploads...}] — jobs changed (a state push, coalesced)
+    PushHosterUploads      = 1171,
 
     // -- My ed3k Sets (batch 15), see GetEd3kOwnSets
     /// [{...GetEd3kOwnSets...}] — own sets, their versions or sales changed (a state push)

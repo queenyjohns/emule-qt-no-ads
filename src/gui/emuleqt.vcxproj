@@ -204,12 +204,15 @@
     <ClCompile Include="dialogs\AddFriendDialog.cpp" />
     <ClCompile Include="dialogs\IntegrationsPage.cpp" />
     <ClCompile Include="dialogs\UploadsPage.cpp" />
+    <ClCompile Include="dialogs\Ed3kHosterUploadDialog.cpp" />
+    <ClCompile Include="dialogs\Ed3kHosterUploadPage.cpp" />
     <ClCompile Include="dialogs\CategoryDialog.cpp" />
     <ClCompile Include="dialogs\AddSourceDialog.cpp" />
     <ClCompile Include="dialogs\ArchivePreviewPage.cpp" />
     <ClCompile Include="dialogs\ArchivePreviewLoader.cpp" />
     <ClCompile Include="dialogs\ArchivePreviewPanel.cpp" />
     <ClCompile Include="dialogs\MediaInfoPanel.cpp" />
+    <ClCompile Include="dialogs\SimilarFilesPanel.cpp" />
     <ClCompile Include="dialogs\BugReportDialog.cpp" />
     <ClCompile Include="dialogs\RememberedSizeDialog.cpp" />
     <ClCompile Include="dialogs\FitDialog.cpp" />
@@ -241,6 +244,7 @@
     <ClCompile Include="panels\TorrentPanel.cpp" Condition="'$(EmuleBitTorrent)'=='true'" />
     <ClCompile Include="panels\HosterPanel.cpp" Condition="'$(EmuleHosterJd)'=='true'" />
     <ClCompile Include="panels\LinkGrabberPanel.cpp" Condition="'$(EmuleHosterJd)'=='true'" />
+    <ClCompile Include="panels\HosterUploadsPanel.cpp" Condition="'$(EmuleHosterJd)'=='true'" />
     <ClCompile Include="dialogs\HosterPuzzleDialog.cpp" Condition="'$(EmuleHosterJd)'=='true'" />
     <ClCompile Include="dialogs\HosterProxyDialog.cpp" Condition="'$(EmuleHosterJd)'=='true'" />
     <ClCompile Include="utils\PriorityText.cpp" />
@@ -337,6 +341,7 @@
     <ClCompile Include="dialogs\Ed3kFilterPage.cpp" />
     <ClCompile Include="dialogs\Ed3kDeclineDialog.cpp" />
     <ClCompile Include="dialogs\Ed3kOwnSetDialog.cpp" />
+    <ClCompile Include="dialogs\Ed3kSetAuthorDialogs.cpp" />
     <ClCompile Include="dialogs\Ed3kSellDialogs.cpp" />
     <ClCompile Include="dialogs\Ed3kSellPage.cpp" />
     <ClCompile Include="dialogs\Ed3kStakeGroup.cpp" />
@@ -528,6 +533,8 @@
     <QtMoc Include="dialogs\AddFriendDialog.h" />
     <QtMoc Include="dialogs\IntegrationsPage.h" />
     <QtMoc Include="dialogs\UploadsPage.h" />
+    <QtMoc Include="dialogs\Ed3kHosterUploadDialog.h" />
+    <QtMoc Include="dialogs\Ed3kHosterUploadPage.h" />
     <QtMoc Include="dialogs\RememberedSizeDialog.h" />
     <QtMoc Include="dialogs\FitDialog.h" />
     <QtMoc Include="dialogs\CategoryDialog.h" />
@@ -536,6 +543,7 @@
     <QtMoc Include="dialogs\ArchivePreviewLoader.h" />
     <QtMoc Include="dialogs\ArchivePreviewPanel.h" />
     <QtMoc Include="dialogs\MediaInfoPanel.h" />
+    <QtMoc Include="dialogs\SimilarFilesPanel.h" />
     <QtMoc Include="dialogs\BugReportDialog.h" />
     <ClInclude Include="app\AutoStart.h" />
     <ClInclude Include="app\KnownCores.h" />
@@ -615,6 +623,7 @@
     <QtMoc Include="dialogs\Ed3kFilterPage.h" />
     <QtMoc Include="dialogs\Ed3kDeclineDialog.h" />
     <QtMoc Include="dialogs\Ed3kOwnSetDialog.h" />
+    <QtMoc Include="dialogs\Ed3kSetAuthorDialogs.h" />
     <QtMoc Include="dialogs\Ed3kSellDialogs.h" />
     <QtMoc Include="dialogs\Ed3kSellPage.h" />
     <QtMoc Include="dialogs\Ed3kStakeGroup.h" />
@@ -645,6 +654,7 @@
     <QtMoc Include="panels\TorrentPanel.h" Condition="'$(EmuleBitTorrent)'=='true'" />
     <QtMoc Include="panels\HosterPanel.h" Condition="'$(EmuleHosterJd)'=='true'" />
     <QtMoc Include="panels\LinkGrabberPanel.h" Condition="'$(EmuleHosterJd)'=='true'" />
+    <QtMoc Include="panels\HosterUploadsPanel.h" Condition="'$(EmuleHosterJd)'=='true'" />
     <QtMoc Include="dialogs\HosterPuzzleDialog.h" Condition="'$(EmuleHosterJd)'=='true'" />
     <QtMoc Include="dialogs\HosterProxyDialog.h" Condition="'$(EmuleHosterJd)'=='true'" />
     <QtMoc Include="dialogs\WebLinksDialog.h" />
