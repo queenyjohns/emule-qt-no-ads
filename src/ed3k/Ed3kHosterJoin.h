@@ -179,6 +179,8 @@ public:
         int mirrorNo = 0;            ///< which of the file's links url is (0: the first)
         quint32 packageId = 0;       ///< 0: no package; else the group it was added in
         QString package;             ///< the package's name; its folder under incoming
+        /// Add Links "Download to": where the file lands (its package folder in it); empty: incoming
+        QString destDir;
         QStringList passwords;       ///< archive passwords (a container's), tried by the unpack
         /// chosen archive entries (hoster.md §6.1): first volume's name, lower case → paths;
         /// the unpack writes only those. Empty: everything
@@ -197,6 +199,8 @@ public:
         /// Complete, got through proxies and not proven to be the hoster's file: never shared,
         /// published or served (proxy.md §6.3)
         bool unverified = false;
+        /// Move to folder: the copy so far, 0-1000; -1 when not moving. Not saved
+        int movePermille = -1;
     };
 
     /// What a link check found. Values are sent over IPC: append only.
@@ -268,19 +272,23 @@ public:
     void stop() override;
 
     /// Every http(s) link in @p text becomes an item (duplicates skipped); their ids.
-    /// @p package: see addMirrored().
-    QList<quint32> addLinks(const QString& text, const QString& package = {}, quint32 packageId = 0);
+    /// @p package, @p paused, @p destDir: see addMirrored().
+    QList<quint32> addLinks(const QString& text, const QString& package = {}, quint32 packageId = 0,
+                            bool paused = false, const QString& destDir = {});
     /// One item per entry of @p files: its first link, the others mirrors to go on with
     /// when that one fails or is stuck. An entry with any link already an item is skipped.
     /// @p package not empty: the items form a new package of that name (never nested).
     /// @p packageId an existing package: they join it instead (wins over @p package).
     /// @p passwords: archive passwords for the unpack (a container's)
     /// @p keptEntries: the archive entries to extract (Item::keptEntries)
+    /// @p paused: new items wait as Paused until resumed
+    /// @p destDir: an absolute folder the files land in (shared from there); empty: incoming
     /// a temp dir back (disk plugged in again): its items taken up
     void rescanTempDirs() { scanTempDirs(); }
     QList<quint32> addMirrored(const QList<QStringList>& files, const QString& package = {},
                                quint32 packageId = 0, const QStringList& passwords = {},
-                               const QHash<QString, QStringList>& keptEntries = {});
+                               const QHash<QString, QStringList>& keptEntries = {}, bool paused = false,
+                               const QString& destDir = {});
     /// The archive entries to extract of package @p packageId (0: item @p itemId alone), hoster.md
     /// §6.1; empty: everything. false: nothing matched, or its unpack ran or runs already.
     bool setKeptEntries(quint32 packageId, quint32 itemId, const QHash<QString, QStringList>& entries);
@@ -406,7 +414,7 @@ public:
         qint64 trafficLeft = -1;   ///< bytes; -1 = unlimited or unknown
         qint64 trafficMax = -1;
         bool unlimited = false;   ///< JD says unlimited traffic
-        QString unusable;     ///< ResolverEvent::unusable
+        QString unusable{};   ///< ResolverEvent::unusable
         qint64 checked = 0;   ///< unix seconds
         int hosts = 0;        ///< hosters it names
         int working = 0;      ///< of them usable now (working, quota left, not skipped)
@@ -552,13 +560,13 @@ private:
         qint64 trafficMax = -1;
         bool unlimited = false;
         bool noRefill = false;       ///< ResolverEvent::noRefill
-        QString unusable;
+        QString unusable{};
         int maxDownloads = 0;        ///< JD's downloads at once; -1 unlimited, 0 unknown
         qint64 at = 0;
         bool multi = false;          ///< a multi-hoster: hosts is what it downloads
-        QList<DebridHost> hosts;
-        QByteArray state;            ///< the plugin's session, handed back with the login
-        QString password;            ///< the login state came with (saved only for that one)
+        QList<DebridHost> hosts{};
+        QByteArray state{};          ///< the plugin's session, handed back with the login
+        QString password{};          ///< the login state came with (saved only for that one)
     };
     /// host|user of a stored login
     [[nodiscard]] static QString keyOf(const Ed3kHosterAccount& a) { return a.host + QLatin1Char('|') + a.user; }

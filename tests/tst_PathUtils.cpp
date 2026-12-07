@@ -61,8 +61,10 @@ private slots:
         f.write("data");
         f.close();
         bool renamed = false;
-        QCOMPARE(eMule::relocateFile(src, dst, 0, false, &renamed), QString());
+        std::atomic<int> permille{0};
+        QCOMPARE(eMule::relocateFile(src, dst, 0, false, &renamed, 0, &permille), QString());
         QVERIFY(renamed);
+        QCOMPARE(permille.load(), 1000);   // a rename is done at once (the bar's 100 %)
         QVERIFY(!QFile::exists(src));
         QFile g(dst);
         QVERIFY(g.open(QIODevice::ReadOnly));
@@ -80,7 +82,9 @@ private slots:
         f.write("x");
         f.close();
         const QString to = tmp.filePath(QStringLiteral("other/job"));
-        QCOMPARE(eMule::relocateDir(from, to, 0), QString());
+        std::atomic<int> permille{0};
+        QCOMPARE(eMule::relocateDir(from, to, 0, &permille), QString());
+        QCOMPARE(permille.load(), 1000);
         QVERIFY(QFile::exists(to + QStringLiteral("/sub/f.bin")));
         QVERIFY(!QFileInfo::exists(from));
         QVERIFY(!eMule::relocateDir(from + QStringLiteral("2"), to, 0).isEmpty());   // target exists
@@ -141,14 +145,23 @@ private slots:
         file.close();
 #ifndef Q_OS_WIN
         QVERIFY(QFile::link(root + QStringLiteral("/b"), root + QStringLiteral("/b/deep/up")));
+        // links to a file or nowhere are no folders (readdir: DT_LNK)
+        QVERIFY(QFile::link(root + QStringLiteral("/file.txt"), root + QStringLiteral("/flink")));
+        QVERIFY(QFile::link(root + QStringLiteral("/gone"), root + QStringLiteral("/dead")));
+        QVERIFY(QFile::link(root + QStringLiteral("/file.txt"), root + QStringLiteral("/a/flink")));
 #endif
+        // NFC name back, as QDir hands it (APFS/HFS+ readdir may give NFD)
+        const QString umlaut = QStringLiteral("c\u00E4");
+        QVERIFY(QDir().mkpath(root + u'/' + umlaut));
         const QList<eMule::FolderEntry> rows = eMule::subfolders(root);
-        QCOMPARE(rows.size(), 2);
+        QCOMPARE(rows.size(), 3);
         QCOMPARE(rows.at(0).label, QStringLiteral("a"));
         QVERIFY(!rows.at(0).hasSubfolders);
         QCOMPARE(rows.at(1).label, QStringLiteral("b"));
         QVERIFY(rows.at(1).hasSubfolders);
         QCOMPARE(QDir::cleanPath(rows.at(1).path), QDir::cleanPath(root + QStringLiteral("/b")));
+        QCOMPARE(rows.at(2).label, umlaut);
+        QCOMPARE(rows.at(2).path, root + u'/' + umlaut);
 
         const QStringList tree = eMule::folderTree(root + QStringLiteral("/b"));
         QVERIFY(tree.contains(QDir::cleanPath(root + QStringLiteral("/b"))));
@@ -156,6 +169,46 @@ private slots:
         QCOMPARE(tree.size(), 2);   // the link back up is walked no further
         QCOMPARE(eMule::folderTree(root, 1).size(), 1);
         QVERIFY(!eMule::folderRoots().isEmpty());
+
+        // IPC CheckFolders: the shared tree's gone-folder overlay
+        QCOMPARE(eMule::pathState(root + QStringLiteral("/a")), eMule::PathState::Folder);
+        QCOMPARE(eMule::pathState(root + QStringLiteral("/file.txt")), eMule::PathState::File);
+        QCOMPARE(eMule::pathState(root + QStringLiteral("/gone")), eMule::PathState::Missing);
+    }
+
+    void linuxMountRoots_likeAFileManager()
+    {
+        const QByteArray table =
+            "/dev/sda2 / ext4 rw 0 0\n"
+            "proc /proc proc rw 0 0\n"
+            "tmpfs /run tmpfs rw 0 0\n"
+            "/dev/sda1 /boot/efi vfat rw 0 0\n"
+            "/dev/sda3 /home ext4 rw 0 0\n"
+            "/dev/loop3 /snap/core22/1 squashfs ro 0 0\n"
+            "/dev/sdb1 /media/bob/My\\040Stick vfat rw 0 0\n"
+            "/dev/sdc1 /run/media/bob/Backup ext4 rw 0 0\n"
+            "nas:/vol /mnt/nas nfs4 rw 0 0\n"
+            "remote: /home/bob/cloud fuse.rclone rw 0 0\n"
+            "gvfsd-fuse /run/user/1000/gvfs fuse.gvfsd-fuse rw 0 0\n"
+            "/dev/sdd1 /downloads ext4 rw 0 0\n"   // container volume
+            "overlay /var/lib/docker/x overlay rw 0 0\n"
+            "/dev/sda2 /w/app.conf ext4 rw 0 0\n"     // file bind: dropped
+            "nas:/vol /mnt/nas nfs4 rw 0 0\n";     // stacked: once
+        QStringList asked;
+        const auto roots = eMule::linuxMountRoots(table, QStringLiteral("/home/bob"), [&asked](const QString& p) {
+            asked.append(p);
+            return !p.endsWith(QLatin1String(".conf"));
+        });
+        QVERIFY(!asked.contains(QStringLiteral("/mnt/nas")));   // network: never stat
+        QStringList paths;
+        for (const auto& e : roots)
+            paths.append(e.label + u'=' + e.path);
+        QCOMPARE(paths, (QStringList{QStringLiteral("Backup=/run/media/bob/Backup"),
+                                     QStringLiteral("cloud=/home/bob/cloud"),
+                                     QStringLiteral("downloads=/downloads"),
+                                     QStringLiteral("GVfs=/run/user/1000/gvfs"),
+                                     QStringLiteral("My Stick=/media/bob/My Stick"),
+                                     QStringLiteral("nas=/mnt/nas")}));
     }
 
     void testExecutablePath()

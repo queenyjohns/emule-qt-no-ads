@@ -264,7 +264,7 @@ protected:
         std::uint32_t len = 0;
         qint64 size = -1;
         qint64 mtimeMs = -1;
-        QString fallback = {};   ///< read when path is not there
+        QString fallback = {}; ///< read when path is not there
     };
     /// A file as a worker found it.
     struct FileStat {
@@ -545,7 +545,7 @@ protected:
         ffi::Root root;
         std::uint64_t size = 0;
         ffi::Bytes hashes;
-        QByteArray ed2k;   ///< eD2K MD4 (16 B) when asked for, in the same read; else empty
+        QByteArray ed2k{}; ///< eD2K MD4 (16 B) when asked for, in the same read; else empty
     };
     /// Hashes @p path on a worker; @p done on this thread (nullopt: unreadable), not at
     /// all once stopped or destroyed. @p withEd2k: its eD2K hash too. @p step: its progress.
@@ -570,8 +570,10 @@ protected:
     /// "Move to" (#187): the part file @p src to @p dst on a worker (rename, else a copy
     /// that fits; the source then goes). @p done on this thread, empty = moved; not at all
     /// once stopped or destroyed. The caller writes its .met beside the new place.
+    /// @p permille: the copy so far, 0-1000.
     void relocateInBackground(const QString& src, const QString& dst, std::uint64_t dataSize,
-                              std::function<void(QString error)> done);
+                              std::function<void(QString error)> done,
+                              std::shared_ptr<std::atomic<int>> permille = {});
     /// Delivers @p src to @p dst across volumes on a worker (FileMoveThread::copyThenRename).
     /// @p done on this thread, true = there and @p src gone; not at all once stopped or destroyed.
     void copyInBackground(const QString& src, const QString& dst, std::shared_ptr<FileStep> step,

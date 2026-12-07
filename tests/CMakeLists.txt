@@ -552,6 +552,12 @@ if(EMULE_ED3K)
         LIBRARIES eMule::Ed3k eMule::Ipc)
     target_include_directories(tst_Ed3kNames PRIVATE "${CMAKE_SOURCE_DIR}/src/daemon")
     set_tests_properties(tst_Ed3kNames PROPERTIES TIMEOUT 240)
+    # the media server (Ed3kMediaServer, chaintube.md §5.6): a pinned set version by path over
+    # loopback HTTP, CORS, Host check, ranges, fetch policy
+    emule_add_test(tst_Ed3kMedia FOLDER "Ed3k"
+        SOURCES tst_Ed3kMedia.cpp
+        LIBRARIES eMule::Ed3k)
+    set_tests_properties(tst_Ed3kMedia PROPERTIES TIMEOUT 240)
     # credits (Ed3kCredit: key file, ledger config through a fake JSON-RPC server) and
     # their IPC (Ed3kCreditBridge)
     emule_add_test(tst_Ed3kCredit FOLDER "Ed3k"
@@ -1188,6 +1194,7 @@ if(EMULE_BITTORRENT)
                 # Torrent Creator (#191) and the folder picker it opens
                 "${CMAKE_SOURCE_DIR}/src/gui/dialogs/TorrentCreatorDialog.cpp"
                 "${CMAKE_SOURCE_DIR}/src/gui/dialogs/FolderPickerDialog.cpp"
+                "${CMAKE_SOURCE_DIR}/src/gui/controls/TreeLoadSpinner.cpp"
                 "${CMAKE_SOURCE_DIR}/src/gui/controls/FolderTreeModel.cpp"
                 "${CMAKE_SOURCE_DIR}/src/gui/utils/FolderLister.cpp"
                 "${CMAKE_SOURCE_DIR}/src/gui/dialogs/TorrentOptionsDialog.cpp"
@@ -1876,6 +1883,7 @@ emule_add_test(tst_SmallScreenDialogs FOLDER "Gui"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/TorrentCreatorDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/controls/CheckComboBox.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/FolderPickerDialog.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/controls/TreeLoadSpinner.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/utils/FolderLister.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/ToolbarCustomizeDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/controls/AccordionSidebar.cpp"
@@ -1970,6 +1978,18 @@ target_include_directories(tst_ListKeys PRIVATE
     "${CMAKE_SOURCE_DIR}/src/gui"
     "${CMAKE_CURRENT_SOURCE_DIR}/stubs")
 target_link_libraries(tst_ListKeys PRIVATE Qt6::Widgets)
+
+# Slow-disk hint (DiskWaitWatch, TreeLoadSpinner) and FolderLister's worker-thread path checks
+emule_add_test(tst_DiskWaitWatch FOLDER "Gui"
+    SOURCES tst_DiskWaitWatch.cpp
+            "${CMAKE_SOURCE_DIR}/src/gui/utils/DiskWaitWatch.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/utils/FolderLister.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/controls/TreeLoadSpinner.cpp")
+target_include_directories(tst_DiskWaitWatch PRIVATE
+    "${CMAKE_SOURCE_DIR}/src/gui"
+    "${CMAKE_CURRENT_SOURCE_DIR}/stubs")
+target_link_libraries(tst_DiskWaitWatch PRIVATE
+    eMule::Core eMule::Ipc Qt6::Widgets)
 
 # Tray icon download meter — pure painting, so the real source compiles standalone.
 emule_add_test(tst_TrayMeterIcon FOLDER "Gui"

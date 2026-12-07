@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(eMuleQt
-    VERSION 0.8.9
+    VERSION 0.8.10
     DESCRIPTION "eMule P2P file sharing client — Qt 6 port"
     LANGUAGES CXX
 )
@@ -589,6 +589,10 @@ vcpkg, or set BOOST_ROOT) or pass -DEMULE_BITTORRENT=OFF")
             message(FATAL_ERROR "BitTorrent: libtorrent-rasterbar target missing. ${_emule_bt_hint}")
         endif()
         set(_lt_real torrent-rasterbar)
+        # its own build sets -Weverything on clang: ~1000 warnings that are not ours to fix
+        if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+            target_compile_options(torrent-rasterbar PRIVATE -w)
+        endif()
         # ahead of every other include dir: an installed copy (Homebrew's
         # /opt/homebrew/include via other deps) must not shadow these headers
         include_directories(BEFORE SYSTEM

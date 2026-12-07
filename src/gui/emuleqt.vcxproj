@@ -246,6 +246,7 @@
     <ClCompile Include="panels\LinkGrabberPanel.cpp" Condition="'$(EmuleHosterJd)'=='true'" />
     <ClCompile Include="panels\HosterUploadsPanel.cpp" Condition="'$(EmuleHosterJd)'=='true'" />
     <ClCompile Include="dialogs\HosterPuzzleDialog.cpp" Condition="'$(EmuleHosterJd)'=='true'" />
+    <ClCompile Include="dialogs\AddLinksDialog.cpp" Condition="'$(EmuleHosterJd)'=='true'" />
     <ClCompile Include="dialogs\HosterProxyDialog.cpp" Condition="'$(EmuleHosterJd)'=='true'" />
     <ClCompile Include="utils\PriorityText.cpp" />
     <ClCompile Include="utils\Smileys.cpp" />
@@ -274,6 +275,7 @@
     <ClCompile Include="controls\FitTextTabBar.cpp" />
     <ClCompile Include="controls\DownloadListModel.cpp" />
     <ClCompile Include="controls\FolderTreeModel.cpp" />
+    <ClCompile Include="controls\TreeLoadSpinner.cpp" />
     <ClCompile Include="controls\BarShader.cpp" />
     <ClCompile Include="controls\DownloadProgressDelegate.cpp" />
     <ClCompile Include="controls\Ed3kDownloadRows.cpp" />
@@ -408,6 +410,7 @@
     <ClCompile Include="utils\LocateFilesAction.cpp" />
     <ClCompile Include="utils\CreditDownloadMenu.cpp" />
     <ClCompile Include="utils\Ed3kLinkMenu.cpp" />
+    <ClCompile Include="utils\DiskWaitWatch.cpp" />
     <ClCompile Include="utils\FolderLister.cpp" />
     <ClCompile Include="utils\ListActivation.cpp" />
     <ClCompile Include="utils\MenuUtils.cpp" />
@@ -499,6 +502,7 @@
     <ClInclude Include="utils\LocateFilesAction.h" />
     <ClInclude Include="utils\CreditDownloadMenu.h" />
     <ClInclude Include="utils\Ed3kLinkMenu.h" />
+    <ClInclude Include="utils\DiskWaitWatch.h" />
     <ClInclude Include="utils\FolderLister.h" />
     <ClInclude Include="utils\AsyncMessageBox.h" />
     <ClInclude Include="utils\ScrollMessageBox.h" />
@@ -563,6 +567,7 @@
     <QtMoc Include="controls\CategoryTabBar.h" />
     <QtMoc Include="controls\DownloadListModel.h" />
     <QtMoc Include="controls\FolderTreeModel.h" />
+    <QtMoc Include="controls\TreeLoadSpinner.h" />
     <QtMoc Include="controls\DownloadProgressDelegate.h" />
     <QtMoc Include="controls\PreviewImageView.h" />
     <QtMoc Include="controls\PreviewNfoView.h" />
@@ -656,6 +661,7 @@
     <QtMoc Include="panels\LinkGrabberPanel.h" Condition="'$(EmuleHosterJd)'=='true'" />
     <QtMoc Include="panels\HosterUploadsPanel.h" Condition="'$(EmuleHosterJd)'=='true'" />
     <QtMoc Include="dialogs\HosterPuzzleDialog.h" Condition="'$(EmuleHosterJd)'=='true'" />
+    <QtMoc Include="dialogs\AddLinksDialog.h" Condition="'$(EmuleHosterJd)'=='true'" />
     <QtMoc Include="dialogs\HosterProxyDialog.h" Condition="'$(EmuleHosterJd)'=='true'" />
     <QtMoc Include="dialogs\WebLinksDialog.h" />
     <QtMoc Include="dialogs\ArchiveContentsDialog.h" />

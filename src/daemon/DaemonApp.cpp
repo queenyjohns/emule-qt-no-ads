@@ -105,6 +105,7 @@
 #include "Ed3kShared.h"
 #include "Ed3kPowerShare.h"
 #include "transfer/PowerShare.h"
+#include "Ed3kMediaServer.h"
 #include "Ed3kSiteServer.h"
 #include "Ed3kUsenetJoin.h"
 #include "Ed3kTorrentJoin.h"
@@ -683,6 +684,9 @@ bool DaemonApp::start()
     m_ed3kNames = std::make_unique<ed3k::Ed3kNames>(*m_ed3kSession, thePrefs.configDir());
     m_ed3kSites = std::make_unique<ed3k::Ed3kSiteServer>(*m_ed3kSession, *m_ed3kNames);
     m_ed3kSites->setPort(thePrefs.ed3kSitePort());
+    // the media server (chaintube.md §5.6): listens only when the operator turned it on
+    m_ed3kMedia = std::make_unique<ed3k::Ed3kMediaServer>(*m_ed3kSession, *m_ed3kNames);
+    m_ed3kMedia->setConfig(thePrefs.ed3kMedia());
     Ed3kNamesBridge::setNames(m_ed3kNames.get(), m_ed3kSites.get());
     Ed3kNamesBridge::connectPushes(*m_ed3kNames, m_ed3kSites.get(), [this](const IpcMessage& msg) {
         if (m_ipcServer)
@@ -1259,8 +1263,9 @@ bool DaemonApp::start()
             ed3k::Ed3kLinkGrabber::Backend b;
             auto* join = m_hosterJoin.get();
             b.check = [join](const QStringList& urls) { return join->checkLinks(urls); };
-            b.add = [join](const QList<QStringList>& files, const QString& package, const QStringList& passwords) {
-                return join->addMirrored(files, package, 0, passwords);
+            b.add = [join](const QList<QStringList>& files, const QString& package, const QStringList& passwords,
+                           bool paused, const QString& destDir) {
+                return join->addMirrored(files, package, 0, passwords, {}, paused, destDir);
             };
             b.isItem = [join](const QString& url) {
                 const auto items = join->items();
@@ -1344,12 +1349,24 @@ bool DaemonApp::start()
                 if (!m_btShareGuard.blocks(f) && !theApp.sharedFileList->shouldBeShared(QFileInfo(f).absolutePath(), f, false)
                     && !theApp.sharedFileList->addSingleSharedFile(f))
                     logDebug([&]() -> QString { return QStringLiteral("BitTorrent: %1 is not shared").arg(f); });
+            // complete files of an unfinished torrent (a restart): where a shared folder covers them
+            for (const QString& f : std::as_const(change.completed))
+                if (!m_btShareGuard.blocks(f))
+                    (void)theApp.sharedFileList->addFileInSharedLocation(f);
         };
         connect(m_btSession.get(), &bt::BtSession::torrentAdded, this, guard);
         connect(m_btSession.get(), &bt::BtSession::torrentChanged, this, guard);
         connect(m_btSession.get(), &bt::BtSession::torrentFinished, this, guard);
         connect(m_btSession.get(), &bt::BtSession::metadataReceived, this, guard);
         connect(m_btSession.get(), &bt::BtSession::torrentChecked, this, guard);
+        // a file of an unfinished torrent done and on disk: shared now if btShareMode allows;
+        // a known one (same name, size, date) is not hashed again
+        connect(m_btSession.get(), &bt::BtSession::fileCompleted, this, [this](const QString& id, const QString& path) {
+            if (!m_btShareGuard.fileDone(id, path) || m_btShareGuard.blocks(path) || !theApp.sharedFileList)
+                return;
+            if (!theApp.sharedFileList->shareCompletedFile(path))
+                logDebug([&]() -> QString { return QStringLiteral("BitTorrent: %1 is not shared").arg(path); });
+        });
     }
     {
         // #212: which torrents cover a shared file (torrent mark, Remove Torrent keeping files)
@@ -1675,6 +1692,7 @@ void DaemonApp::stop()
     Ed3kBridge::setBootstrap(nullptr);
     m_ed3kBootstrap.reset();
     Ed3kNamesBridge::setNames(nullptr, nullptr);
+    m_ed3kMedia.reset();
     m_ed3kSites.reset();
     Ed3kCreditBridge::setCredit(nullptr);
     m_ed3kCredit.reset();
@@ -2088,11 +2106,13 @@ void DaemonApp::guardSavedTorrents()
 #ifdef EMULE_HAVE_BITTORRENT
     const bt::BtSettings settings = BtBridge::settingsFromPrefs();
     QStringList released;
+    QStringList completed;
     bool blockedMore = false;
     for (const bt::BtSavedTorrent& t : bt::BtSession::savedTorrents(settings.stateDir, settings.downloadDir)) {
         const auto change = m_btShareGuard.update(t.row.id, t.row, [&t] { return std::optional(t.files); });
         released += change.released;
         blockedMore = blockedMore || change.blockedMore;
+        completed += change.completed;
     }
     if (!theApp.sharedFileList)
         return;
@@ -2100,6 +2120,9 @@ void DaemonApp::guardSavedTorrents()
         theApp.sharedFileList->dropNeverShared();
     if (!released.isEmpty())
         theApp.sharedFileList->rescanTrees(released);
+    for (const QString& f : std::as_const(completed))
+        if (!m_btShareGuard.blocks(f))
+            (void)theApp.sharedFileList->addFileInSharedLocation(f);
 #endif
 }
 
@@ -2245,6 +2268,9 @@ void DaemonApp::applyEd3kConfig()
     // ed3kSitePort: the website server rebinds (it listens only while the node runs)
     if (m_ed3kSites)
         m_ed3kSites->setPort(thePrefs.ed3kSitePort());
+    // ed3kMedia*: the media server rebinds (switch, port, addresses), the rest at once
+    if (m_ed3kMedia)
+        m_ed3kMedia->setConfig(thePrefs.ed3kMedia());
     // ed3kCredit*, ed3kCreditRpc: no restart; reconfigured when the ledger moved
     if (m_ed3kCredit)
         m_ed3kCredit->setConfig(credit, int(creditRpc.size()));

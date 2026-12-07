@@ -3,6 +3,7 @@
 
 #include "pch.h"
 #include "panels/HosterPanel.h"
+#include "dialogs/AddLinksDialog.h"
 #include "dialogs/ArchiveContentsDialog.h"
 #include "dialogs/FitDialog.h"
 #include "utils/Log.h"
@@ -63,7 +64,6 @@
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPainter>
-#include <QPlainTextEdit>
 #include <QRegularExpression>
 #include <QPushButton>
 #include <QRadioButton>
@@ -631,7 +631,7 @@ void HosterPanel::addLinks(const QStringList& links, const QString& package)
 }
 
 void HosterPanel::addLinks(const QList<QStringList>& files, const QString& package, qint64 packageId,
-                           const QStringList& passwords)
+                           const QStringList& passwords, bool paused, const QString& destDir)
 {
     if (!m_ipc || files.isEmpty())
         return;
@@ -651,6 +651,9 @@ void HosterPanel::addLinks(const QList<QStringList>& files, const QString& packa
     req.append(package.trimmed());
     req.append(packageId);
     req.append(QCborArray::fromStringList(passwords));
+    req.append(QCborMap{});   // archive entries: all
+    req.append(paused);
+    req.append(destDir);   // empty: incoming
     m_ipc->sendRequest(std::move(req), [this](const IpcMessage& r) {
         if (!r.fieldBool(0))
             QMessageBox::warning(this, tr("Hoster links"), r.fieldMap(1).value(QStringLiteral("error")).toString());
@@ -665,39 +668,18 @@ void HosterPanel::promptAddLinks(const QStringList& prefill)
         m_grabber->promptAddLinks(prefill);
         return;
     }
-    FitDialog dlg(this);
-    dlg.setWindowTitle(tr("Add hoster links"));
-    auto* layout = new QVBoxLayout(&dlg);
-    layout->addWidget(new QLabel(tr("Links to files at hosters, one per line:"), &dlg));
     // nothing handed in: the clipboard's http(s) links, if any
-    auto* edit = new QPlainTextEdit((prefill.isEmpty() ? clipboardLinks() : prefill).join(QLatin1Char('\n')), &dlg);
-    edit->selectAll();
-    layout->addWidget(edit);
-    // optional: the links download as one package, into a folder of that name
-    auto* packageRowLayout = new QHBoxLayout;
-    packageRowLayout->addWidget(new QLabel(tr("Package Name:"), &dlg));
-    auto* packageEdit = new QLineEdit(&dlg);
-    packageEdit->setPlaceholderText(tr("optional"));
-    packageEdit->setToolTip(tr("The links download under one entry, into a folder of this name"));
-    packageRowLayout->addWidget(packageEdit, 1);
-    layout->addLayout(packageRowLayout);
-    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
-    connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
-    layout->addWidget(buttons);
-    dlg.resize(dlg.sizeHint().expandedTo(QSize(560, 0)));
+    HosterAddLinksDialog dlg(prefill.isEmpty() ? clipboardLinks() : prefill, m_ipc, this);
     if (dlg.exec() != QDialog::Accepted)
         return;
-    QStringList links;
-    for (const QString& line : edit->toPlainText().split(QLatin1Char('\n'))) {
-        if (const QString t = line.trimmed(); !t.isEmpty())
-            links << t;
-    }
     if (!m_ipc || !m_ipc->isConnected()) {
         QMessageBox::warning(this, tr("Hoster links"), tr("Not connected to the eMule core."));
         return;
     }
-    addLinks(links, packageEdit->text());
+    QList<QStringList> files;
+    for (const QString& link : dlg.links())
+        files.append(QStringList{link});
+    addLinks(files, dlg.packageName(), 0, dlg.passwords(), dlg.addPaused(), dlg.downloadDir());
 }
 
 void HosterPanel::openContainerFiles(const QStringList& paths)
@@ -1015,6 +997,8 @@ void HosterPanel::updatePackage(qint64 id)
     int failed = 0;
     QStringList hosts;
     QList<std::pair<qint64, qint64>> parts;
+    double moveWeight = 0;   // items being moved, by size
+    double moveDone = 0;
     for (int i = 0; i < row->childCount(); ++i) {
         const QCborMap it = m_items.value(row->child(i)->data(ColName, kItemIdRole).toLongLong());
         const qint64 itemSize = it.value(QStringLiteral("size")).toInteger();
@@ -1028,6 +1012,11 @@ void HosterPanel::updatePackage(qint64 id)
         speed += it.value(QStringLiteral("speed")).toInteger();
         complete += state == kStateComplete ? 1 : 0;
         downloading += state == kStateDownloading ? 1 : 0;
+        if (const qint64 moved = it.value(QStringLiteral("movePermille")).toInteger(-1); moved >= 0) {
+            const double weight = double(std::max<qint64>(itemSize, 1));
+            moveWeight += weight;
+            moveDone += weight * double(moved) / 10.0;
+        }
         if (const QString host = it.value(QStringLiteral("host")).toString();
             !host.isEmpty() && !hosts.contains(host))
             hosts << host;
@@ -1040,6 +1029,8 @@ void HosterPanel::updatePackage(qint64 id)
     row->setData(ColProgress, Qt::UserRole, pct);
     // unfinished items all paused: muted; all failed: red
     setBar(row, parts, pct, complete == total, paused > 0 && paused + complete == total, failed + complete < total);
+    // items moving: the yellow bar over what they copied so far
+    row->setData(ColProgress, kTorrentBarMoveRole, moveWeight > 0 ? QVariant(moveDone / moveWeight) : QVariant());
     row->setText(ColSpeed, speed > 0 ? formatByteRate(double(speed)) : QString());
     row->setData(ColSpeed, Qt::UserRole, speed);
     row->setText(ColHoster, hosts.join(QStringLiteral(", ")));
@@ -1048,7 +1039,9 @@ void HosterPanel::updatePackage(qint64 id)
     setHosterIcon(row, hosts.size() == 1 ? hosts.constFirst() : QString());
     QString status = complete == total ? stateText(kStateComplete)
                                        : tr("%1 of %2 complete").arg(complete).arg(total);
-    if (downloading > 0 && complete < total)
+    if (moveWeight > 0)
+        status = TorrentListModel::tr("Moving") + QStringLiteral(", ") + status;
+    else if (downloading > 0 && complete < total)
         status = stateText(kStateDownloading) + QStringLiteral(", ") + status;
     row->setText(ColStatus, status);
     row->setToolTip(ColStatus, status);
@@ -1074,6 +1067,9 @@ void HosterPanel::fillRow(QTreeWidgetItem* row, const QCborMap& it)
     row->setData(ColProgress, Qt::UserRole, pct);
     setBar(row, {{size, state == kStateComplete ? size : done}}, pct, state == kStateComplete, state == kStatePaused,
            state <= kStateComplete);
+    // Move to folder: the yellow bar, as Transfers
+    const int movePermille = int(it.value(QStringLiteral("movePermille")).toInteger(-1));
+    row->setData(ColProgress, kTorrentBarMoveRole, movePermille >= 0 ? QVariant(movePermille / 10.0) : QVariant());
     row->setText(ColSpeed, speed > 0 ? formatByteRate(double(speed)) : QString());
     row->setData(ColSpeed, Qt::UserRole, speed);
     row->setText(ColHoster, it.value(QStringLiteral("host")).toString());
@@ -1081,7 +1077,7 @@ void HosterPanel::fillRow(QTreeWidgetItem* row, const QCborMap& it)
     const qint64 mirrorNo = it.value(QStringLiteral("mirrorNo")).toInteger();
     const qint64 mirrorCount = mirrorNo + 1 + it.value(QStringLiteral("mirrors")).toInteger();
     row->setToolTip(ColHoster, mirrorCount > 1 ? tr("Mirror %1 of %2").arg(mirrorNo + 1).arg(mirrorCount) : QString());
-    QString status = stateText(state);
+    QString status = movePermille >= 0 ? TorrentListModel::tr("Moving") : stateText(state);
     const QString error = reasonText(int(it.value(QStringLiteral("reason")).toInteger()),
                                      it.value(QStringLiteral("reasonArg")).toString());
     if (const qint64 until = it.value(QStringLiteral("waitUntil")).toInteger(); until > 0) {

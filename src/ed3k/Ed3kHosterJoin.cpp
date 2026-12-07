@@ -187,6 +187,7 @@ struct Ed3kHosterJoin::Entry {
     std::optional<std::pair<std::uint64_t, ffi::Root>> heldVouch;
     bool moving = false;                 ///< moveTo() runs
     bool resumeAfterMove = false;
+    std::shared_ptr<std::atomic<int>> moveProgress;   ///< written by the copy thread
     /// rootless: bytes [0, wholeAt) on disk, root not known yet (kept in the .met, a restart
     /// hashes them again and goes on there)
     std::uint64_t wholeAt = 0;
@@ -599,27 +600,37 @@ QString Ed3kHosterJoin::fileDigest(const QString& path, const QString& type)
     return QString::fromLatin1(h.result().toHex());
 }
 
-QList<quint32> Ed3kHosterJoin::addLinks(const QString& text, const QString& package, quint32 packageId)
+QList<quint32> Ed3kHosterJoin::addLinks(const QString& text, const QString& package, quint32 packageId, bool paused,
+                                        const QString& destDir)
 {
     QList<QStringList> files;
     for (const QString& url : linksIn(text))
         files.append(QStringList{url});
-    return addMirrored(files, package, packageId);
+    return addMirrored(files, package, packageId, {}, {}, paused, destDir);
 }
 
 QList<quint32> Ed3kHosterJoin::addMirrored(const QList<QStringList>& files, const QString& package,
                                            quint32 packageId, const QStringList& passwords,
-                                           const QHash<QString, QStringList>& keptEntries)
+                                           const QHash<QString, QStringList>& keptEntries, bool paused,
+                                           const QString& destDir)
 {
+    // "Download to": absolute only; incoming itself stays empty (follows a later change)
+    QString dest = destDir.trimmed();
+    if (!dest.isEmpty()) {
+        dest = QDir::cleanPath(dest);
+        if (!QDir::isAbsolutePath(dest) || QDir(dest) == QDir(m_incomingDir))
+            dest.clear();
+    }
     // the package: an existing one by id, else a new one by name; one level only
     QString packageName;
     if (packageId != 0) {
         const auto it = std::ranges::find_if(m_items, [packageId](const auto& p) {
             return p.second->item.packageId == packageId;
         });
-        if (it != m_items.end())
+        if (it != m_items.end()) {
             packageName = it->second->item.package;
-        else
+            dest = it->second->item.destDir;   // one package, one folder
+        } else
             packageId = 0;   // gone meanwhile: a new one of that name, if any
     }
     if (packageId == 0 && !package.trimmed().isEmpty()) {
@@ -664,6 +675,7 @@ QList<quint32> Ed3kHosterJoin::addMirrored(const QList<QStringList>& files, cons
         e->item.added = nowMs();
         e->item.packageId = packageId;
         e->item.package = packageName;
+        e->item.destDir = dest;
         e->item.passwords = passwords;
         e->item.keptEntries = keptEntries;
         e->key = newKey();
@@ -675,7 +687,9 @@ QList<quint32> Ed3kHosterJoin::addMirrored(const QList<QStringList>& files, cons
         count(&HosterCounters::linksAdded);
         logInfo(QStringLiteral("link added for %1").arg(ref.item.host));
         changed(ref);
-        if (m_started)
+        if (paused)
+            setState(ref, State::Paused);   // waits for Resume
+        else if (m_started)
             begin(ref);
         else
             setState(ref, State::Queued, Reason::WaitingForNode);
@@ -744,6 +758,8 @@ QString Ed3kHosterJoin::moveTo(quint32 id, const QString& dir)
         if (!e)
             return;
         e->moving = false;
+        e->moveProgress.reset();
+        e->item.movePermille = -1;
         if (!error.isEmpty()) {
             logWarning(QStringLiteral("cannot move \"%1\": %2").arg(e->item.name, error));
         } else {
@@ -765,7 +781,10 @@ QString Ed3kHosterJoin::moveTo(quint32 id, const QString& dir)
         return {};
     }
     logInfo(QStringLiteral("moving \"%1\" to %2").arg(e->item.name, target));
-    relocateInBackground(from, to, e->item.done, done);
+    e->moveProgress = std::make_shared<std::atomic<int>>(0);
+    e->item.movePermille = 0;
+    changed(*e);
+    relocateInBackground(from, to, e->item.done, done, e->moveProgress);
     return {};
 }
 
@@ -878,7 +897,7 @@ void Ed3kHosterJoin::remove(quint32 id, bool deleteFile)
         QFile::remove(e->item.file);
         // a package folder goes with its last file (rmdir only takes an empty one)
         if (complete && !e->item.package.isEmpty())
-            QDir().rmdir(QDir(m_incomingDir).filePath(e->item.package));
+            QDir().rmdir(destDirOf(e->item));
         if (complete)
             QDir().rmdir(archiveDirOf(e->item));
     }
@@ -3182,7 +3201,7 @@ void Ed3kHosterJoin::hashChecked(quint32 id, std::uint64_t link, const QString& 
     e->hashing = false;
     const auto held = std::exchange(e->heldVouch, std::nullopt);
     // CRCs are told with or without leading zeros
-    const auto norm = [this, e](QString h) {
+    const auto norm = [e](QString h) {
         h = h.trimmed().toLower();
         if (e->hashType.startsWith(u"crc"))
             h = h.rightJustified(8, QLatin1Char('0'));
@@ -3355,6 +3374,12 @@ void Ed3kHosterJoin::onTick()
     std::uint64_t totalSpeed = 0;
     for (auto& [id, ep] : m_items) {
         Entry& e = *ep;
+        if (e.moveProgress) {
+            if (const int moved = e.moveProgress->load(std::memory_order_relaxed); moved != e.item.movePermille) {
+                e.item.movePermille = moved;
+                changed(e);
+            }
+        }
         if (e.item.state == State::Downloading) {
             const std::uint64_t speed = e.item.done > e.lastDone ? (e.item.done - e.lastDone) * 1000 / kTickMs : 0;
             totalSpeed += speed;
@@ -4159,7 +4184,8 @@ void Ed3kHosterJoin::scanTempDirs()
         // a package by its name: the one of that name here, else a new one
         if (!it.package.isEmpty()) {
             const auto pkg = std::ranges::find_if(m_items, [&it](const auto& p) {
-                return p.second->item.packageId != 0 && p.second->item.package == it.package;
+                return p.second->item.packageId != 0 && p.second->item.package == it.package
+                       && p.second->item.destDir == it.destDir;
             });
             it.packageId = pkg != m_items.end() ? pkg->second->item.packageId : m_nextPackageId++;
         }
@@ -4238,6 +4264,8 @@ QJsonObject Ed3kHosterJoin::toJson(const Entry& e) const
         o.insert(QStringLiteral("wholeAt"), qint64(e.wholeAt));
     if (it.packageId != 0)
         o.insert(QStringLiteral("pkgName"), it.package);
+    if (!it.destDir.isEmpty())
+        o.insert(QStringLiteral("destDir"), it.destDir);
     if (!it.passwords.isEmpty())
         o.insert(QStringLiteral("passwords"), QJsonArray::fromStringList(it.passwords));
     if (!it.keptEntries.isEmpty()) {
@@ -4281,6 +4309,7 @@ void Ed3kHosterJoin::fromJson(const QJsonObject& o, Entry& e) const
             it.tried << url;
     if (const QString pkg = o.value(QStringLiteral("pkgName")).toString(); !pkg.isEmpty())
         it.package = safeName(pkg, kNoName);
+    it.destDir = o.value(QStringLiteral("destDir")).toString();
     for (const QJsonValue& pw : o.value(QStringLiteral("passwords")).toArray())
         if (const QString t = pw.toString(); !t.isEmpty())
             it.passwords << t;
@@ -4408,7 +4437,8 @@ QString Ed3kHosterJoin::freePath(const QString& dir, const QString& name)
 
 QString Ed3kHosterJoin::destDirOf(const Item& it) const
 {
-    return it.package.isEmpty() ? m_incomingDir : QDir(m_incomingDir).filePath(it.package);
+    const QString base = it.destDir.isEmpty() ? m_incomingDir : it.destDir;
+    return it.package.isEmpty() ? base : QDir(base).filePath(it.package);
 }
 
 QString Ed3kHosterJoin::archiveDirOf(const Item& it) const
