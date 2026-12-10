@@ -14,6 +14,7 @@
 #include <QIODevice>
 
 #include <algorithm>
+#include <set>
 
 namespace eMule::ed3k {
 
@@ -271,7 +272,8 @@ void Ed3kHttpServe::serveMember(std::unique_ptr<Pending> p, const Member& m, std
     // only verified bytes are sent: the member is fetched first (§6.3)
     if (!fetchMember(m.root, m.size)) {
         logEd3kDebug([&]() -> QString { return QStringLiteral("ed3k: HTTP member of %1 B not fetched").arg(m.size); });
-        reply(*p, 504, {}, kPlain);
+        // was: reply(*p, 504, {}, kPlain);
+        fetchRefused(*p, m.root, m.size);
         return;
     }
     // a range waits for its blocks, the whole member for all (onTick, onMemberReady; 504 after the wait)
@@ -307,6 +309,12 @@ void Ed3kHttpServe::tooLarge(Pending& p, const ffi::Root& root, std::uint64_t si
 {
     Q_UNUSED(root) Q_UNUSED(size)
     reply(p, 403, tooLargeText(), kPlain);
+}
+
+void Ed3kHttpServe::fetchRefused(Pending& p, const ffi::Root& root, std::uint64_t size)
+{
+    Q_UNUSED(root) Q_UNUSED(size)
+    reply(p, 504, {}, kPlain);
 }
 
 QString Ed3kHttpServe::copyPath(const ffi::Root& root, std::uint64_t size) const
@@ -371,13 +379,20 @@ void Ed3kHttpServe::onTick()
     for (auto it = m_pending.begin(); it != m_pending.end();)
         it = (*it)->stream && pumpStream(**it) ? m_pending.erase(it) : std::next(it);
     const qint64 now = nowMs();
+    std::set<ffi::Root> waitedFor;
     for (auto& p : take([&](const Pending& x) { return x.deadline <= now; })) {
+        if (p->member)
+            waitedFor.insert(*p->member);
         // a stream with no block for the whole wait is cut; no first byte: the subclass says
         if (p->started)
             cut(std::move(p));
         else
             expired(std::move(p));
     }
+    // a member fetch into memory nobody waits for any more ends (RAM, M12)
+    for (const ffi::Root& root : waitedFor)
+        if (std::ranges::none_of(m_pending, [&](const auto& x) { return x->member == root; }))
+            m_names.dropMemberFetch(root);
 }
 
 void Ed3kHttpServe::onMemberReady(const QByteArray& root)

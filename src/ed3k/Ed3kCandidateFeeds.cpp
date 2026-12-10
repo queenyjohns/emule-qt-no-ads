@@ -7,6 +7,7 @@
 #include "archive/ArchiveReader.h"
 
 #include "files/PartFile.h"
+#include "nntp/NntpCommand.h"
 #include "nzb/NzbInfo.h"
 #include "stream/UsenetArticleGrab.h"
 #include "transfer/DownloadQueue.h"
@@ -127,6 +128,12 @@ std::uint64_t Ed2kCandidateFeed::received() const
     return pf ? std::uint64_t(pf->transferred()) : 0;
 }
 
+int Ed2kCandidateFeed::sources() const
+{
+    const PartFile* pf = file();
+    return pf ? pf->sourceCount() : -1;
+}
+
 bool Ed2kCandidateFeed::alive() const
 {
     const PartFile* pf = file();
@@ -235,6 +242,12 @@ std::uint64_t BtCandidateFeed::received() const
 {
     const auto row = m_bt ? m_bt->torrent(m_id) : std::nullopt;
     return row ? std::uint64_t(std::max<qint64>(0, row->downloaded)) : 0;
+}
+
+int BtCandidateFeed::sources() const
+{
+    const auto row = m_bt && !m_id.isEmpty() ? m_bt->torrent(m_id) : std::nullopt;
+    return row ? row->peers : -1;
 }
 
 bool BtCandidateFeed::alive() const
@@ -408,13 +421,23 @@ UsenetHelperFeed::UsenetHelperFeed(QList<NewsServer> servers, const QNetworkProx
     f.fileName = name;
     f.subject = name;
     f.partsTotal = int(ids.size());
+    int validIds = 0;
     for (qsizetype i = 0; i < ids.size(); ++i) {
         usenet::NzbSegment seg;
-        seg.messageId = usenet::normalizeMessageId(ids.at(i));
+        QString msgId = usenet::normalizeMessageId(ids.at(i));
+        if (usenet::bracketMessageId(msgId).isEmpty())
+            msgId.clear();
+        else
+            ++validIds;
+        seg.messageId = std::move(msgId);
         seg.number = int(i) + 1;
         seg.bytes = qint64(m_part);
         seg.position = int(i);
         f.segments.append(seg);
+    }
+    if (validIds == 0) {
+        m_note = QStringLiteral("no articles");
+        return;
     }
     nzb.files.append(f);
     if (!m_grab->begin(nzb, m_note))

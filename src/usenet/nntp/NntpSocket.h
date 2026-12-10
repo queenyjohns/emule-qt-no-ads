@@ -65,6 +65,10 @@ public:
     /// when not connected and authenticated.
     void sendCommand(NntpCommand* command);
 
+    /// The owner is about to free @p command: a rejection still queued for it
+    /// is not emitted (its pointer would dangle, or match a new command).
+    void forgetCommand(const NntpCommand* command);
+
     /// Whether sendCommand() would take a command now (ready or running one).
     [[nodiscard]] bool acceptsCommands() const
     {
@@ -177,6 +181,7 @@ private:
         Connecting,
         Greeting,
         StartTlsSent,
+        TlsUpgrading,
         ModeReaderSent,
         AuthUserSent,
         AuthPassSent,
@@ -206,6 +211,7 @@ private:
     void replayCommands();
     void enterReady();
     void finishCommand();
+    void rejectCommandAsync(NntpCommand* command, NntpError error, QString text);
     void fail(NntpError error, const QString& text);
     void armResponseTimer();
     void disarmTimers();
@@ -219,8 +225,9 @@ private:
     State m_state = State::Disconnected;
 
     NntpCommand* m_command = nullptr;
-    QList<NntpCommand*> m_pipeline;   ///< sent, answered after m_command
-    QList<NntpCommand*> m_replay;     ///< drew a 480; resent once re-authenticated
+    QList<NntpCommand*> m_pipeline;         ///< sent, answered after m_command
+    QList<NntpCommand*> m_replay;           ///< drew a 480; resent once re-authenticated
+    QList<NntpCommand*> m_deferredFailed;   ///< rejected before wire; emit queued commandFinished
     int m_discardReplies = 0;         ///< 480s still due for the pipelined ones
     int m_replayGuard = 0;            ///< replayed commands not yet answered
     qint64 m_bodyBytes = 0;

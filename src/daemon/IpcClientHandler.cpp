@@ -142,6 +142,7 @@
 #include <QThreadPool>
 
 #include <optional>
+#include <utility>
 
 #include <openssl/crypto.h>
 
@@ -164,6 +165,21 @@ void offCoreThread(IpcClientHandler* handler, Work work, Reply reply)
     QThreadPool::globalInstance()->start([self = QPointer<IpcClientHandler>(handler), work, reply] {
         auto result = work();
         QMetaObject::invokeMethod(QCoreApplication::instance(), [self, reply, result = std::move(result)] {
+            if (self)
+                reply(*self, result);
+        });
+    });
+}
+
+/// As above; @p land takes the result on the core thread first even when the handler is gone
+/// (a GUI that disconnects mid-scan must not drop the work found).
+template <typename Work, typename Land, typename Reply>
+void offCoreThread(IpcClientHandler* handler, Work work, Land land, Reply reply)
+{
+    QThreadPool::globalInstance()->start([self = QPointer<IpcClientHandler>(handler), work, land, reply] {
+        auto result = work();
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [self, land, reply, result = std::move(result)]() mutable {
+            land(result);   // may note what it did in the result
             if (self)
                 reply(*self, result);
         });
@@ -431,7 +447,13 @@ IpcClientHandler::~IpcClientHandler() = default;
 
 void IpcClientHandler::sendMessage(const IpcMessage& msg)
 {
-    m_connection->sendMessage(msg);
+    if (m_connection->sendMessage(msg) == IpcConnection::SendResult::TooLarge) {
+        logWarning(QStringLiteral("IPC: message %1 above %2 bytes not sent")
+                       .arg(argStr(int(msg.type())), argStr(Ipc::MaxPayloadSize)));
+        // the GUI waits for a reply: a refusal instead
+        if (msg.type() == IpcMsgType::Result && msg.seqId() != 0)
+            m_connection->sendMessage(IpcMessage::makeResult(msg.seqId(), false, QStringLiteral("reply too large")));
+    }
     // Older identical reads held while loading: same answer, their own seqId
     if (!m_sharedReplies.isEmpty() && msg.seqId() != 0) {
         if (const auto it = m_sharedReplies.constFind(msg.seqId()); it != m_sharedReplies.constEnd()) {
@@ -757,17 +779,81 @@ void IpcClientHandler::handleHandshake(const IpcMessage& msg)
         m_connection->close();
         return;
     }
+    const QString peerIp = m_connection->socket()
+        ? m_connection->socket()->peerAddress().toString()
+        : QString();
+
+    struct AuthFailRecord {
+        int failures = 0;
+        qint64 windowStartMs = 0;
+        qint64 blockedUntilMs = 0;
+    };
+    static QHash<QString, AuthFailRecord> s_authFailures;
+    constexpr int kAuthMaxFailures = 5;
+    constexpr qint64 kAuthWindowMs = 60'000;
+    constexpr qint64 kAuthBaseBackoffMs = 5'000;
+    constexpr qint64 kAuthMaxBackoffMs = 300'000;
+    constexpr int kAuthMapCap = 1024;
+
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    if (!m_isLocal && !peerIp.isEmpty()) {
+        const auto it = s_authFailures.constFind(peerIp);
+        if (it != s_authFailures.constEnd() && nowMs < it->blockedUntilMs) {
+            logWarning(QStringLiteral("IPC auth rate-limited for %1").arg(peerIp));
+            sendMessage(IpcMessage::makeError(msg.seqId(), 429,
+                QStringLiteral("Too many failed authentication attempts")));
+            m_connection->close();
+            return;
+        }
+    }
+
+    // Require a valid token for all remote clients, and for local clients when
+    // they present a token (local clients may connect without one).
     const QString clientToken = msg.fieldString(1);
+    const QStringList tokens = thePrefs.ipcTokens();
     if (!m_isLocal || !clientToken.isEmpty()) {
         const QByteArray given = clientToken.toUtf8();
-        const QStringList tokens = thePrefs.ipcTokens();
-        const bool ok = std::ranges::any_of(tokens, [&given](const QString& t) {
+        const bool ok = !given.isEmpty() && std::ranges::any_of(tokens, [&given](const QString& t) {
             const QByteArray want = t.toUtf8();
             return want.size() == given.size()
                 && CRYPTO_memcmp(want.constData(), given.constData(),
                                  static_cast<size_t>(want.size())) == 0;
         });
         if (!ok) {
+            if (!m_isLocal && !peerIp.isEmpty()) {
+                if (s_authFailures.size() >= kAuthMapCap && !s_authFailures.contains(peerIp)) {
+                    for (auto it = s_authFailures.begin(); it != s_authFailures.end(); ) {
+                        if (nowMs - it->windowStartMs > kAuthWindowMs && nowMs >= it->blockedUntilMs)
+                            it = s_authFailures.erase(it);
+                        else
+                            ++it;
+                    }
+                    if (s_authFailures.size() >= kAuthMapCap) {
+                        auto oldest = s_authFailures.begin();
+                        auto evictKey = [nowMs](const AuthFailRecord& r) {
+                            return std::pair<qint64, qint64>{
+                                r.blockedUntilMs > nowMs ? r.blockedUntilMs : 0,
+                                r.windowStartMs};
+                        };
+                        for (auto it = oldest; ++it != s_authFailures.end(); ) {
+                            if (evictKey(*it) < evictKey(*oldest))
+                                oldest = it;
+                        }
+                        s_authFailures.erase(oldest);
+                    }
+                }
+                auto& rec = s_authFailures[peerIp];
+                if (nowMs - rec.windowStartMs > kAuthWindowMs && nowMs >= rec.blockedUntilMs) {
+                    rec.failures = 0;
+                    rec.windowStartMs = nowMs;
+                }
+                ++rec.failures;
+                if (rec.failures >= kAuthMaxFailures) {
+                    const int exp = std::min(rec.failures - kAuthMaxFailures, 6);
+                    const qint64 backoff = std::min(kAuthBaseBackoffMs << exp, kAuthMaxBackoffMs);
+                    rec.blockedUntilMs = nowMs + backoff;
+                }
+            }
             logWarning(QStringLiteral("IPC auth failed — invalid token"));
             sendMessage(IpcMessage::makeError(msg.seqId(), 403,
                 QStringLiteral("Authentication failed")));
@@ -775,10 +861,13 @@ void IpcClientHandler::handleHandshake(const IpcMessage& msg)
             return;
         }
     }
+    if (!peerIp.isEmpty())
+        s_authFailures.remove(peerIp);
 
     m_handshaked = true;
     m_handshakeTimer.stop();
-    m_connection->setInputLimit(0);
+    m_connection->setInputLimit(Ipc::MaxWriteBacklog);
+    m_connection->setMaxQueuedMessages(65536);
     // Fields 2-4: a GUI names itself, so the auto-updater can start it again
     m_isGui = msg.fieldString(2) == QStringLiteral("gui");
     m_guiPid = msg.fieldInt(3);
@@ -831,6 +920,8 @@ void IpcClientHandler::handleGetDownloads(const IpcMessage& msg)
             } else {
                 // joint download: its ed3k peers need the expand arrow too
                 Ed3kBridge::appendJointCounts(row, QByteArray(reinterpret_cast<const char*>(pf->fileHash()), 16));
+                // #320: its candidate files (Networks column)
+                Ed3kBridge::appendCandidates(row, QByteArray(reinterpret_cast<const char*>(pf->fileHash()), 16));
             }
             files.append(row);
         }
@@ -929,6 +1020,8 @@ void IpcClientHandler::handleGetDownloadClients(const IpcMessage& msg)
     Ed3kUploadsBridge::appendDownloading(clients);
     // torrent/usenet/hoster jobs joined with ed3k: their own network's clients beside the ed3k ones
     Ed3kUploadsBridge::appendNetworkDownloading(clients);
+    // #320: candidate files of other networks feeding a download
+    Ed3kBridge::appendCandidateDownloading(clients);
     sendMessage(IpcMessage::makeResult(msg.seqId(), true, QCborValue(clients)));
 }
 
@@ -949,6 +1042,8 @@ void IpcClientHandler::handleGetDownloadSources(const IpcMessage& msg)
             peerRate += row.toMap().value(QStringLiteral("datarate")).toInteger();
         if (auto web = Ed3kDownloadsBridge::webSourceRow(root, peerRate))
             rows.append(*web);
+        for (const auto& row : Ed3kBridge::candidateSources(root))   // #320
+            rows.append(row);
         sendMessage(IpcMessage::makeResult(msg.seqId(), true, QCborValue(rows)));
         return;
     }
@@ -973,6 +1068,9 @@ void IpcClientHandler::handleGetDownloadSources(const IpcMessage& msg)
     if (const QByteArray root = Ed3kBridge::jointRoot(QByteArray(reinterpret_cast<const char*>(hashBuf), 16)); !root.isEmpty())
         for (const auto& row : Ed3kUploadsBridge::downloadSources(root))
             clients.append(row);
+    // #320: its candidate files
+    for (const auto& row : Ed3kBridge::candidateSources(QByteArray(reinterpret_cast<const char*>(hashBuf), 16)))
+        clients.append(row);
     sendMessage(IpcMessage::makeResult(msg.seqId(), true, QCborValue(clients)));
 }
 
@@ -3328,10 +3426,11 @@ void IpcClientHandler::handleScanImportFolder(const IpcMessage& msg)
 
     offCoreThread(this,
         [folder, removeSource] { return PartFileConvert::findJobs(folder, /*recursive=*/true, removeSource); },
-        [seqId](IpcClientHandler& self, const std::vector<ConvertJob>& found) {
+        [](const std::vector<ConvertJob>& found) {
             PartFileConvert::addJobs(found);
             PartFileConvert::processQueue();
-
+        },
+        [seqId](IpcClientHandler& self, const std::vector<ConvertJob>&) {
             // Return the full job list
             QCborArray arr;
             const int count = PartFileConvert::jobCount();
@@ -3410,6 +3509,7 @@ void IpcClientHandler::handleImportLegacyProfile(const IpcMessage& msg)
         bool restart = false;
         QString configDir;
         std::vector<ConvertJob> jobs;
+        int queued = 0;   ///< jobs added (land step)
     };
     const int seqId = msg.seqId();
     offCoreThread(this,
@@ -3457,6 +3557,15 @@ void IpcClientHandler::handleImportLegacyProfile(const IpcMessage& msg)
             }
             return out;
         },
+        // the jobs are queued (moved sources!) even when the GUI went away meanwhile
+        [](Outcome& out) {
+            if (out.error.isEmpty() && !out.restart) {
+                const int before = PartFileConvert::jobCount();
+                PartFileConvert::addJobs(out.jobs);
+                PartFileConvert::processQueue();
+                out.queued = PartFileConvert::jobCount() - before;
+            }
+        },
         [seqId](IpcClientHandler& self, const Outcome& out) {
             if (!out.error.isEmpty()) {
                 self.sendMessage(IpcMessage::makeResult(seqId, false, out.error));
@@ -3469,12 +3578,9 @@ void IpcClientHandler::handleImportLegacyProfile(const IpcMessage& msg)
                 DaemonApp::requestRestart();
                 return;
             }
-            const int before = PartFileConvert::jobCount();
-            PartFileConvert::addJobs(out.jobs);
-            PartFileConvert::processQueue();
             self.sendMessage(IpcMessage::makeResult(seqId, true,
                                                     QCborMap{{QStringLiteral("restart"), false},
-                                                             {QStringLiteral("queued"), PartFileConvert::jobCount() - before}}));
+                                                             {QStringLiteral("queued"), out.queued}}));
         });
 }
 
@@ -3584,6 +3690,11 @@ void IpcClientHandler::handleStopDownload(const IpcMessage& msg)
 
 void IpcClientHandler::handleOpenDownloadFile(const IpcMessage& msg)
 {
+    if (!m_isLocal) {
+        sendMessage(IpcMessage::makeError(msg.seqId(), 403,
+            QStringLiteral("Opening files is only allowed for local clients")));
+        return;
+    }
     const QString hash = msg.fieldString(0);
     if (!theApp.downloadQueue) {
         sendMessage(IpcMessage::makeError(msg.seqId(), 503, QStringLiteral("Download queue unavailable")));
@@ -3619,6 +3730,11 @@ void IpcClientHandler::handleOpenDownloadFile(const IpcMessage& msg)
 
 void IpcClientHandler::handleOpenDownloadFolder(const IpcMessage& msg)
 {
+    if (!m_isLocal) {
+        sendMessage(IpcMessage::makeError(msg.seqId(), 403,
+            QStringLiteral("Opening folders is only allowed for local clients")));
+        return;
+    }
     const QString hash = msg.fieldString(0);
     if (!theApp.downloadQueue) {
         sendMessage(IpcMessage::makeError(msg.seqId(), 503, QStringLiteral("Download queue unavailable")));

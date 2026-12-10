@@ -39,6 +39,7 @@ public:
         Held,       ///< state push kept back until the peer catches up
         Overflow,   ///< backlog past the hard limit: connection dropped
         Closed,
+        TooLarge,   ///< above MaxPayloadSize: not sent (the peer would drop the connection)
     };
 
     /// Send a message over the connection. Past the hard write limit the peer is
@@ -69,8 +70,12 @@ public:
     void setCoalesceIncoming(bool on) { m_coalesceIncoming = on; }
 
     /// Largest frame and unread backlog of the peer; past it protocolError() and closed.
-    /// 0 = MaxPayloadSize frames only. For a peer not authenticated yet.
+    /// 0 = MaxPayloadSize frames only.
     void setInputLimit(qint64 bytes) { m_inputLimit = bytes; }
+
+    /// Maximum number of decoded messages allowed in the pending dispatch queue.
+    /// 0 = unlimited. Past it protocolError() is emitted and the connection is closed.
+    void setMaxQueuedMessages(int maxMessages) { m_maxQueuedMessages = maxMessages; }
 
     /// Frames replaced by a newer one before they were dispatched.
     [[nodiscard]] quint64 coalescedFrames() const { return m_coalesced; }
@@ -150,6 +155,7 @@ private:
     QHash<quint64, qint64> m_queuedKeys;   ///< key -> sequence of its live entry
     quint64 m_coalesced = 0;
     qint64 m_inputLimit = 0;
+    int m_maxQueuedMessages = 0;
     int m_budgetMs = 15;
     bool m_coalesceIncoming = false;
     bool m_drainQueued = false;

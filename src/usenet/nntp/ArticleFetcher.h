@@ -24,6 +24,7 @@
 #include "nzb/NzbInfo.h"
 
 #include <QObject>
+#include <QPointer>
 #include <QString>
 
 #include <atomic>
@@ -148,8 +149,11 @@ private:
     void startStat();
     void onBodyProgress();
     void finish(NntpError error, const QString& text);
+    void finishAsync(NntpError error, const QString& text);
+    /// Frees this run's commands; the socket drops queued rejections of them.
+    void releaseCommands();
 
-    NntpSocket* m_socket = nullptr;
+    QPointer<NntpSocket> m_socket;
     ArticleWriter* m_writer = nullptr;
     NzbSegment m_segment;
     ArticleProgress m_progress;
@@ -173,9 +177,11 @@ private:
     /// Set when a write fails mid-article. The decode still runs to completion
     /// so the connection stays in sync, but the outcome is the write error.
     QString m_writeError;
+    bool m_boundsExceeded = false;
     bool m_positioned = false;
     bool m_articleExists = false;
     bool m_nearlyDone = false;
+    quint64 m_runId = 0;
 };
 
 } // namespace eMule::usenet

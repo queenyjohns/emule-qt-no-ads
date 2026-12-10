@@ -1400,11 +1400,13 @@ bool UpDownClient::processHelloTypePacket(SafeMemFile& data)
                 // would let a single host cast the whole threshold on its own. Without a
                 // socket there is no observed address, so the claim is unverifiable and
                 // simply does not count.
+                // Only IPv6 peers can observe our IPv6 egress, and key IPv6 voters by /64
+                // prefix (peerKey()) so one subscriber cannot cast multiple votes from a /64.
                 const Address peerAddr = m_socket ? Address::fromQHostAddress(m_socket->peerAddress())
                                                   : Address{};
-                if (!peerAddr.isNull()) {
+                if (peerAddr.isIPv6()) {
                     theApp.recordPeerObservedIPv6(Address::fromIPv6Bytes(tag.hashValue()),
-                                                  peerAddr.toString().toUtf8());
+                                                  peerAddr.peerKey().toString().toUtf8());
                 }
             }
             break;
@@ -2041,7 +2043,40 @@ void UpDownClient::processMuleCommentPacket(const uint8* data, uint32 size)
     QString comment;
     const uint32 commentLen = file.readUInt32();
     if (commentLen > 0) {
-        comment = file.readString(true, commentLen);
+        const qint64 remaining = file.length() - file.position();
+        if (remaining <= 0 || static_cast<qint64>(commentLen) > remaining)
+            return;
+        constexpr uint32 kMaxCommentWireBytes = 3u + static_cast<uint32>(MAXFILECOMMENTLEN) * 4u;
+        if (commentLen > kMaxCommentWireBytes) {
+            QByteArray raw(static_cast<qsizetype>(kMaxCommentWireBytes), Qt::Uninitialized);
+            file.read(raw.data(), static_cast<qint64>(kMaxCommentWireBytes));
+            // Capping raw bytes can split a trailing multi-byte UTF-8 codepoint, which would
+            // fail stateless UTF-8 validation and fall back to Latin-1 mojibake. Trim up to 3
+            // trailing bytes of an incomplete UTF-8 sequence before decoding.
+            qsizetype trimmedLen = raw.size();
+            qsizetype start = trimmedLen - 1;
+            while (start > 0 && (trimmedLen - start) < 4
+                   && (static_cast<uint8>(raw[start]) & 0xC0) == 0x80) {
+                --start;
+            }
+            const auto lead = static_cast<uint8>(raw[start]);
+            qsizetype expectedLen = 0;
+            if ((lead & 0x80) == 0)
+                expectedLen = 1;
+            else if ((lead & 0xE0) == 0xC0)
+                expectedLen = 2;
+            else if ((lead & 0xF0) == 0xE0)
+                expectedLen = 3;
+            else if ((lead & 0xF8) == 0xF0)
+                expectedLen = 4;
+            if (expectedLen > 1 && (trimmedLen - start) < expectedLen)
+                trimmedLen = start;
+            raw.truncate(trimmedLen);
+            SafeMemFile slice(raw);
+            comment = slice.readString(true, static_cast<uint32>(trimmedLen));
+        } else {
+            comment = file.readString(true, commentLen);
+        }
         if (comment.length() > MAXFILECOMMENTLEN)
             comment.truncate(MAXFILECOMMENTLEN);
     }
@@ -2900,6 +2935,10 @@ void UpDownClient::onHandshakeCompleted()
         packet->prot = OP_EDONKEYPROT;
         sendPacket(std::move(packet));
     }
+    // Not MFC (drops a sockless slot): a callback slot's socket, or one swapped in by
+    // attachToAlreadyKnown, was never registered with the throttler at grant time
+    if (theApp.uploadQueue)
+        theApp.uploadQueue->attachUploadSocket(this);
 
     // (c) requestSharedFileList() armed the counter and dialled; send the request
     //     now. MFC BaseClient.cpp:1567-1573 — note the strict "== 1": once the peer
@@ -3079,6 +3118,7 @@ bool UpDownClient::disconnected(const QString& reason, bool fromSocket)
         });
     } else if (m_fileListRequested) {
         m_fileListRequested = 0;
+        m_sharedDirsToAsk.clear();
         logStatusWarning(QStringLiteral("Failed to retrieve shared files from user %1")
                              .arg(statusName()));
     }
@@ -3394,6 +3434,7 @@ void UpDownClient::requestSharedFileList()
 
     logStatusInfo(QStringLiteral("Requesting shared files from '%1'").arg(statusName()));
     m_fileListRequested = 1;
+    m_sharedDirsToAsk.clear();
     tryToConnect(true);
 }
 
@@ -3830,7 +3871,7 @@ void UpDownClient::processPublicKeyPacket(const uint8* data, uint32 size)
         theApp.clientList->addTrackClient(this);
 
     // MFC: strict validation — keyLen must fill entire packet, size 10-250
-    if (!m_socket || !m_credits || !data || data[0] != size - 1 || size < 10 || size > 250)
+    if (!m_socket || !m_credits || !data || size < 10 || size > 250 || data[0] != size - 1)
         return;
 
     if (!theApp.clientCredits || !theApp.clientCredits->cryptoAvailable())
@@ -4013,7 +4054,8 @@ bool UpDownClient::hasPassedSecureIdent(bool passIfUnavailable) const
         return passIfUnavailable;
     }
 
-    const IdentState state = m_credits->currentIdentState(m_connectAddress);
+    const Address& identAddr = !m_userAddress.isNull() ? m_userAddress : m_connectAddress;
+    const IdentState state = m_credits->currentIdentState(identAddr);
     if (state == IdentState::Identified)
         return true;
 
@@ -4793,7 +4835,10 @@ void UpDownClient::processReaskCallbackTCP(const uint8* data, uint32 size)
     dataIn.readHash16(reqFileHash);
 
     // A zero file hash means an embedded opcode follows (compatibility target's NAT
-    // rendezvous, OP_RENDEZVOUS). A stock buddy relays it unchanged.
+    // rendezvous, OP_RENDEZVOUS). A stock buddy relays it unchanged. Dispatch before
+    // vetting destAddr: KadBuddyNatPath::onRendezvous legitimately handles a LAN outer
+    // IPv4 paired with a public IPv4 tail or IPv6 extension and vets the resolved
+    // endpoints itself.
     if (std::all_of(reqFileHash, reqFileHash + 16, [](uint8 b) { return b == 0; })) {
         const auto pos = static_cast<uint32>(dataIn.position());
         if (size > pos && data[pos] == OP_RENDEZVOUS && theApp.natRendezvous) {
@@ -4802,6 +4847,14 @@ void UpDownClient::processReaskCallbackTCP(const uint8* data, uint32 size)
                 kadInst->sendBuddyRefresh(*this, true);
             theApp.natRendezvous->handleRendezvousFromBuddy(destEP, data + pos + 1, size - pos - 1);
         }
+        return;
+    }
+
+    const bool allowLan = !thePrefs.filterLANIPs();
+    if (destPort == 0 || !isGoodIP(destAddr, allowLan))
+        return;
+    if (theApp.ipFilter && theApp.ipFilter->isFiltered(destAddr, thePrefs.ipFilterLevel())) {
+        theApp.ipFilter->logLastHit(u"OP_REASKCALLBACKTCP");
         return;
     }
 
@@ -5336,14 +5389,20 @@ void UpDownClient::onHelloReceived(const uint8* data, uint32 size, uint8 opcode)
         io.readUInt8();
         clearHelloProperties();
         const bool isMule = processHelloTypePacket(io);
+        // Merge only on the first hello. MFC re-runs AttachToAlreadyKnown, but a listed client
+        // matches itself there; ours skips self, so a repeat hello (other hash) could retire a
+        // queued client.
+        const bool firstHello = !m_helloSeen;
+        m_helloSeen = true;
 
         // The peer has now identified itself, so this throwaway can finally be matched
         // against clients we already know — in particular a LowID source sitting in
         // WaitCallback because we asked it, via server or Kad, to dial us.
         // MFC ListenSocket.cpp:262-266.
-        if (m_incomingConnection && theApp.clientList) {
+        if (firstHello && m_incomingConnection && theApp.clientList) {
             auto* sender = qobject_cast<ClientReqSocket*>(m_socket);
             if (auto* known = theApp.clientList->attachToAlreadyKnown(this, sender)) {
+                known->m_helloSeen = true;
                 // The socket now belongs to `known`. Re-parse the hello onto it (MFC
                 // re-runs ProcessHelloPacket on the survivor) and let it finish the
                 // handshake in our place.
@@ -6118,20 +6177,35 @@ void UpDownClient::processSharedDirsAnswer(const uint8* data, uint32 size)
         return;
     }
 
-    // Request files for each directory
-    m_fileListRequested = static_cast<int>(dirCount);
-    for (uint32 i = 0; i < dirCount; ++i) {
-        const QString dirName = io.readString(m_unicodeSupport);
+    // Each directory entry requires at least a 2-byte length prefix: a count the
+    // packet can't hold is a lie
+    const qint64 remaining = io.length() - io.position();
+    if (remaining < 2 || static_cast<qint64>(dirCount) > remaining / 2) {
+        m_fileListRequested = 0;
+        logDebug([&]() -> QString { return QStringLiteral("processSharedDirsAnswer: invalid dirCount %1 for %2 bytes")
+                     .arg(dirCount).arg(remaining); });
+        return;
+    }
+
+    // All directories are listed (the packet bounds them), but asked a few at a
+    // time as answers come: one OP_ASKSHAREDFILESDIR per directory at once
+    // flooded both sides. Beyond kMaxSharedDirs the rest is left out.
+    constexpr uint32 kMaxSharedDirs = 65536;
+    const uint32 kept = std::min(dirCount, kMaxSharedDirs);
+    m_sharedDirsToAsk.clear();
+    for (uint32 i = 0; i < kept; ++i) {
+        QString dirName = io.readString(m_unicodeSupport);
         // MFC IDS_SHAREDANSW (ListenSocket.cpp:798)
         logStatusInfo(QStringLiteral("User %1 (%2) shares directory '%3'")
                           .arg(argStr(statusName()), argStr(m_userIDHybrid), argStr(dirName)));
-
-        SafeMemFile reqData;
-        reqData.writeString(dirName, peerStringMode());
-
-        auto packet = std::make_unique<Packet>(reqData, OP_EDONKEYPROT, OP_ASKSHAREDFILESDIR);
-        sendPacket(std::move(packet));
+        m_sharedDirsToAsk.push_back(std::move(dirName));
     }
+    if (kept < dirCount)
+        logStatusWarning(QStringLiteral("User %1 (%2) shares %3 directories, only the first %4 are listed")
+                             .arg(argStr(statusName()), argStr(m_userIDHybrid))
+                             .arg(dirCount).arg(kept));
+    m_fileListRequested = static_cast<int>(kept);
+    askNextSharedDirs();
 }
 
 // ===========================================================================
@@ -6158,6 +6232,7 @@ void UpDownClient::processSharedFilesDirAnswer(const uint8* data, uint32 size)
     // The rest is the file list; processSharedFileList() counts the answer.
     const auto pos = static_cast<uint32>(io.position());
     processSharedFileList(data + pos, size - pos, dirName, true);
+    askNextSharedDirs();   // one answered, the next one out
     if (m_fileListRequested == 0)
         logStatusInfo(QStringLiteral("User %1 (%2) finished sending lists of shared files")
                           .arg(argStr(statusName()), argStr(m_userIDHybrid)));
@@ -6172,6 +6247,7 @@ void UpDownClient::processSharedDenied()
     // Ends this request only (MFC ListenSocket.cpp:833-839): the peer may allow
     // it later, e.g. once we are its friend.
     m_fileListRequested = 0;
+    m_sharedDirsToAsk.clear();
     logStatusWarning(QStringLiteral("User %1 (%2) denied access to list of shared directories/files")
                          .arg(argStr(statusName()), argStr(m_userIDHybrid)));
 }
@@ -6874,6 +6950,27 @@ void UpDownClient::maybeSeedEd3kFromPeer()
 {
     if (theApp.ed3kKadSeed && hasValidHash())
         theApp.ed3kKadSeed(*this);
+}
+
+// ===========================================================================
+// askNextSharedDirs — pace OP_ASKSHAREDFILESDIR
+// ===========================================================================
+
+void UpDownClient::askNextSharedDirs()
+{
+    // m_fileListRequested counts answers still due: the queued ones plus those out
+    constexpr int kSharedDirsInFlight = 32;
+    if (m_fileListRequested <= 0) {
+        m_sharedDirsToAsk.clear();
+        return;
+    }
+    while (!m_sharedDirsToAsk.empty()
+           && m_fileListRequested - static_cast<int>(m_sharedDirsToAsk.size()) < kSharedDirsInFlight) {
+        SafeMemFile reqData;
+        reqData.writeString(m_sharedDirsToAsk.front(), peerStringMode());
+        m_sharedDirsToAsk.pop_front();
+        sendPacket(std::make_unique<Packet>(reqData, OP_EDONKEYPROT, OP_ASKSHAREDFILESDIR));
+    }
 }
 
 } // namespace eMule

@@ -150,7 +150,8 @@ struct Ed3kMediaPrefs {
     int cacheMB = 20480;           ///< ed3kMediaCacheMB: disk cache of pinned sets and their members
     QString token;                 ///< ed3kMediaToken: asked of non-loopback clients when set
     int followsPerMinute = 10;     ///< YAML only: new sets fetched per minute at most
-    /// YAML only: largest member fetched (held in RAM while it comes); bigger ones not held 403
+    /// YAML only: largest member fetched into RAM (all such ≤ 256 MiB together); bigger ones,
+    /// and those ≥ 16 MiB RAM has no room for, fetched to disk (403 "preparing" meanwhile)
     int fetchMaxMB = 64;
     /// YAML only: a disk fetch with no block for Ed3kMediaFiles::kStallMs is retried (sources
     /// searched anew) this often, then given up (404 for a while)
@@ -273,10 +274,10 @@ struct Ed3kHosterPrefs {
     QList<Ed3kHosterAccount> debrid;
     // hoster proxy (proxy.md §10.1), YAML `ed3k: hoster: proxy:`
     quint64 proxyCache = 50ULL << 30;      ///< ed3kHosterProxyCache: blob store cap in bytes; 0 = no cache
-    bool proxyCacheSeed = true;            ///< ed3kHosterProxyCacheSeed: whole blobs seeded under their root
+    bool proxyCacheSeed = true;            ///< ed3kHosterProxyCacheSeed: whole blobs seeded under their root (proxy.md §10.1: initial on)
     static constexpr quint64 kProxyPriceMin = 3'000'000;   ///< proxy downloads: at least 3 credits per MiB, both sides
     quint64 proxyFloor = kProxyPriceMin;   ///< ed3kHosterProxyFloor: µ credits per MiB
-    quint64 proxyMaxSize = 8ULL << 30;     ///< ed3kHosterProxyMaxSize: non-resumable links up to this size; 0 = no limit
+    quint64 proxyMaxSize = 8ULL << 30;     ///< ed3kHosterProxyMaxSize: non-resumable links up to this size (proxy.md §2: initial 8 GiB); 0 = no limit
     QString proxyDeny;                     ///< ed3kHosterProxyDeny: names and links never fetched for others, wildcards by ';'
     QString proxyCacheDir;                 ///< ed3kHosterProxyCacheDir: empty = hosterProxyTempDir()
     // proxy download (through others' proxies), YAML `ed3k: hoster: proxyBuy:`
@@ -1228,6 +1229,8 @@ public:
     void setCumIndexer(const IndexerCounters& val);
     [[nodiscard]] KadCounters cumKad() const;
     void setCumKad(const KadCounters& val);
+    [[nodiscard]] NattCounters cumNatt() const;
+    void setCumNatt(const NattCounters& val);
     [[nodiscard]] BtCounters cumBt() const;
     void setCumBt(const BtCounters& val);
     [[nodiscard]] HosterCounters cumHoster() const;

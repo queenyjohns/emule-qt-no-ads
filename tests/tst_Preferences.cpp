@@ -1037,7 +1037,7 @@ private slots:
             h.proxyCache = 0;
             h.proxyCacheSeed = false;
             h.proxyFloor = 3'500'000;
-            h.proxyMaxSize = 1ULL << 30;
+            h.proxyMaxSize = 4ULL << 30;
             h.proxyCacheDir = QStringLiteral("/data/proxy");
             h.proxyDeny = QStringLiteral("*.exe;bad*");
             prefs.setEd3kHoster(h);
@@ -1054,7 +1054,7 @@ private slots:
         QCOMPARE(h.proxyCache, quint64(0));
         QVERIFY(!h.proxyCacheSeed);
         QCOMPARE(h.proxyFloor, quint64(3'500'000));
-        QCOMPARE(h.proxyMaxSize, 1ULL << 30);
+        QCOMPARE(h.proxyMaxSize, 4ULL << 30);
         QCOMPARE(h.proxyCacheDir, QStringLiteral("/data/proxy"));
         // the GUI mirror gets them over IPC
         Preferences mirror;

@@ -432,6 +432,8 @@ private slots:
     void udpReaskViaCallback_heldBackOverTheRelayLimit();
     // A4AF swap between two files
     void swapToAnotherFile_swapsSourceAndTracksA4AF();
+    // Multipacket answer whose status swaps the source: later sub-answers stay on the old file
+    void multiPacketAnswer_swapMidPacketKeepsAichOffNewFile();
     // LowID callback completion — inbound socket attaches to the waiting source
     void lowIdCallback_attachesInboundSocketToWaitingSource();
     void natRendezvous_startsWhenBothFirewalled();
@@ -453,8 +455,10 @@ private slots:
     void requestSharedFileList_deniedAndAnsweredAreReported();
     // Peer that closes a plain hello gets one obfuscated browse dial
     void requestSharedFileList_retriesObfuscatedOnce();
-    // OP_REASKCALLBACKTCP — the IPv6 sentinel relay form
+    // OP_REASKCALLBACKTCP — the IPv6 sentinel relay form & LAN/rendezvous filtering
     void reaskCallbackTcp_parsesIPv6SentinelForm();
+    void reaskCallbackTcp_filtersLanDestWhenFilterLanEnabled();
+    void reaskCallbackTcp_lanOuterRendezvousStillReachesNatHub();
     // OP_QUEUEFULL threshold — MFC srchybrid/ClientUDPSocket.cpp:299
     void reaskFilePing_queueFullThresholdFollowsQueueSizePref();
     void reaskFilePing_answersOnlyAWaitingClient();
@@ -1350,6 +1354,73 @@ void tst_CallbackAndQueueRank::swapToAnotherFile_swapsSourceAndTracksA4AF()
 }
 
 // ===========================================================================
+// OP_MULTIPACKETANSWER: the OP_FILESTATUS sub-answer finds no needed part and swaps the
+// source to its A4AF file; the AICH sub-answer after it is still about the first file.
+// MFC snapshots reqfile before the loop (ListenSocket.cpp:1060-1108). Reading m_reqFile
+// voted file A's AICH root into file B.
+// ===========================================================================
+
+void tst_CallbackAndQueueRank::multiPacketAnswer_swapMidPacketKeepsAichOffNewFile()
+{
+    std::array<uint8, 16> hashA{};
+    std::memset(hashA.data(), 0xA3, 16);
+    std::array<uint8, 16> hashB{};
+    std::memset(hashB.data(), 0xB3, 16);
+
+    auto* fileA = new PartFile();
+    fileA->setFileName(QStringLiteral("mpA.bin"));
+    fileA->setFileSize(EMFileSize(1024 * 1024));
+    fileA->setFileHash(hashA.data());
+    QVERIFY(fileA->createPartFile(m_tmpDir->filePath(QStringLiteral("temp"))));
+    m_downloadQueue->addDownload(fileA);
+
+    auto* fileB = new PartFile();
+    fileB->setFileName(QStringLiteral("mpB.bin"));
+    fileB->setFileSize(EMFileSize(2 * 1024 * 1024));
+    fileB->setFileHash(hashB.data());
+    QVERIFY(fileB->createPartFile(m_tmpDir->filePath(QStringLiteral("temp"))));
+    m_downloadQueue->addDownload(fileB);
+
+    auto* client = new UpDownClient();
+    client->setUserIDHybrid(htonl(0x7F000001));
+    client->setConnectAddress(Address::fromNetworkOrder(0x7F000001));
+    client->setUserPort(4663);
+    client->setReqFile(fileA);
+    fileA->addSource(client);
+    client->addRequestForAnotherFile(fileB);
+    client->setDownloadState(DownloadState::Connected);
+    m_clientList->addClient(client);
+
+    // hash A, OP_FILESTATUS (no part), OP_AICHFILEHASHANS
+    SafeMemFile data;
+    data.writeHash16(hashA.data());
+    data.writeUInt8(OP_FILESTATUS);
+    data.writeUInt16(fileA->ed2kPartCount());
+    for (int i = 0; i < (fileA->ed2kPartCount() + 7) / 8; ++i)
+        data.writeUInt8(0);
+    data.writeUInt8(OP_AICHFILEHASHANS);
+    for (int i = 0; i < 20; ++i)
+        data.writeUInt8(static_cast<uint8>(0x51 + i));
+    const QByteArray packet = data.buffer();
+
+    QVERIFY(QMetaObject::invokeMethod(client, "onExtPacketReceived", Qt::DirectConnection,
+                                      Q_ARG(const uint8*, reinterpret_cast<const uint8*>(packet.constData())),
+                                      Q_ARG(uint32, static_cast<uint32>(packet.size())),
+                                      Q_ARG(uint8, OP_MULTIPACKETANSWER)));
+
+    // The status swapped it (the scenario)...
+    QCOMPARE(client->reqFile(), fileB);
+    // ...and file A's AICH root did not land on file B's source
+    QVERIFY2(client->reqFileAICHHash() == nullptr,
+             "AICH sub-answer for file A was applied after the swap to file B");
+
+    m_downloadQueue->removeSource(client);
+    m_clientList->removeClient(client);
+    m_downloadQueue->removeFile(fileA);
+    m_downloadQueue->removeFile(fileB);
+}
+
+// ===========================================================================
 // LowID callback completion (real TCP, 2 nodes)
 //
 // The whole point of the callback dance: we cannot dial a firewalled source, so we ask it
@@ -2137,6 +2208,12 @@ void tst_CallbackAndQueueRank::reaskCallbackTcp_parsesIPv6SentinelForm()
     } uploadQueueReset;
 
     const Address requesterV6 = Address::fromString(QStringLiteral("::1"));
+    const bool prevFilterLan = thePrefs.filterLANIPs();
+    thePrefs.setFilterLANIPs(false);
+    struct FilterLanReset {
+        bool prev;
+        ~FilterLanReset() { thePrefs.setFilterLANIPs(prev); }
+    } filterLanReset{prevFilterLan};
 
     std::array<uint8, 16> unknownHash{};
     unknownHash.fill(0xEE);   // deliberately not in m_sharedFiles
@@ -2162,6 +2239,104 @@ void tst_CallbackAndQueueRank::reaskCallbackTcp_parsesIPv6SentinelForm()
 
     m_clientList->setBuddy(nullptr, BuddyStatus::None);
     delete buddy;
+}
+
+void tst_CallbackAndQueueRank::reaskCallbackTcp_filtersLanDestWhenFilterLanEnabled()
+{
+    QUdpSocket requester;
+    QVERIFY(requester.bind(QHostAddress::LocalHost, 0));
+    const uint16 requesterPort = requester.localPort();
+
+    auto* buddy = new UpDownClient();
+    m_clientList->setBuddy(buddy, BuddyStatus::Connected);
+    const auto buddyGuard = qScopeGuard([&] {
+        m_clientList->setBuddy(nullptr, BuddyStatus::None);
+        delete buddy;
+    });
+
+    UploadQueue uploadQueue;
+    theApp.uploadQueue = &uploadQueue;
+    const auto queueGuard = qScopeGuard([] { theApp.uploadQueue = nullptr; });
+
+    const bool prevFilterLan = thePrefs.filterLANIPs();
+    const auto filterGuard = qScopeGuard([prevFilterLan] { thePrefs.setFilterLANIPs(prevFilterLan); });
+
+    const Address loopback = Address::fromString(QStringLiteral("127.0.0.1"));
+    std::array<uint8, 16> unknownHash{};
+    unknownHash.fill(0xED);
+
+    std::vector<uint8> payload(4 + 2 + 16);
+    pokeUInt32(payload.data(), loopback.toNetworkUint32());
+    pokeUInt16(payload.data() + 4, requesterPort);
+    std::memcpy(payload.data() + 6, unknownHash.data(), 16);
+
+    // With filterLANIPs == true, a normal reask callback targeting loopback/LAN must be dropped.
+    thePrefs.setFilterLANIPs(true);
+    buddy->processReaskCallbackTCP(payload.data(), static_cast<uint32>(payload.size()));
+    flushUDPSocket(m_receiverUDP);
+    QTest::qWait(200);
+    QCoreApplication::processEvents();
+    QVERIFY2(!requester.hasPendingDatagrams(),
+             "reask callback to loopback must be dropped when filterLANIPs is enabled");
+
+    // Sanity check: the exact same payload succeeds once filterLANIPs is disabled.
+    // Re-attach buddy in case ClientList::process() cleared it during the qWait(200) above.
+    m_clientList->setBuddy(buddy, BuddyStatus::Connected);
+    thePrefs.setFilterLANIPs(false);
+    buddy->processReaskCallbackTCP(payload.data(), static_cast<uint32>(payload.size()));
+    flushUDPSocket(m_receiverUDP);
+    QTRY_VERIFY_WITH_TIMEOUT(requester.hasPendingDatagrams(), 3000);
+    const QByteArray reply = requester.receiveDatagram().data();
+    QVERIFY(reply.size() >= 2);
+    const auto* raw = reinterpret_cast<const uint8*>(reply.constData());
+    QCOMPARE(raw[0], static_cast<uint8>(OP_EMULEPROT));
+    QCOMPARE(raw[1], static_cast<uint8>(OP_FILENOTFOUND));
+}
+
+void tst_CallbackAndQueueRank::reaskCallbackTcp_lanOuterRendezvousStillReachesNatHub()
+{
+    const bool prevFilterLan = thePrefs.filterLANIPs();
+    thePrefs.setFilterLANIPs(true);
+    const auto filterGuard = qScopeGuard([prevFilterLan] { thePrefs.setFilterLANIPs(prevFilterLan); });
+
+    natt::test::HubFixture f;
+    f.env->quic = true;
+    theApp.natRendezvous = f.hub.get();
+    const auto hubGuard = qScopeGuard([] { theApp.natRendezvous = nullptr; });
+
+    auto* buddy = new UpDownClient();
+    m_clientList->setBuddy(buddy, BuddyStatus::Connected);
+    const auto buddyGuard = qScopeGuard([&] {
+        m_clientList->setBuddy(nullptr, BuddyStatus::None);
+        delete buddy;
+    });
+
+    // Outer IPv4 is RFC1918 LAN (filtered when filterLANIPs == true), while the embedded
+    // OP_RENDEZVOUS tail carries a public IPv4 endpoint. Dispatch must inspect reqFileHash
+    // first and forward to handleRendezvousFromBuddy so KadBuddyNatPath can use the tail.
+    const Address lanOuter = Address::fromString(QStringLiteral("10.0.0.5"));
+    const Address publicTail = Address::fromString(QStringLiteral("93.184.216.34"));
+    constexpr uint16 kTailPort = 7777;
+
+    std::vector<uint8> payload(4 + 2 + 16 + 1 + 40, 0);
+    pokeUInt32(payload.data(), lanOuter.toNetworkUint32());
+    pokeUInt16(payload.data() + 4, 6000);
+    // bytes 6..21: all-zero reqFileHash -> embedded opcode
+    payload[22] = OP_RENDEZVOUS;
+    uint8* body = payload.data() + 23;
+    std::memset(body, 0x42, 16);                                            // requester hash
+    body[16] = CONNECT_OPT_NATT_ENDPOINT_HINT | CONNECT_OPT_NATT_QUIC;
+    std::memset(body + 17, 0xF0, 16);                                       // file hash
+    pokeUInt32(body + 33, publicTail.toNetworkUint32());                    // public IPv4 tail
+    pokeUInt16(body + 37, kTailPort);
+
+    buddy->processReaskCallbackTCP(payload.data(), static_cast<uint32>(payload.size()));
+
+    const auto attempts = f.hub->attempts();
+    QCOMPARE(attempts.size(), size_t{1});
+    QCOMPARE(attempts[0]->role, natt::Role::Target);
+    QCOMPARE(attempts[0]->path, natt::PathKind::KadBuddy);
+    QCOMPARE(attempts[0]->peerUdp, Endpoint(publicTail, kTailPort));
 }
 
 // ===========================================================================
