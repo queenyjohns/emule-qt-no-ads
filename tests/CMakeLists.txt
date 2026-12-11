@@ -1063,6 +1063,23 @@ target_include_directories(tst_Ed3kProxyCacheView PRIVATE
 target_link_libraries(tst_Ed3kProxyCacheView PRIVATE
     eMule::Core eMule::Ipc Qt6::Widgets)
 
+# Shared Files › Hashing: the hash queue rows with progress per file
+emule_add_test(tst_SharedHashingView FOLDER "Gui"
+    SOURCES tst_SharedHashingView.cpp
+            "${CMAKE_SOURCE_DIR}/src/gui/panels/SharedHashingView.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/utils/StatusBarNotifier.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/app/SkinColors.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/utils/Appearance.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/app/UiState.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/utils/MenuUtils.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/app/IpcClient.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/app/KnownCores.cpp")
+target_include_directories(tst_SharedHashingView PRIVATE
+    "${CMAKE_SOURCE_DIR}/src/gui"
+    "${CMAKE_CURRENT_SOURCE_DIR}/stubs")
+target_link_libraries(tst_SharedHashingView PRIVATE
+    eMule::Core eMule::Ipc Qt6::Widgets)
+
 # My ed3k Sets in the GUI (batch 15): the Create ed3k Set dialog and the set rows with their menu
 emule_add_test(tst_Ed3kOwnSetDialog FOLDER "Gui"
     SOURCES tst_Ed3kOwnSetDialog.cpp
@@ -2011,6 +2028,11 @@ target_include_directories(tst_TaskbarProgress PRIVATE
     "${CMAKE_SOURCE_DIR}/src/gui"
     "${CMAKE_CURRENT_SOURCE_DIR}/stubs")
 target_link_libraries(tst_TaskbarProgress PRIVATE Qt6::Widgets)
+# Its numbers, summed over every network by the daemon
+emule_add_test(tst_DownloadProgress FOLDER "Ipc"
+    SOURCES tst_DownloadProgress.cpp "${CMAKE_SOURCE_DIR}/src/daemon/DownloadProgress.cpp"
+    LIBRARIES eMule::Core)
+target_include_directories(tst_DownloadProgress PRIVATE "${CMAKE_SOURCE_DIR}/src/daemon")
 
 # Link codec shared by the Server Info, chat and IRC panes — header-only, so nothing
 # but the test itself is compiled. Widgets is for QTextDocument: one case replays the
