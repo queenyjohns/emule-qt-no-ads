@@ -1,6 +1,7 @@
 /// @file tst_KnownFileList.cpp
 /// @brief Tests for files/KnownFileList — persistence, lookup, cancelled files.
 
+#include "utils/BackgroundFileWriter.h"
 #include "TestHelpers.h"
 #include "files/DownloadHistory.h"
 #include "files/KnownFile.h"
@@ -18,6 +19,7 @@
 
 #include <cstring>
 #include <ctime>
+#include <optional>
 
 using namespace eMule;
 
@@ -53,6 +55,7 @@ private slots:
     void addCancelledFileID_and_check();
     void isCancelledFileByID_notCancelled();
     void saveLoadRoundTrip();
+    void initAsync_readsOnAWorker();
     void load_fallsBackToTheBackup_data();
     void load_fallsBackToTheBackup();
     void aCancelledHashIsStillCancelledAfterARestart();
@@ -367,6 +370,57 @@ void tst_KnownFileList::saveLoadRoundTrip()
     }
 }
 
+// known.met read and parsed on a worker: empty until it lands, no save meanwhile
+void tst_KnownFileList::initAsync_readsOnAWorker()
+{
+    eMule::testing::TempDir tmpDir;
+    const bool remembered = thePrefs.rememberCancelledFiles();
+    thePrefs.setRememberCancelledFiles(true);
+    uint8 hash[16];
+    std::memset(hash, 0xAB, 16);
+    uint8 cancelled[16];
+    std::memset(cancelled, 0xC1, 16);
+    uint8 cancelledMidLoad[16];
+    std::memset(cancelledMidLoad, 0xC2, 16);
+    {
+        KnownFileList list;
+        list.init(tmpDir.path());
+        list.addCancelledFileID(cancelled);
+        auto* file = new KnownFile();
+        file->setFileHash(hash);
+        file->setFileName(QStringLiteral("async.bin"));
+        file->setFileSize(4242);
+        file->setUtcFileDate(1700000000);
+        list.safeAddKFile(file);
+        list.save();
+    }
+
+    QObject context;
+    KnownFileList list;
+    std::optional<bool> done;
+    list.initAsync(tmpDir.path(), &context, [&done](bool ok) { done = ok; });
+    QCOMPARE(list.count(), size_t{0});
+    QVERIFY(!list.isCancelledFileByID(cancelled));   // cancelled.met read on the worker too
+    list.addCancelledFileID(cancelledMidLoad);   // kept across the read landing
+    QVERIFY(list.isCancelledFileByID(cancelledMidLoad));
+    list.save();   // would write an empty list over the real one
+    QTRY_VERIFY(done.has_value());
+    QVERIFY(*done);
+    QCOMPARE(list.count(), size_t{1});
+    QVERIFY(list.findKnownFileByID(hash) != nullptr);
+    QVERIFY(list.isCancelledFileByID(cancelled));
+    QVERIFY(list.isCancelledFileByID(cancelledMidLoad));
+    list.save();
+
+    // the save during loading changed nothing on disk
+    KnownFileList again;
+    QVERIFY(again.init(tmpDir.path()));
+    QCOMPARE(again.count(), size_t{1});
+    QVERIFY(again.isCancelledFileByID(cancelled));
+    QVERIFY(again.isCancelledFileByID(cancelledMidLoad));
+    thePrefs.setRememberCancelledFiles(remembered);
+}
+
 // A known.met that is gone, empty or cut short used to read as a first run or as a
 // shorter library, and the next save then rotated the good .bak away.
 void tst_KnownFileList::load_fallsBackToTheBackup_data()
@@ -400,7 +454,9 @@ void tst_KnownFileList::load_fallsBackToTheBackup()
         addFile(list, 0xA1, QStringLiteral("one.bin"));
         addFile(list, 0xA2, QStringLiteral("two.bin"));
         list.save();
+        eMule::BackgroundFileWriter::instance().flush();   // else the second save replaces the queued first
         list.save();   // the second save leaves the first as known.met.bak
+        eMule::BackgroundFileWriter::instance().flush();
     }
     QVERIFY(QFileInfo(met + QStringLiteral(".bak")).size() > 0);
 

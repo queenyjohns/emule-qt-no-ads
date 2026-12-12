@@ -3,6 +3,7 @@
 /// @brief Table model for search results — implementation.
 
 #include "controls/SearchResultsModel.h"
+#include "controls/ChangedRows.h"
 #include "controls/ConfidenceStyle.h"
 #include "controls/KnownTypeStyle.h"
 #include "app/SkinColors.h"
@@ -684,28 +685,37 @@ void SearchResultsModel::setResults(std::vector<SearchResultRow> incoming)
 
     // 1. Files that left. Reindexed before endRemoveRows(), where views start asking
     //    parent() of the name rows under the shifted files.
-    for (int i = static_cast<int>(m_rows.size()) - 1; i >= 0; --i) {
-        if (!incomingByHash.contains(m_rows[static_cast<size_t>(i)].hash)) {
-            beginRemoveRows({}, i, i);
-            m_rows.erase(m_rows.begin() + i);
-            reindexRows();
-            endRemoveRows();
-        }
+    //    Bottom-up and a run at a time.
+    const auto left = [&](int row) { return !incomingByHash.contains(m_rows[static_cast<size_t>(row)].hash); };
+    for (int last = static_cast<int>(m_rows.size()) - 1; last >= 0; --last) {
+        if (!left(last))
+            continue;
+        int first = last;
+        while (first > 0 && left(first - 1))
+            --first;
+        beginRemoveRows({}, first, last);
+        m_rows.erase(m_rows.begin() + first, m_rows.begin() + last + 1);
+        reindexRows();
+        endRemoveRows();
+        last = first;
     }
 
     // 2. Files that stayed: names first, then the row itself
+    ChangedRows touched;
     QSet<QString> existing;
     existing.reserve(static_cast<qsizetype>(m_rows.size()));
     for (size_t i = 0; i < m_rows.size(); ++i) {
         existing.insert(m_rows[i].hash);
         SearchResultRow& fresh = incoming[incomingByHash.value(m_rows[i].hash)];
+        fresh.uid = m_rows[i].uid;
+        if (fresh == m_rows[i])
+            continue;
         setChildren(static_cast<int>(i), std::move(fresh.children));
         fresh.children = std::move(m_rows[i].children);
-        fresh.uid = m_rows[i].uid;
         m_rows[i] = std::move(fresh);
+        touched.add(static_cast<int>(i));
     }
-    if (!m_rows.empty())
-        emit dataChanged(index(0, 0), index(static_cast<int>(m_rows.size()) - 1, ColCount - 1));
+    touched.flush([this](int first, int last) { emit dataChanged(index(first, 0), index(last, ColCount - 1)); });
 
     // 3. New files, appended in one batch
     std::vector<SearchResultRow> toInsert;
@@ -742,8 +752,9 @@ bool SearchResultsModel::mergeResults(std::vector<SearchResultRow> changed)
     if (rowByHash.size() != static_cast<qsizetype>(m_rows.size()))
         return false;
 
-    // dataChanged per touched row only: over the whole list it makes the sort
+    // dataChanged for the touched rows only: over the whole list it makes the sort
     // proxy go through every row again, several times a second while a search runs.
+    ChangedRows touched;
     std::vector<SearchResultRow> toInsert;
     QSet<QString> queued;
     for (auto& fresh : changed) {
@@ -761,8 +772,9 @@ bool SearchResultsModel::mergeResults(std::vector<SearchResultRow> changed)
         fresh.children = std::move(current.children);
         fresh.uid = current.uid;
         current = std::move(fresh);
-        emit dataChanged(index(row, 0), index(row, ColCount - 1));
+        touched.add(row);
     }
+    touched.flush([this](int first, int last) { emit dataChanged(index(first, 0), index(last, ColCount - 1)); });
 
     if (!toInsert.empty()) {
         const int first = static_cast<int>(m_rows.size());

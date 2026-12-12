@@ -132,6 +132,7 @@ private slots:
 
     // SeenFileIndex
     void seenIndex_remembersAcrossAReopen();
+    void seenIndex_countsAHandedOverBatchOnce();
     void seenIndex_keepsTheMostSeenNames();
     void seenIndex_dropsWhatIsOldAndWhatIsOverTheCap();
     void seenIndex_switchedOffRecordsNothing();
@@ -1912,6 +1913,33 @@ void tst_SearchList::seenIndex_remembersAcrossAReopen()
     QVERIFY(!index.lookup(other.data()).known);
 }
 
+// flush() hands the batch over without waiting (a start joining thousands of shared
+// files waited on SQLite): counted once while on its way, and once when written.
+void tst_SearchList::seenIndex_countsAHandedOverBatchOnce()
+{
+    eMule::testing::TempDir tmp;
+    SeenFileIndex index;
+    QVERIFY(index.open(tmp.filePath(QStringLiteral("seenfiles.db"))));
+    const qint64 t0 = QDateTime::currentSecsSinceEpoch() - 5000;
+    for (int n = 0; n < 200; ++n)
+        index.note(seenHash(n).data(), QStringLiteral("file%1").arg(n), 10, t0 + n);
+    index.flush();
+    QCOMPARE(index.pendingCount(), 0);
+    // asked while the writer may be busy with it
+    for (int n = 0; n < 200; ++n) {
+        const SeenFileIndex::Info info = index.lookup(seenHash(n).data());
+        QVERIFY(info.known);
+        QCOMPARE(info.seenCount, uint32{1});
+        QCOMPARE(info.names, 1);
+    }
+    index.prune(t0 + 10);
+    index.waitForWrites();   // prune() does not wait
+    const SeenFileIndex::Info info = index.lookup(seenHash(7).data());
+    QVERIFY(info.known);
+    QCOMPARE(info.seenCount, uint32{1});
+    QCOMPARE(info.firstSeen, t0 + 7);
+}
+
 void tst_SearchList::seenIndex_keepsTheMostSeenNames()
 {
     eMule::testing::TempDir tmp;
@@ -1933,6 +1961,7 @@ void tst_SearchList::seenIndex_keepsTheMostSeenNames()
     index.note(file.data(), QStringLiteral("newcomer"), 10, 2000);
     index.flush();
     QCOMPARE(index.lookup(file.data()).names, 3);
+    index.waitForWrites();   // flush() does not wait; the file is read below
 
     QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("check"));
     db.setDatabaseName(tmp.filePath(QStringLiteral("seenfiles.db")));
@@ -1969,6 +1998,7 @@ void tst_SearchList::seenIndex_dropsWhatIsOldAndWhatIsOverTheCap()
 
     // Over the cap: the three not seen for longest go.
     index.prune(t0 + 10);
+    index.waitForWrites();   // prune() does not wait
     for (uint8 n = 0; n < 8; ++n)
         QCOMPARE(index.lookup(seenHash(n).data()).known, n >= 3);
 
@@ -1976,6 +2006,7 @@ void tst_SearchList::seenIndex_dropsWhatIsOldAndWhatIsOverTheCap()
     index.note(seenHash(3).data(), QStringLiteral("file3"), 10, t0 + 900);
     index.flush();
     index.prune(t0 + 1005);          // 4 (t0+4) is now older than the limit, 5 is not
+    index.waitForWrites();   // prune() does not wait
     QVERIFY(index.lookup(seenHash(3).data()).known);
     QVERIFY(!index.lookup(seenHash(4).data()).known);
     QVERIFY(index.lookup(seenHash(5).data()).known);
@@ -2086,6 +2117,7 @@ void tst_SearchList::seenMarker_isSetForAFileMetBeforeThisSearch()
 
     // As if that had been a while ago, and under another name as well.
     index.flush();
+    index.waitForWrites();   // the file is changed below
     const auto* hash = reinterpret_cast<const uint8*>(knownHash.constData());
     const qint64 then = QDateTime::currentSecsSinceEpoch() - 3600;
     {

@@ -85,7 +85,7 @@ enum class IpcMsgType : int {
     SetServerOrder       = 136,  ///< [CborArray of [ip:int64, port:int64, addr:string]] (#24)
     SetServerEnabled     = 137,  ///< [ip: int64, port: int64, enabled: bool, addr: string] — lift or set the "disabled after too many failures" mark
     GetConnection        = 140,
-    ConnectToServer      = 141,  ///< [] or [ip: int64, port: int64, addr: string]
+    ConnectToServer      = 141,  ///< [] or [ip: int64, port: int64, addr: string, indexNode?: bool] — indexNode: only its ed3k index node, the eD2K session stays
     DisconnectFromServer = 142,
     ReleaseConnectHold   = 143,  ///< [] — first start wizard closed: do the auto-connect a `--hold-connect` daemon deferred
     StartSearch          = 150,  ///< [expression, fileType, method, minSize, maxSize, avail, ext, completeSrc, codec, minBitrate, minLength, title, album, artist, blendMeta]
@@ -1672,6 +1672,9 @@ enum class IpcMsgType : int {
     /// (--autoupdate). reopened: a local GUI the updater starts again; it quits
     /// without stopping the core. Others stay and reconnect.
     PushCoreUpdating     = 442,
+    /// [stage: string] — the core is stopping and on this step: begin, ed3k, usenet,
+    /// bt, ed2k, files. The IPC server goes last, so the connection's end is the core's.
+    PushCoreStopping     = 443,
     PushLogMessage       = 450,  ///< [logId, category, severity: QtMsgType, message, timestamp: unix s]
     /// [entries: array of [logId, category, severity, message, timestamp]] — every
     /// line of one relay flush in a single frame, same entry shape as SyncLogs.
@@ -1982,6 +1985,7 @@ enum PushGroup : int {
     PushGroupKad       = 1 << 2,  ///< Kad search list
     PushGroupTorrents  = 1 << 3,  ///< torrent rows
     PushGroupUsenet    = 1 << 4,  ///< Usenet queue rows
+    PushGroupHoster    = 1 << 5,  ///< hoster proxy cache and upload jobs (whole lists)
     PushGroupAll       = 0xFFFF,  ///< default, and what older clients send
 };
 
@@ -1998,6 +2002,8 @@ enum PushGroup : int {
     case IpcMsgType::PushKadSearchesChanged: return PushGroupKad;
     case IpcMsgType::PushTorrentUpdate:      return PushGroupTorrents;
     case IpcMsgType::PushUsenetQueueItem:    return PushGroupUsenet;
+    case IpcMsgType::PushProxyCache:
+    case IpcMsgType::PushHosterUploads:      return PushGroupHoster;
     default:                                 return 0;
     }
 }
@@ -2017,7 +2023,7 @@ inline constexpr int ErrSuperseded = 503;
 inline constexpr uint16_t DefaultIpcPort = 4712;
 
 /// Protocol version string.
-inline constexpr const char* ProtocolVersion = "1.1";   // 1.1: TLS replaces AES-CBC
+inline constexpr const char* ProtocolVersion = "1.2";   // 1.1: TLS replaces AES-CBC; 1.2: PushGroupHoster
 
 // ---------------------------------------------------------------------------
 // Framing functions

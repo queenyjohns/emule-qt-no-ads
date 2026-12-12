@@ -84,6 +84,9 @@ public:
     /// The "Proxy cache" node (hoster proxy, proxy.md §10.1): shown while ed3k and hosters are on.
     void setProxyCacheVisible(bool visible);
 
+    /// File Details for one shared file at a tab (FileDetailDialog::Tab); --file-details.
+    void showFileDetails(const QString& hash, int tab) { fetchAndShowSharedFileDetails(hash, tab); }
+
 signals:
     /// Ask MainWindow to run this search in the Search panel and switch to it.
     /// Emitted by "Search Author's Collections…", which needs an explicit method and
@@ -125,6 +128,8 @@ private:
     void onSharedFilesPushed(const Ipc::IpcMessage& msg);
     void onSharedFileRemovedPush(const Ipc::IpcMessage& msg);
     /// Totals, header and the detail tabs, after the listed rows changed.
+    /// The removals pushed since the last call, in one go.
+    void applySharedRemovals();
     void afterSharedRowsChanged();
     /// Counts on the network filter buttons, for the selected folder and text filter.
     void updateNetworkCounts();
@@ -241,8 +246,11 @@ private:
     // Cached aggregate totals from IPC for percentage computation
     /// Period of the full re-fetch that backs the pushes up.
     static constexpr int kResyncMs = 30'000;
+    static constexpr int kResyncRows = 2000;          ///< per kResyncMs, above it the resync waits longer
+    static constexpr int kMaxResyncMs = 5 * 60'000;
     /// The model holds the shared list (not a browsed directory, not nothing).
     bool m_haveSnapshot = false;
+    QStringList m_removedShared;   // pushed, not applied yet
     int m_listFetchId = 0;   // the newest list fetch; older ones are dropped
 
     int64_t m_totalRequests = 0;

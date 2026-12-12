@@ -62,8 +62,11 @@
 #include <deque>
 #include <expected>
 #include <functional>
+#include <unordered_map>
 #include <map>
+#include <memory>
 #include <optional>
+#include <set>
 #include <vector>
 
 namespace eMule::ed3k {
@@ -178,6 +181,9 @@ public:
     void setDirs(const QString& tempDir, const QString& incomingDir) { setDirs(QStringList{tempDir}, incomingDir); }
     /// a temp dir back (disk plugged in again): its downloads taken up
     void rescanTempDirs() { scanTempDirs(); }
+    /// temp dirs listed and .met files read on a worker (a sleeping disk stalls the thread)
+    void setBackgroundScans(bool on) { m_bgScans = on; }
+    [[nodiscard]] bool isStarting() const { return m_startState != StartState::None; }
     /// The incoming dir of a category (eMule's categories); empty: the incoming dir.
     void setCategoryDir(std::function<QString(int)> dirOf) { m_categoryDir = std::move(dirOf); }
     /// After a file was verified and moved (and shared here).
@@ -234,6 +240,10 @@ public:
     void clearCompleted();
 
     [[nodiscard]] std::vector<Ed3kDownloadInfo> list() const;
+    /// The Downloading ones by root, name and size: no row made (list() for a frequent caller).
+    void forEachDownloading(const std::function<void(const ::ed3k::Root&, const QString&, std::uint64_t)>& visit) const;
+    /// Ed3kDownloadInfo::sources alone; nullopt: not in the list.
+    [[nodiscard]] std::optional<int> sourceCountOf(const ::ed3k::Root& root) const;
     [[nodiscard]] std::optional<Ed3kDownloadInfo> info(const ::ed3k::Root& root) const;
     [[nodiscard]] bool contains(const ::ed3k::Root& root) const { return m_entries.contains(root); }
 
@@ -298,6 +308,7 @@ signals:
 
 protected:
     [[nodiscard]] std::vector<std::uint64_t> wantedBlocks(const Download& d) const override;
+    [[nodiscard]] bool heldBack(const Download& d, std::uint64_t offset) const override;
     [[nodiscard]] QString downloadName(const ffi::Root& root, const Download& d) const override;
     void onFileBlock(const Download& d, const ::ed3k::event::Block& b) override;
     bool takeLocalBlock(const Download& d, std::uint64_t offset, std::span<const std::byte> data) override;
@@ -309,6 +320,7 @@ protected:
     [[nodiscard]] QString keptMemberPath(const QString& owner, int member) const override;
     [[nodiscard]] bool hasOwner(const QString& owner) const override;
     void saveOwner(const QString& owner) override;
+    [[nodiscard]] bool savesAllOwners() const override { return true; }
     /// eMule's kPr* as the turn order at a source shared by several downloads.
     [[nodiscard]] int downloadPriority(const Download& d) const override;
     [[nodiscard]] int downloadSourceLimit(const Download& d) const override;
@@ -367,6 +379,10 @@ private:
         std::shared_ptr<FileStep> completion;   ///< final hash/copy running
         Web web;
         std::vector<std::pair<std::uint64_t, std::uint64_t>> elsewhere;   ///< setFetchedElsewhere
+        std::set<std::uint64_t> writing;   ///< blocks queued for the part file, held once landed
+        bool prefixWaiting = false;        ///< webCheckPrefix() waits for queued writes
+        /// this entry, not a later one of the same root (a write landing after a cancel)
+        std::shared_ptr<const bool> alive = std::make_shared<const bool>(true);
     };
 
     Entry* entryOf(const ::ed3k::Root& root);
@@ -376,10 +392,12 @@ private:
     void dropSharedDuplicate(const ::ed3k::Root& root);
     const Entry* entryOfId(int id) const;
     Entry* entryOfId(int id);
-    [[nodiscard]] std::uint64_t blockCount(std::uint64_t size) const;
+    [[nodiscard]] static std::uint64_t blockCount(std::uint64_t size);
     void openEntry(Entry& e);
     /// Every block held: hash on a worker, then finish().
     void verify(Entry& e);
+    /// verify()'s hash of the part file, once no block is queued for it.
+    void hashPartFile(Entry& e);
     /// @p step: the verify's own; another (cancelled, verified again since): dropped
     void verified(const ::ed3k::Root& root, const std::optional<FileHash>& hashed, const std::shared_ptr<FileStep>& step);
     /// Moves the part file to its target; the path taken, empty on failure.
@@ -397,6 +415,10 @@ private:
     /// A verified block into the part file; false: not taken. @p counted: its bytes went to
     /// the rate already (an HTTP source's, onHttpSourceBytes).
     bool storeBlock(Entry& e, std::uint64_t offset, std::span<const std::byte> data, bool counted = false);
+    /// storeBlock()'s write landed (@p error empty) or failed.
+    void blockWritten(Entry& e, std::uint64_t index, std::uint64_t size, const QString& error);
+    /// @p e's part file folder gone: "temp folder not available", else "cannot write".
+    void failWrite(Entry& e, const QString& error);
 
     // -- HTTP sources (Ed3kDownloadsWeb.cpp) ----------------------------------
     /// URLs new to @p list: kept; true when one was added.
@@ -438,10 +460,17 @@ private:
     void load();
     /// Takes up the *.ed3k.part.met of the temp dirs not in the list yet.
     void scanTempDirs();
-    [[nodiscard]] std::optional<Entry> readMet(const QString& metPath) const;
+    /// scanTempDirs() on a worker; scanDone() takes the .met files up
+    void launchScan();
+    struct ScanFound;
+    void scanDone(quint32 gen, bool forStart, const std::shared_ptr<ScanFound>& found);
+    void takeUp(const QString& metPath, std::optional<Entry> e);
+    /// the rest of start() once the temp dirs are scanned
+    void finishStart();
+    [[nodiscard]] static std::optional<Entry> readMet(const QString& metPath, const QString& incomingDir);
     void writeMet(Entry& e);
     /// The block values kept beside the part file, once per run.
-    void loadHashes(Entry& e);
+    static void loadHashes(Entry& e);   // any thread
     void writeHashes(const Entry& e);
     /// The .met and the kept block values leave the disk.
     void removeState(const Entry& e);
@@ -449,6 +478,8 @@ private:
     [[nodiscard]] bool lacksHashes(const Entry& e) const;
     /// moveTo() done: the entry's part file is at @p to now (its .met written there).
     void relocated(Entry& e, const QString& from, const QString& to, const QString& dir);
+    /// moveTo()'s move of the part file on a worker, once no block is queued for it.
+    void relocatePartFile(Entry& e, const QString& from, const QString& to, const QString& dir);
     [[nodiscard]] static QString metPathOf(const Entry& e) { return e.info.partPath + QStringLiteral(".met"); }
     [[nodiscard]] static QString hashesPathOf(const Entry& e) { return e.info.partPath + QStringLiteral(".hashes"); }
     /// <temp dir on the disk of @p destDir>/<root>.ed3k.part
@@ -458,9 +489,18 @@ private:
     [[nodiscard]] static QString freePath(const QString& path);
 
     std::map<::ed3k::Root, Entry> m_entries;
+    std::unordered_map<int, Entry*> m_byId;                ///< of m_entries (entryOfId)
+    std::unordered_map<std::uint64_t, Entry*> m_webSources;   ///< web.source → its entry
+    std::pair<std::map<::ed3k::Root, Entry>::iterator, bool> addEntry(const ::ed3k::Root& root, Entry e);
     Ed3kCancelledFiles m_cancelled;
     int m_nextId = 0;
     QStringList m_tempDirs;
+    enum class StartState : std::uint8_t { None, Wanted, Scanning };
+    bool m_bgScans = false;
+    StartState m_startState = StartState::None;
+    bool m_scanRunning = false;
+    bool m_scanAgain = false;
+    quint32 m_scanGen = 0;
     QString m_incomingDir;
     std::function<void(const Ed3kDownloadInfo&)> m_completedHook;
     AnonAddedHook m_anonAdded;

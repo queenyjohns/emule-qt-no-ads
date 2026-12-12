@@ -93,6 +93,9 @@ public:
     /// stopping, which is what finally gives the webServerUPnP pref an effect.
     void updatePortMappings();
 
+    /// Port the web server is bound to, 0 while it is down; the UPnP web mapping uses it
+    void setWebServerPort(uint16 port) { m_webServerPort = port; }
+
     /// Follow the enableUPnP pref on a running session: start or drop the mapper,
     /// else re-declare the mappings. Call after a preference save.
     void applyPortMapPreferences();
@@ -185,6 +188,8 @@ private slots:
     void onTimer();
     /// One slice of the deferred load; re-posts itself until the last.
     void loadStep();
+    /// One of m_startReads is back: loadStep() goes on when it waited.
+    void startReadDone();
 
 private:
     /// clientanalyzer.met in the config folder, apart from clients.met.
@@ -290,14 +295,18 @@ private:
     bool m_partMetsListed = false;    ///< m_pendingPartMets came back from the pool
     bool m_partMetsAwaited = false;   ///< loadStep() stopped to wait for that
     bool m_knownFilesLoaded = false;  ///< known.met was read: saving it is safe
+    bool m_knownFilesAwaited = false; ///< loadStep() stopped to wait for known.met
     bool m_sharedFilesScanned = false;  ///< the share is listed: a shared-only save is safe
     bool m_creditsLoaded = false;     ///< same for clients.met
+    int m_startReads = 0;             ///< start-up reads on workers (IP filter, credits) not back yet
+    bool m_startReadsAwaited = false; ///< loadStep() stopped to wait for them
     // Preference values the sockets were last bound with (not the socket ports:
     // a configured 0 gets an OS-assigned one).
     QList<int> m_failedBindPorts;
     uint16 m_appliedTcpPort = 0;
     uint16 m_appliedUdpPort = 0;
     uint16 m_appliedServerUdpPort = 0;
+    uint16 m_webServerPort = 0;       ///< bound web port, not the pref (may be taken by another instance)
 
     // Owned components
     std::unique_ptr<DownloadQueue> m_downloadQueue;

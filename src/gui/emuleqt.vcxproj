@@ -453,6 +453,7 @@
     <ClInclude Include="controls\BarShader.h" />
     <ClInclude Include="controls\PartBarPainter.h" />
     <ClInclude Include="controls\AbstractTableModel.h" />
+    <ClInclude Include="controls\ChangedRows.h" />
     <ClInclude Include="app\AppIcon.h" />
     <ClInclude Include="controls\TrayMeterIcon.h" />
     <ClInclude Include="utils\TaskbarProgress.h" />
@@ -521,6 +522,7 @@
     <ClInclude Include="utils\BadgeIcons.h" />
     <ClInclude Include="utils\ChatEditDialogs.h" />
     <ClInclude Include="utils\ColorUtils.h" />
+    <ClInclude Include="utils\SortHold.h" />
     <ClInclude Include="utils\ViewNavigation.h" />
     <ClInclude Include="utils\MenuDump.h" />
     <ClInclude Include="utils\ViewSelection.h" />

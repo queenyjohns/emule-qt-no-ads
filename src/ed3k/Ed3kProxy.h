@@ -29,6 +29,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -100,11 +101,15 @@ public:
         std::uint64_t size = 0;   ///< 0 until the Check
         std::uint64_t done = 0;   ///< bytes held in the cache
         ServedState state = ServedState::Checking;
+        QString error;            ///< fetchError(), while nothing is fetched
     };
     /// Links fetched for nodes, oldest first.
     [[nodiscard]] QList<ServedRow> served() const;
     /// A hoster open of the blob runs now (Proxy cache rows).
     [[nodiscard]] bool isFetching(const Key& linkId, std::uint64_t size) const;
+    /// Why the blob's last fetch failed: "captcha", "login", "quota", "gone", "private", "plugin"
+    /// or "hoster"; empty: it did not, or bytes came since. This run only.
+    [[nodiscard]] QString fetchError(const Key& linkId, std::uint64_t size) const;
     /// A served() row names the blob.
     [[nodiscard]] bool isServed(const Key& linkId, std::uint64_t size) const;
     /// The user removes a blob (the engine forgets it). False: none.
@@ -331,6 +336,12 @@ private:
     std::unique_ptr<Ed3kProxyStore> m_store;
     QString m_storeDir;
     Ed3kProxyBudget m_budget;
+    QByteArray m_budgetSaved;   ///< JSON last queued
+    /// free bytes of the store's disk, read on a worker (§10.1 floor); none read yet: enough
+    std::uint64_t m_diskFree = std::numeric_limits<std::uint64_t>::max();
+    std::optional<QString> m_diskFreeReading;   ///< the folder a read is out for (a hung mount: one at most)
+    void readDiskFree();
+    [[nodiscard]] QString budgetPath() const;
     bool m_budgetLocked = false;   ///< its file could not be read yet
     std::map<Ed3kResolver::TaskId, Ask> m_asks;
     std::map<FetchId, Fetch> m_fetches;
@@ -367,6 +378,7 @@ private:
     QTimer m_timer;                         ///< ask timeouts, ads, sweep
     std::map<std::uint64_t, Served> m_served;   ///< ServedRow::id → row
     std::uint64_t m_nextServed = 1;
+    std::map<QString, QString> m_fetchErrors;   ///< Ed3kProxyStore::fileName → fetchError()
 };
 
 } // namespace eMule::ed3k

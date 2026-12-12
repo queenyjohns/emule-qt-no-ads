@@ -3175,6 +3175,40 @@ private slots:
         QVERIFY(QDir(disk2).entryList(QDir::Files).filter(QStringLiteral(".hoster.part")).isEmpty());
     }
 
+    /// stopped while its file moves: the move is still taken in, the item goes on after the
+    /// restart from the new place (was: "moving" for good, the old path kept)
+    void move_stopMeanwhile_data()
+    {
+        QTest::addColumn<bool>("endsWhileStopped");
+        QTest::newRow("ends while stopped") << true;
+        QTest::newRow("started again at once") << false;
+    }
+    void move_stopMeanwhile()
+    {
+        QFETCH(bool, endsWhileStopped);
+        Rig r;
+        r.resolver.data = content(3 * 1024 * 1024 + 77);
+        r.resolver.breakAt = 1800 * 1024;
+        QVERIFY(r.start(true));
+        const auto ids = r.join->addLinks(QStringLiteral("https://fake.example/f/mvs"));
+        QCOMPARE(ids.size(), 1);
+        const quint32 id = ids[0];
+        QTRY_VERIFY_WITH_TIMEOUT(r.join->item(id)->done >= 1024 * 1024, 20000);
+        QVERIFY(r.state(id) != Ed3kHosterJoin::State::Complete);
+        const QString disk2 = r.tmp.filePath(QStringLiteral("disk2"));
+        QCOMPARE(r.join->moveTo(id, disk2), QString());
+        r.join->stop();
+        if (endsWhileStopped)
+            QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(r.join->item(id)->file).absolutePath(), QDir::cleanPath(disk2), 5000);
+        r.join->start();
+        QTRY_COMPARE_WITH_TIMEOUT(r.state(id), Ed3kHosterJoin::State::Complete, 30000);
+        QCOMPARE(r.join->item(id)->movePermille, -1);
+        QFile f(r.join->item(id)->file);
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QCOMPARE(f.readAll(), r.resolver.data);
+        QVERIFY(QDir(disk2).entryList(QDir::Files).filter(QStringLiteral(".hoster.part")).isEmpty());
+    }
+
     /// a package's item goes into its own subfolder of the chosen folder (as a multi-file
     /// torrent does); the chosen folder is the temp dir, a restart finds the item one level down
     void move_packageGoesIntoSubfolder()
@@ -3287,6 +3321,56 @@ private slots:
         QVERIFY(f.open(QIODevice::ReadOnly));
         QCOMPARE(f.readAll(), r.resolver.data);
         QVERIFY(!QFile::exists(hashFile));   // gone with the .met at the end
+    }
+
+    /// background scans (the daemon): start() lists and reads the .met files on a worker, the
+    /// last run's scratch goes there too; the item comes back and completes once the scan is in
+    void restart_backgroundScanTakesUpMet()
+    {
+        Rig r;
+        r.resolver.data = content(1024 * 1024 + 33);
+        r.resolver.stallAt = 600 * 1024;
+        QVERIFY(r.start(true));
+        const auto ids = r.join->addLinks(QStringLiteral("https://fake.example/f/bgs"));
+        QCOMPARE(ids.size(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(r.join->item(ids[0])->done > 0, 20000);
+        r.join->stop();
+        r.join = std::make_unique<Ed3kHosterJoin>(r.session, r.tmp.filePath(QStringLiteral("cfg")));
+        eMule::BackgroundFileWriter::instance().flush();
+        const QString scratch = r.tmp.filePath(QStringLiteral("temp/ed3k-hoster/77"));
+        QVERIFY(QDir().mkpath(scratch));
+        r.join->setBackgroundScans(true);
+        r.join->setResolver(&r.resolver);
+        r.join->setConfig(r.prefs, r.tmp.filePath(QStringLiteral("temp")), r.tmp.filePath(QStringLiteral("incoming")));
+        r.join->start();
+        QVERIFY(r.join->isStarting());
+        QVERIFY(!r.join->isStarted());
+        QTRY_VERIFY_WITH_TIMEOUT(r.join->isStarted(), 10000);
+        QVERIFY(!r.join->isStarting());
+        QVERIFY(!QFileInfo::exists(scratch));
+        const quint32 id = idOf(*r.join, QStringLiteral("https://fake.example/f/bgs"));
+        QVERIFY(id != 0);
+        QTRY_COMPARE_WITH_TIMEOUT(r.state(id), Ed3kHosterJoin::State::Complete, 60000);
+        QFile f(r.join->item(id)->file);
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QCOMPARE(f.readAll(), r.resolver.data);
+    }
+
+    /// background scans: a stop() before the scan is in drops it; no start, nothing taken up
+    void start_backgroundScanDroppedByStop()
+    {
+        Rig r;
+        QVERIFY(r.start(true));
+        r.join->stop();
+        r.join = std::make_unique<Ed3kHosterJoin>(r.session, r.tmp.filePath(QStringLiteral("cfg")));
+        r.join->setBackgroundScans(true);
+        r.join->setResolver(&r.resolver);
+        r.join->setConfig(r.prefs, r.tmp.filePath(QStringLiteral("temp")), r.tmp.filePath(QStringLiteral("incoming")));
+        r.join->start();
+        r.join->stop();
+        QVERIFY(!r.join->isStarting());
+        QTest::qWait(300);
+        QVERIFY(!r.join->isStarted());
     }
 
     /// a package named after its first file: its folder drops the file's extension; release
@@ -4329,6 +4413,56 @@ private slots:
         QVERIFY(u.zipToUse().isEmpty());
         QVERIFY(!u.fetchFirst());   // retried after kFirstRetrySecs only
         QVERIFY(QDir(dir).entryList({QStringLiteral("*.zip")}, QDir::Files).isEmpty());
+    }
+
+    /// background reads: the bundled revision comes later; a fetched zip serves meanwhile, then
+    /// the newer bundled one takes over (zipReady) and the fetched one goes
+    void resolverUpdater_readsBundledZipOnAWorker()
+    {
+        QTemporaryDir tmp;
+        const QString dir = tmp.filePath(QStringLiteral("update"));
+        QVERIFY(QDir().mkpath(dir));
+        const QString fetched = QDir(dir).filePath(QStringLiteral("resolver-r53800.zip"));
+        QVERIFY(writeResolverZip(fetched, "53800", QByteArray::number(Ed3kJdResolver::kProtocol)));
+        {
+            QFile f(QDir(dir).filePath(QStringLiteral("update.json")));
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(QJsonDocument(QJsonObject{{QStringLiteral("file"), QStringLiteral("resolver-r53800.zip")},
+                                              {QStringLiteral("revision"), 53800},
+                                              {QStringLiteral("api"), Ed3kJdResolver::kProtocol}})
+                        .toJson());
+        }
+        const QString bundled = tmp.filePath(QStringLiteral("bundled.zip"));
+        QVERIFY(writeResolverZip(bundled, "53900", QByteArray::number(Ed3kJdResolver::kProtocol)));
+        Ed3kResolverUpdater u(dir);
+        u.setBackgroundReads(true);
+        QSignalSpy ready(&u, &Ed3kResolverUpdater::zipReady);
+        u.setBundledZip(bundled);
+        QVERIFY(u.bundledPending());
+        QCOMPARE(u.zipToUse(), fetched);
+        QTRY_COMPARE_WITH_TIMEOUT(ready.size(), 1, 10000);
+        QVERIFY(!u.bundledPending());
+        QCOMPARE(u.zipToUse(), bundled);
+        QVERIFY(!QFileInfo::exists(fetched));
+        eMule::BackgroundFileWriter::instance().flush();   // update.json is queued: on disk before tmp goes
+    }
+
+    /// background installs: links wait while a worker unpacks the zip
+    void jdResolver_installsOnAWorker()
+    {
+        QTemporaryDir tmp;
+        const QString zip = tmp.filePath(QStringLiteral("r.zip"));
+        QVERIFY(writeResolverZip(zip, "53779", "2"));
+        Ed3kJdResolver r;
+        r.setBackgroundInstalls(true);
+        JdResolverConfig cfg;
+        cfg.dataDir = tmp.filePath(QStringLiteral("resolver"));
+        cfg.zip = zip;
+        cfg.enabled = true;
+        r.setConfig(cfg);
+        QVERIFY(r.installing());
+        QTRY_VERIFY_WITH_TIMEOUT(!r.installing(), 10000);
+        QCOMPARE(r.engineVersion(), QStringLiteral("r53779"));
     }
 
     /// a new zip waits while the sidecar runs; once it ends, the new plugins are unpacked

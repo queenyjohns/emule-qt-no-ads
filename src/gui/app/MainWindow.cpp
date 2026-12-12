@@ -58,6 +58,7 @@
 #include "utils/Appearance.h"
 #include "utils/Ed2kLinkImporter.h"
 #include "utils/IpcFeedback.h"
+#include "utils/PanelPoller.h"
 #include "utils/PreviewLauncher.h"
 #include "utils/NzbDrop.h"
 #ifdef EMULE_HAVE_BITTORRENT
@@ -647,14 +648,6 @@ void MainWindow::setIpcClient(IpcClient* ipc)
                 Qt::UniqueConnection);
         onCoreLinkChanged();
     }
-
-    if (!m_speedHistoryTimer) {
-        m_speedHistoryTimer = new QTimer(this);
-        m_speedHistoryTimer->setInterval(1000);   // core samples once a second
-        connect(m_speedHistoryTimer, &QTimer::timeout,
-                this, &MainWindow::pollSpeedHistory);
-    }
-    m_speedHistoryTimer->start();
 }
 
 void MainWindow::showOptionsDialog(int page)
@@ -2245,6 +2238,12 @@ void MainWindow::rebuildToolbar()
         // left off.
         m_speedSeq = 0;
         m_speedEpoch = 0;
+
+        // Only while the graph is on screen: the core keeps the samples, m_speedSeq gets
+        // them all on show. Tray and dock take their rates from the stats push.
+        auto* poller = new PanelPoller(m_speedGraph, [this] { pollSpeedHistory(); });
+        poller->setInterval(1000);   // core samples once a second
+        poller->setEnabled(true);
     } else {
         m_speedGraph = nullptr;
     }

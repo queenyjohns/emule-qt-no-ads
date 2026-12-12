@@ -13,6 +13,7 @@
 
 #include "utils/PanelPoller.h"
 
+#include <QElapsedTimer>
 #include <QTest>
 #include <QWidget>
 
@@ -37,6 +38,9 @@ private slots:
     void disabled_stopsPollingEvenWhileVisible();
     void nudge_collapsesToOneRefreshPerIteration();
     void nudge_pushesTheNextTickOutAFullInterval();
+    void nudge_underAStreamIsRateLimited();
+    void nudge_aLongStreamSlowsDownToThePoll();
+    void minimizedWindow_stopsPolling();
     void nudge_whileHiddenIsIgnored();
     void setInterval_takesEffect();
     void onScreenHook_followsTheWindowToTheTray();
@@ -160,6 +164,72 @@ void tst_PanelPoller::nudge_pushesTheNextTickOutAFullInterval()
     QTest::qWait(50);
 
     QCOMPARE(refreshes, beforeNudge + 1);
+}
+
+void tst_PanelPoller::nudge_underAStreamIsRateLimited()
+{
+    QWidget panel;
+    int refreshes = 0;
+    PanelPoller poller(&panel, [&refreshes] { ++refreshes; });
+    poller.setInterval(60'000);   // a panel that lives by its nudges
+    poller.setEnabled(true);
+    panel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&panel));
+    const int afterShow = refreshes;
+
+    // a push every 10 ms for 600 ms: the first shows at once, the last within the second
+    for (int i = 0; i < 60; ++i) {
+        poller.nudge();
+        QTest::qWait(10);
+    }
+    QCOMPARE(refreshes, afterShow + 1);
+    QTRY_COMPARE_WITH_TIMEOUT(refreshes, afterShow + 2, 1500);
+}
+
+void tst_PanelPoller::nudge_aLongStreamSlowsDownToThePoll()
+{
+    QWidget panel;
+    int refreshes = 0;
+    PanelPoller poller(&panel, [&refreshes] { ++refreshes; });
+    poller.setInterval(4000);   // a slow link, the user's choice
+    poller.setEnabled(true);
+    panel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&panel));
+    const int afterShow = refreshes;
+
+    // was: the whole list again each second, as long as pushes came
+    QElapsedTimer stream;
+    stream.start();
+    while (stream.elapsed() < 6000) {
+        poller.nudge();
+        QTest::qWait(20);
+    }
+    QCOMPARE(refreshes, afterShow + 3);   // at once, after 1 s, after 2 more; then the poll (7 s)
+}
+
+void tst_PanelPoller::minimizedWindow_stopsPolling()
+{
+    // before the window: it takes the poller down, which calls the hook once more
+    int refreshes = 0;
+    QList<bool> calls;
+    QWidget window;
+    auto* panel = new QWidget(&window);
+    PanelPoller* poller = new PanelPoller(panel, [&refreshes] { ++refreshes; });
+    poller->setOnScreenHook([&calls](bool on) { calls.append(on); });
+    poller->setInterval(60'000);
+    poller->setEnabled(true);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    QVERIFY(poller->isPolling());
+    const int before = refreshes;
+
+    window.showMinimized();
+    QTRY_VERIFY(!poller->isPolling());
+    QCOMPARE(calls.last(), false);
+    window.showNormal();
+    QTRY_VERIFY(poller->isPolling());
+    QCOMPARE(calls.last(), true);
+    QVERIFY(refreshes > before);   // what was missed
 }
 
 void tst_PanelPoller::nudge_whileHiddenIsIgnored()

@@ -37,8 +37,9 @@ public:
     static constexpr int kKeptReports = 10;
 
     /// Call on the main thread, after QCoreApplication exists. sleepGap 0: no sleep guard.
+    /// name: the process in logs and reports ("GUI": files gui-stall-*), empty: the core.
     explicit StallWatchdog(QString crashDir, std::chrono::milliseconds limit = kDefaultLimit,
-                           std::chrono::milliseconds sleepGap = kDefaultSleepGap);
+                           std::chrono::milliseconds sleepGap = kDefaultSleepGap, QString name = {});
     ~StallWatchdog();
     StallWatchdog(const StallWatchdog&) = delete;
     StallWatchdog& operator=(const StallWatchdog&) = delete;
@@ -51,6 +52,10 @@ public:
 
     /// Steady-clock now in ns
     [[nodiscard]] static int64_t nowNs();
+
+    /// What the main thread is busy with outside the loop (e.g. the core start), empty: the loop.
+    /// Named in reports; a stall in a phase gets a new stack every limit while it lasts.
+    void setPhase(const QString& phase);
 
 private:
     /// Shared with queued beats: one still queued at destruction finds it alive
@@ -75,6 +80,8 @@ private:
     const QString m_crashDir;
     const std::chrono::milliseconds m_limit;
     const std::chrono::milliseconds m_sleepGap;
+    const QString m_name;         ///< "Core", "GUI"
+    const QString m_filePrefix;   ///< "stall-", "gui-stall-"
     const std::shared_ptr<Beat> m_beat = std::make_shared<Beat>();
     std::atomic<int> m_stalls{0};
 
@@ -82,6 +89,7 @@ private:
     std::condition_variable m_cv;
     bool m_stop = false;
     QString m_lastReport;
+    QString m_phase;   ///< setPhase()
     bool m_lateStackPending = false;   ///< watcher thread only: the stack signal went unanswered
 
 #ifdef Q_OS_WIN

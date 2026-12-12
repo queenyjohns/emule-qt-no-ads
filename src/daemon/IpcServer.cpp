@@ -128,6 +128,21 @@ void IpcServer::stop()
     m_clients.clear();
 }
 
+void IpcServer::beginShutdown()
+{
+    m_closing = true;
+    m_tcpServers.clear();
+    for (const auto& handler : m_clients)
+        handler->stopReading();
+}
+
+void IpcServer::announceStop(QLatin1StringView stage)
+{
+    Ipc::IpcMessage msg(Ipc::IpcMsgType::PushCoreStopping, 0);
+    msg.append(QString(stage));
+    sendToClients(msg);   // IpcConnection::sendMessage() flushes
+}
+
 bool IpcServer::isListening() const
 {
     return !m_tcpServers.empty();
@@ -135,6 +150,8 @@ bool IpcServer::isListening() const
 
 void IpcServer::broadcast(const Ipc::IpcMessage& msg)
 {
+    if (m_closing)
+        return;   // built from objects the teardown is taking apart
     if (m_pushTap)
         m_pushTap(msg);
     sendToClients(msg);
@@ -172,6 +189,14 @@ void IpcServer::replayDeferred()
 bool IpcServer::hasReadyClient() const
 {
     return std::ranges::any_of(m_clients, [](const auto& h) { return h->isHandshaked(); });
+}
+
+bool IpcServer::hasSubscriber(Ipc::IpcMsgType type) const
+{
+    const int group = Ipc::pushGroupOf(type);
+    return std::ranges::any_of(m_clients, [group](const auto& handler) {
+        return handler->isHandshaked() && (group == 0 || (handler->subscriptionMask() & group) != 0);
+    });
 }
 
 int IpcServer::clientCount() const

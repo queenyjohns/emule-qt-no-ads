@@ -9,6 +9,7 @@
 #include "dialogs/OptionsDialog.h"
 #include "dialogs/BtI2pPage.h"
 #include "dialogs/TrackerListDialog.h"
+#include "utils/Log.h"
 #include "utils/MenuUtils.h"
 #include "dialogs/IntegrationsPage.h"
 #include "dialogs/UploadsPage.h"
@@ -3818,8 +3819,38 @@ QWidget* OptionsDialog::createWebInterfacePage()
         if (keyPath == certPath)
             keyPath += QStringLiteral("_key.pem");
 
-        QProcess proc;
-        proc.start(QStringLiteral("openssl"), {
+        // was: waitForFinished(10000), the window frozen while the key was made
+        // Not the dialog's child: ~QProcess kills, waits and emits finished() into a dialog
+        // half gone. Closed meanwhile, the key is still made where the user said.
+        auto* proc = new QProcess(qApp);
+        m_webCertProcess = proc;
+        updateWebEnabledStates();
+        const auto done = [this, proc, certPath, keyPath](bool ok) {
+            if (m_webCertProcess != proc)
+                return;   // finished and errorOccurred may both come
+            m_webCertProcess = nullptr;
+            updateWebEnabledStates();   // the button again
+            if (!ok) {
+                logWarning(QStringLiteral("Cannot create the web server certificate: %1").arg(proc->errorString()));
+                return;
+            }
+            m_webCertEdit->setText(certPath);
+            m_webKeyEdit->setText(keyPath);
+            markDirty();
+        };
+        connect(proc, &QProcess::finished, this, [done](int code, QProcess::ExitStatus status) {
+            done(status == QProcess::NormalExit && code == 0);
+        });
+        connect(proc, &QProcess::errorOccurred, this, [done](QProcess::ProcessError) { done(false); });
+        connect(proc, &QProcess::finished, proc, &QObject::deleteLater);
+        connect(proc, &QProcess::errorOccurred, proc, [proc](QProcess::ProcessError error) {
+            if (error == QProcess::FailedToStart)
+                proc->deleteLater();   // no finished()
+        });
+        constexpr int kCertTimeoutMs = 30'000;
+        QTimer::singleShot(kCertTimeoutMs, proc, &QProcess::kill);
+        proc->setStandardInputFile(QProcess::nullDevice());   // a question would wait forever
+        proc->start(QStringLiteral("openssl"), {
             QStringLiteral("req"), QStringLiteral("-x509"),
             QStringLiteral("-newkey"), QStringLiteral("rsa:2048"),
             QStringLiteral("-keyout"), keyPath,
@@ -3828,12 +3859,6 @@ QWidget* OptionsDialog::createWebInterfacePage()
             QStringLiteral("-nodes"),
             QStringLiteral("-subj"), QStringLiteral("/CN=eMule Web Server")
         });
-        proc.waitForFinished(10000);
-        if (proc.exitCode() == 0) {
-            m_webCertEdit->setText(certPath);
-            m_webKeyEdit->setText(keyPath);
-            markDirty();
-        }
     });
 
     // Mark dirty for all editable controls. m_webEnabledCheck and
@@ -4193,6 +4218,15 @@ QWidget* OptionsDialog::createUsenetPage()
     shareRow->addStretch();
     limitsLayout->addLayout(shareRow);
 
+    // same switch as Hoster › Downloading
+    m_usenetDirectCheck = new QCheckBox(tr("Skip the bound network interface (VPN)"), limitsGroup);
+    m_usenetDirectCheck->setToolTip(
+        tr("Usenet server connections leave directly instead of through the network interface "
+           "bound in Connection (e.g. a VPN, which can be much slower). The news server sees "
+           "this computer's own address. P2P stays on the bound interface. A proxy set for "
+           "Usenet is still used."));
+    limitsLayout->addWidget(m_usenetDirectCheck);
+
     advancedLayout->addWidget(limitsGroup);
 
     // Before downloading, so it goes above "After downloading" rather than into
@@ -4487,7 +4521,7 @@ QWidget* OptionsDialog::createUsenetPage()
     for (QCheckBox* box : {m_usenetPar2Check, m_usenetRenameCheck, m_usenetUnpackCheck,
                            m_usenetDirectUnpackCheck, m_usenetEncryptedPreviewCheck,
                            m_usenetCleanupCheck, m_usenetSfvCheck, m_usenetDeobfuscateCheck,
-                           m_usenetShareCheck}) {
+                           m_usenetShareCheck, m_usenetDirectCheck}) {
         connect(box, &QCheckBox::toggled, this, &OptionsDialog::markDirty);
     }
     connect(m_usenetPropagationSpin, &QSpinBox::valueChanged, this, &OptionsDialog::markDirty);
@@ -8394,6 +8428,8 @@ void OptionsDialog::saveSettings()
         req.append(m_usenetCleanupCheck->isChecked());
         req.append(QStringLiteral("usenetSfvCheck"));
         req.append(m_usenetSfvCheck->isChecked());
+        req.append(QStringLiteral("usenetDirect"));
+        req.append(m_usenetDirectCheck->isChecked());
         req.append(QStringLiteral("usenetShareFiles"));
         req.append(m_usenetShareCheck->isChecked());
         req.append(QStringLiteral("usenetUnrepairableAction"));
@@ -9426,6 +9462,7 @@ void OptionsDialog::fillDaemonSettings(const QCborMap& prefs)
     m_usenetUnpackerEdit->setText(
         prefs.value(QStringLiteral("usenetExternalUnpacker")).toString());
     m_usenetSfvCheck->setChecked(prefs.value(QStringLiteral("usenetSfvCheck")).toBool(true));
+    m_usenetDirectCheck->setChecked(prefs.value(QStringLiteral("usenetDirect")).toBool(false));
     m_usenetShareCheck->setChecked(prefs.value(QStringLiteral("usenetShareFiles")).toBool(true));
     m_usenetUnrepairableCombo->setCurrentIndex(
         int(prefs.value(QStringLiteral("usenetUnrepairableAction")).toInteger(1)));
@@ -9834,7 +9871,7 @@ void OptionsDialog::updateWebEnabledStates()
     m_webUPnPCheck->setEnabled(anyOn);
     m_webHttpsCheck->setEnabled(anyOn);
     const bool httpsOn = anyOn && m_webHttpsCheck->isChecked();
-    m_webCreateCertBtn->setEnabled(httpsOn);
+    m_webCreateCertBtn->setEnabled(httpsOn && !m_webCertProcess);   // one key at a time
     m_webCertEdit->setEnabled(httpsOn);
     m_webCertBrowseBtn->setEnabled(httpsOn);
     m_webKeyEdit->setEnabled(httpsOn);

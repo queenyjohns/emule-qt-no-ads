@@ -218,13 +218,18 @@ public:
     void setUploadSlots(std::uint32_t count);
     /// Percent of the slots PowerShare files take at most while others wait. Kept across restarts.
     void setPowerShareSlots(std::uint32_t percent);
-    /// An eD2K server's index node (ST_ED3K, ed3k §11), an ed3k:node link: kept across
+    /// The connected eD2K server's index node (ST_ED3K, ed3k §11), an ed3k:node link: kept across
     /// restarts, each once. false: not a valid ed3k:node link.
     bool addIndexLink(const QString& link);
-    /// The user disconnected the server of @p link: the link is forgotten and its index node
+    /// The session to the server of @p link ended: the link is forgotten and its index node
     /// taken off the engine's list, its connection closed; no restart. A later ST_ED3K of
     /// the server adds it again. false: no valid link.
     bool removeIndexLink(const QString& link);
+    /// The user picked the index node of a listed eD2K server as second connection: dialled
+    /// whatever setAutoIndexNodes says, the index node connected or dialled before is dropped.
+    /// Kept across restarts until removeIndexLink, or until auto connect has the link of a
+    /// newly connected server. false: not running, or no valid link with an address.
+    bool connectIndexLink(const QString& link);
     /// pref ed3kAutoIndexNode: hand addIndexLink's links to the engine, which dials them
     /// (default off: only kept). Off again keeps a connection already made.
     void setAutoIndexNodes(bool on);
@@ -352,10 +357,18 @@ private:
     void applyUploadSlots();
     /// addIndexLink's links to the engine (at start)
     void applyIndexLinks();
+    /// @p link to the engine, which dials it when no other is dialled or held
+    void dialIndexLink(const QString& link);
+    /// @p link off the engine's list, its connection closed; the next one only with @p dialNext
+    void dropIndexLink(const QString& link, bool dialNext);
     /// m_decline to the engine
     void applyDeclined();
     /// decline.txt read again: at start (@p force), on a change; watched from start to stop
     void loadDeclineFile(bool force);
+    /// Time and size of decline.txt; -1: none.
+    [[nodiscard]] std::pair<qint64, qint64> declineStamp() const;
+    std::pair<qint64, qint64> m_declineStamp{-1, -1};   ///< when last read
+    qint64 m_statsPruned = 0;   ///< m_peerBytes and m_peerFileDown, m_rateClock ms
     /// packmule's log level from the filter rules of emule.ed3k / emule.ed3k.kad (verbose
     /// when either lets debug lines through); set when it changed.
     void applyLogLevel();
@@ -416,6 +429,7 @@ private:
     QStringList m_relays4, m_relays6, m_relayIds4, m_relayIds6;
     /// ST_ED3K links of eD2K servers (addIndexLink), in arrival order
     QStringList m_indexLinks;
+    QString m_userIndexLink;      ///< connectIndexLink, empty = none
     bool m_autoIndex = false;     ///< setAutoIndexNodes
     bool m_pumping = false;
     bool m_pumpQueued = false;   ///< a pump after offered datagrams is on its way

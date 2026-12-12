@@ -12,6 +12,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -55,7 +56,9 @@ class tst_StallWatchdog : public QObject {
 private slots:
     void runningLoop_noReport();
     void blockedLoop_reportedOnceWithStack();
+    void named_ownFilesLeaveCoreReports();
     void systemSleep_notAStall();
+    void phase_namedAndReportedEachLimit();
     void kernelBlocked_stackAddedOnceCallReturns();
     void linuxSyscall_namesTheFile();
     void backgroundWriter_newestWinsAndReadsBack();
@@ -66,7 +69,81 @@ private slots:
     void backgroundWriter_readFileSeesQueued();
     void backgroundWriter_retriesThenReportsFailure();
     void backgroundWriter_discardEndsRetries();
+    void backgroundWriter_writeAfterRemoveKeepsTheRemoval();
+    void backgroundWriter_heldFileGoesOnceFree();
+    void backgroundWriter_heldFileWrittenAgainStays();
 };
+
+// a .part another reader has open (Windows): not given up on after one try
+void tst_StallWatchdog::backgroundWriter_heldFileGoesOnceFree()
+{
+    QTemporaryDir dir;
+    const QString path = dir.filePath(QStringLiteral("002.part"));
+    QVERIFY(BackgroundFileWriter::saveFile(path, "data"));
+    BackgroundFileWriter writer;
+    {
+        eMule::testing::HeldFile held(path);
+        if (QFile::remove(path))
+            QSKIP("nothing is held here (root)");
+        writer.removeLater(path);
+        writer.flush();   // does not wait for the reader
+        QVERIFY(QFile::exists(path));
+    }
+    QTRY_VERIFY(!QFile::exists(path));
+}
+
+// written again while its removal waited: the new file stays
+void tst_StallWatchdog::backgroundWriter_heldFileWrittenAgainStays()
+{
+    QTemporaryDir dir;
+    const QString path = dir.filePath(QStringLiteral("a.json"));
+    QVERIFY(BackgroundFileWriter::saveFile(path, "old"));
+    auto& writer = BackgroundFileWriter::instance();
+    {
+        eMule::testing::HeldFile held(path);
+        if (QFile::remove(path))
+            QSKIP("nothing is held here (root)");
+        writer.removeLater(path);
+        writer.flush();
+        QVERIFY(!BackgroundFileWriter::readFile(path));   // gone for its readers
+    }
+    // in place: the same file, so only the writer knows it is new
+    writer.write(path, "new", [](const QString& p, const QByteArray& data) {
+        QFile f(p);
+        return f.open(QIODevice::WriteOnly) && f.write(data) == data.size();
+    });
+    writer.flush();
+    QTest::qWait(1000);   // past the next try
+    writer.flush();
+    QCOMPARE(BackgroundFileWriter::readFile(path), std::optional<QByteArray>("new"));
+}
+
+// removed, then written again before the writer got there: the .bak still goes
+void tst_StallWatchdog::backgroundWriter_writeAfterRemoveKeepsTheRemoval()
+{
+    QTemporaryDir dir;
+    const QString path = dir.filePath(QStringLiteral("a.json"));
+    const QString bak = path + QStringLiteral(".bak");
+    QVERIFY(BackgroundFileWriter::saveFile(path, "old"));
+    QVERIFY(BackgroundFileWriter::saveFile(bak, "older"));
+    std::binary_semaphore started{0}, go{0};
+    BackgroundFileWriter writer;
+    writer.write(dir.filePath(QStringLiteral("first")), "x", [&](const QString&, const QByteArray&) {
+        started.release();
+        go.acquire();
+        return true;
+    });
+    started.acquire();   // the worker is held: both below stay queued
+    writer.removeWithBak(path);
+    writer.write(path, "new", {});
+    QCOMPARE(writer.pending(path), std::optional<QByteArray>("new"));
+    go.release();
+    writer.flush();
+    QFile f(path);
+    QVERIFY(f.open(QIODevice::ReadOnly));
+    QCOMPARE(f.readAll(), QByteArray("new"));
+    QVERIFY(!QFile::exists(bak));
+}
 
 void tst_StallWatchdog::runningLoop_noReport()
 {
@@ -98,6 +175,52 @@ void tst_StallWatchdog::blockedLoop_reportedOnceWithStack()
 #if (!defined(Q_OS_WIN) && __has_include(<execinfo.h>)) || (defined(Q_OS_WIN) && (defined(_M_X64) || defined(_M_ARM64)))
     QVERIFY2(text.contains("#2 "), text.constData());   // frames past the top one
 #endif
+}
+
+void tst_StallWatchdog::named_ownFilesLeaveCoreReports()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    // a full set of core reports: the GUI's pruning must not touch them
+    for (int i = 0; i < StallWatchdog::kKeptReports; ++i) {
+        QFile f(dir.filePath(QStringLiteral("stall-2026010%1-000000.stall").arg(i)));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+    }
+    StallWatchdog watchdog(dir.path(), 400ms, StallWatchdog::kDefaultSleepGap, QStringLiteral("GUI"));
+    runLoopFor(300ms);
+    blockFor(1000ms);
+    runLoopFor(300ms);
+    QCOMPARE(watchdog.stallCount(), 1);
+
+    const QFileInfo report(watchdog.lastReportPath());
+    QVERIFY2(report.fileName().startsWith(QStringLiteral("gui-stall-")), qPrintable(report.fileName()));
+    QFile f(report.absoluteFilePath());
+    QVERIFY(f.open(QIODevice::ReadOnly));
+    QVERIFY(f.readAll().startsWith("eMule Qt gui v"));
+    QCOMPARE(QDir(dir.path()).entryList({QStringLiteral("stall-*.stall")}, QDir::Files).size(),
+             StallWatchdog::kKeptReports);
+}
+
+void tst_StallWatchdog::phase_namedAndReportedEachLimit()
+{
+    // the core start runs before the loop: a long one may stall in several places
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    StallWatchdog watchdog(dir.path(), 400ms);
+    watchdog.setPhase(QStringLiteral("core start"));
+    blockFor(2000ms);
+    watchdog.setPhase({});
+    runLoopFor(500ms);
+    QVERIFY2(watchdog.stallCount() >= 3, QByteArray::number(watchdog.stallCount()).constData());
+    QFile f(watchdog.lastReportPath());
+    QVERIFY(f.open(QIODevice::ReadOnly));
+    QVERIFY(f.readAll().contains("During: core start"));
+
+    // outside a phase: one report per stall, as before
+    const int before = watchdog.stallCount();
+    blockFor(2000ms);
+    runLoopFor(500ms);
+    QCOMPARE(watchdog.stallCount(), before + 1);
 }
 
 void tst_StallWatchdog::systemSleep_notAStall()

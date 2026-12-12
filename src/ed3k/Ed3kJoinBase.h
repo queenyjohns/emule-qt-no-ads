@@ -39,6 +39,10 @@
 
 class QLoggingCategory;
 
+namespace eMule {
+class BlockFileWriter;
+}
+
 namespace eMule::ed3k {
 
 namespace ffi = ::ed3k;
@@ -79,6 +83,8 @@ public:
     [[nodiscard]] std::size_t deletedCount() const { return deletedRows().size(); }
     /// Kad searches (sources, claims) on/off; tests switch them off.
     void setSearchEnabled(bool on) { m_searchEnabled = on; }
+    /// Block writes on a writer thread (the daemon); off: inline (tests).
+    void setBackgroundWrites(bool on) { m_backgroundWrites = on; }
     /// Sources of a download are searched again every @p everyMs while no stream holds a
     /// slot, and when its last stream closed, at most once per @p minGapMs. Tests shorten it.
     void setSourceResearch(int everyMs, int minGapMs);
@@ -230,6 +236,8 @@ protected:
     [[nodiscard]] bool sharedElsewhere(const ffi::Root& root) const { return m_sharedElsewhere && m_sharedElsewhere(root); }
     /// #224: blocks of a local copy per background read
     static constexpr std::size_t kCopyBatch = 16;
+    /// bytes queued for a slow disk above which no more are asked for
+    static constexpr std::uint64_t kWritesMax = 32ULL * 1024 * 1024;
     static constexpr int kCopyWaitMs = 200;   ///< writesBehind(): next local copy batch after this
     /// Largest set manifest (file-set.md §2.1)
     static constexpr std::uint64_t kManifestMax = 4ULL * 1024 * 1024;
@@ -265,6 +273,7 @@ protected:
         /// #224: blocks read from a local copy (copyLocal); network requests wait meanwhile
         bool copying = false;
         bool copied = false;   ///< the local copy was read through once
+        bool writeWait = false;   ///< requests held back: the disk is behind (writesBehind)
         int copiedBlocks = 0;
         /// stream → when it got its slot and the bytes of the last seconds (endgame trim)
         struct StreamRate {
@@ -312,6 +321,8 @@ protected:
 
     /// Block offsets of a file download still wanted (outstanding ones are skipped here).
     [[nodiscard]] virtual std::vector<std::uint64_t> wantedBlocks(const Download& d) const = 0;
+    /// A block wanted but not asked for now: what is on disk of it is being checked.
+    [[nodiscard]] virtual bool heldBack(const Download& d, std::uint64_t offset) const { Q_UNUSED(d) Q_UNUSED(offset) return false; }
     /// Name of a file download, shown on its Kad source lookups; empty: none.
     [[nodiscard]] virtual QString downloadName(const ffi::Root& root, const Download& d) const
     {
@@ -335,8 +346,9 @@ protected:
     /// #224: the local copy of @p d was read through, @p blocks taken; the network asks for the
     /// rest after this (the download may be gone already: complete).
     virtual void onLocalCopyDone(const Download& d, int blocks) { Q_UNUSED(d) Q_UNUSED(blocks) }
-    /// Writes of @p d's blocks queued past what the disk keeps up with: the local copy waits.
-    [[nodiscard]] virtual bool writesBehind(const Download& d) const { Q_UNUSED(d) return false; }
+    /// Writes of @p d's blocks queued past what the disk keeps up with: the local copy and
+    /// new block requests wait. Default: the base's writer (writeBlockData).
+    [[nodiscard]] virtual bool writesBehind(const Download& d) const { Q_UNUSED(d) return blockWritesBehind(); }
     /// Where the bytes of a shared member to serve are (read on a worker); nullopt: not
     /// servable (not verified, gone).
     [[nodiscard]] virtual std::optional<FileRead> sharedRead(const Shared& s, std::uint64_t offset, std::uint32_t len) const = 0;
@@ -414,6 +426,8 @@ protected:
     virtual void onHideChanged(bool hiding) { Q_UNUSED(hiding) }
     [[nodiscard]] virtual bool hasOwner(const QString& owner) const = 0;
     virtual void saveOwner(const QString& owner) = 0;
+    /// true: saveOwner writes every owner's state (one file); saveDirty calls it once a pass
+    [[nodiscard]] virtual bool savesAllOwners() const { return false; }
 
     // -- ed3k downloads ----------------------------------------------------
 
@@ -601,8 +615,9 @@ protected:
                                 std::shared_ptr<std::atomic<int>> permille = {});
 
     /// "Move to" (#187): the part file @p src to @p dst on a worker (rename, else a copy
-    /// that fits; the source then goes). @p done on this thread, empty = moved; not at all
-    /// once stopped or destroyed. The caller writes its .met beside the new place.
+    /// that fits; the source then goes). @p done on this thread, empty = moved; also after a
+    /// stop (the move is not cut short: the caller must learn where the file is), not at all
+    /// once destroyed. The caller writes its .met beside the new place.
     /// @p permille: the copy so far, 0-1000.
     void relocateInBackground(const QString& src, const QString& dst, std::uint64_t dataSize,
                               std::function<void(QString error)> done,
@@ -625,6 +640,23 @@ protected:
     /// Looks at @p paths (the first there counts) on a worker of their drive; @p done on this
     /// thread, not at all once stopped or destroyed.
     void statInBackground(const QStringList& paths, std::function<void(FileStat)> done);
+
+    // -- block writes --------------------------------------------------------
+
+    /// @p data into @p path at @p offset; @p done(error) on this thread, empty: written.
+    /// Inline unless setBackgroundWrites(): then on the join's writer thread in call order,
+    /// @p done later (not at all once destroyed). @p makeFolder: the folder made if missing.
+    void writeBlockData(const QString& path, std::uint64_t offset, std::span<const std::byte> data, bool makeFolder,
+                        std::function<void(const QString& error)> done);
+    /// Drops the writes queued for @p path, waits for one in progress (the file moves or goes next).
+    void discardBlockWrites(const QString& path);
+    /// Drops the writes queued for @p path and removes the file; with background writes on the
+    /// writer thread, no wait for a stalled disk.
+    void removeBlockFile(const QString& path);
+    /// More than kWritesMax queued for the disk.
+    [[nodiscard]] bool blockWritesBehind() const;
+    /// @p then once what is queued for @p path now landed; false: nothing queued, no call.
+    bool whenBlocksWritten(const QString& path, std::function<void()> then);
 
     // -- §4.2 set searches (alias.md §4) ---------------------------------
 
@@ -953,6 +985,8 @@ private:
     std::map<ffi::Root, ffi::FileInfo> m_publishInfo;
     std::set<ffi::Root> m_declinedOut;
     bool m_keepPublishInfo = true;
+    bool m_backgroundWrites = false;
+    std::unique_ptr<BlockFileWriter> m_blockWriter;   ///< made on first background write
 };
 
 } // namespace eMule::ed3k

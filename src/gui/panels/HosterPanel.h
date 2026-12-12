@@ -22,6 +22,8 @@
 #include <QSet>
 #include <QWidget>
 
+#include "utils/SortHold.h"
+
 class QAction;
 class QCheckBox;
 class QDragEnterEvent;
@@ -31,6 +33,7 @@ class QInputDialog;
 class QLabel;
 class QMimeData;
 class QTabWidget;
+class QTimer;
 class QTreeWidget;
 class QTreeWidgetItem;
 
@@ -138,6 +141,8 @@ private:
     QTreeWidgetItem* packageRow(qint64 id, const QString& name);
     /// Sums the children of package @p id into its row; drops the row once empty.
     void updatePackage(qint64 id);
+    /// Package rows the bulk fill touched: summed once
+    void updateBulkPackages();
     void showContextMenu(const QPoint& pos);
     void act(const QString& op);
     void onPuzzle(const Ipc::IpcMessage& msg);
@@ -182,6 +187,11 @@ private:
     /// A package row shows while one of its items does.
     static void syncPackageVisibility(QTreeWidgetItem* row);
     void updateFilterCounts();
+    /// What the pushes left to sum: the packages of m_bulkPackages, the counts, the proxy line.
+    void updateSummaries();
+    /// Sorted by Progress, Speed or Status: a push may move its row. One sort per burst then
+    /// (m_sortHold); per row the tree lays out again each time.
+    [[nodiscard]] bool sortedByLiveColumn() const;
     /// The favicon and server flag of @p host in @p row's Hoster column (none: empty host).
     void setHosterIcon(QTreeWidgetItem* row, const QString& host, bool force = false);
     /// Composes them again for rows of @p host (all: empty), when one came or flags toggled.
@@ -205,6 +215,9 @@ private:
     int m_textColumn = 0;
     PanelPoller* m_sourcePoller = nullptr;
     bool m_bulkFill = false;   ///< refresh() fills: counts once at the end
+    QSet<qint64> m_bulkPackages;   ///< packages to sum after the bulk fill, or by m_summaryTimer
+    QTimer* m_summaryTimer = nullptr;   ///< after live pushes: packages, counts, proxy line, once per loop turn
+    SortHold m_sortHold;   ///< rows added: one sort per loop turn, not per row
     QAction* m_addAction = nullptr;
     QList<QPointer<HosterPuzzleDialog>> m_puzzleDialogs;   ///< open ones, for "Skip hoster"
     bool m_enabled = false;

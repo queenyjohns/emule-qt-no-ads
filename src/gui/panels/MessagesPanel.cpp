@@ -85,6 +85,19 @@ public:
     quint64 id;
 };
 
+/// zero-width spaces every 8 chars so a word-wrapped label can break a long key
+QString breakableHash(const QString& hash)
+{
+    QString out;
+    out.reserve(hash.size() + hash.size() / 8);
+    for (qsizetype i = 0; i < hash.size(); ++i) {
+        if (i > 0 && i % 8 == 0)
+            out += QChar(0x200B);
+        out += hash[i];
+    }
+    return out;
+}
+
 } // namespace
 
 MessagesPanel::MessagesPanel(QWidget* parent)
@@ -167,6 +180,11 @@ void MessagesPanel::showFirstUnread()
 void MessagesPanel::showEvent(QShowEvent* event)
 {
     QWidget::showEvent(event);
+    if (m_splitDefaultPending && m_splitter->width() > 0) {
+        m_splitDefaultPending = false;
+        const int w = m_splitter->width();
+        m_splitter->setSizes({w / 4, w - w / 4});
+    }
     // The session on screen counts as read once the panel is (ChatSelector::ShowChat)
     if (!m_activeFriendHash.isEmpty())
         setNotify(m_activeFriendHash, false);
@@ -404,7 +422,9 @@ void MessagesPanel::setupUi()
         auto* lbl = new QLabel(label, infoGroup);
         lbl->setStyleSheet(QStringLiteral("font-weight: bold;"));
         auto* val = new QLabel(QStringLiteral("-"), infoGroup);
-        row->addWidget(lbl);
+        val->setWordWrap(true);   // long ed3k keys must not pin the splitter
+        val->setMinimumWidth(0);
+        row->addWidget(lbl, 0, Qt::AlignTop);
         row->addWidget(val, 1);
         infoLayout->addLayout(row);
         return val;
@@ -496,7 +516,7 @@ void MessagesPanel::setupUi()
     m_splitter->setStretchFactor(0, 1);
     m_splitter->setStretchFactor(1, 3);
 
-    theUiState.bindMessagesSplitter(m_splitter);
+    m_splitDefaultPending = !theUiState.bindMessagesSplitter(m_splitter);
 
     // --- Context menu ---
     m_contextMenu = new QMenu(this);
@@ -635,7 +655,7 @@ void MessagesPanel::updateInfoSection(int row)
         // no client behind an ed3k friend: its key and how far the friendship is
         m_infoShownHash = r->hash;
         m_infoName->setText(r->name.isEmpty() ? unknown : r->name);
-        m_infoHash->setText(r->id);
+        m_infoHash->setText(breakableHash(r->id));
         m_infoSoftware->setText(QStringLiteral("ed3k"));
         m_infoIdent->setText(r->asking ? tr("Request pending")
                              : r->mutual ? tr("Successful")
@@ -649,7 +669,7 @@ void MessagesPanel::updateInfoSection(int row)
     const bool sameFriend = m_infoShownHash == r->hash;
     m_infoShownHash = r->hash;
     m_infoName->setText(r->name.isEmpty() ? unknown : r->name);
-    m_infoHash->setText(r->hash.isEmpty() ? unknown : r->hash);
+    m_infoHash->setText(r->hash.isEmpty() ? unknown : breakableHash(r->hash));
     if (!sameFriend) {
         for (QLabel* label : {m_infoSoftware, m_infoIdent, m_infoUploaded, m_infoDownloaded})
             label->setText(unknown);
@@ -783,14 +803,31 @@ void MessagesPanel::updateChatDisplay()
     const int scrollValue = m_chatBrowser->verticalScrollBar()->value();
     m_displayedFriendHash = m_activeFriendHash;
 
-    m_chatBrowser->clear();
+    const QList<ChatMsg> msgs = m_chatHistory.value(m_activeFriendHash);
+    // Only new messages at the end: add those. An edit, a deletion, another chat, other
+    // colours: all again. was: always all, links and smileys of a long chat per message
+    const size_t look = qHash(m_activeFriendHash, qHash(roleColorName(TextRole::Info),
+        size_t(thePrefs.showSmileys()) | size_t(thePrefs.chatWebLinks()) << 1 | size_t(isDarkScheme()) << 2));
+    QList<size_t> hashes;
+    hashes.reserve(msgs.size());
+    for (const auto& msg : msgs)
+        hashes.append(qHashMulti(look, msg.text, msg.sender, msg.timestamp, msg.outgoing, msg.system, msg.edited,
+                                 msg.retracted, msg.id, msg.image.cacheKey()));
+    const bool append = !m_displayedMsgs.isEmpty() && m_displayedMsgs.size() <= hashes.size()
+                        && std::equal(m_displayedMsgs.cbegin(), m_displayedMsgs.cend(), hashes.cbegin());
+    const qsizetype first = append ? m_displayedMsgs.size() : 0;
+    m_displayedMsgs = hashes;
+    if (!append)
+        m_chatBrowser->clear();
 
     if (m_activeFriendHash.isEmpty())
         return;
 
-    const auto& msgs = m_chatHistory.value(m_activeFriendHash);
     int imageNo = 0;
-    for (const auto& msg : msgs) {
+    for (qsizetype i = 0; i < first; ++i)
+        imageNo += msgs[i].system && !msgs[i].image.isNull() ? 1 : 0;
+    for (qsizetype n = first; n < msgs.size(); ++n) {
+        const ChatMsg& msg = msgs[n];
         const QString ts = QDateTime::fromSecsSinceEpoch(msg.timestamp)
                                .toString(QStringLiteral("HH:mm:ss"));
         if (msg.system) {

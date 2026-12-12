@@ -147,6 +147,7 @@ QCborMap proxyCacheToCbor()
                     {QStringLiteral("held"), qint64(std::min(b->held(), b->size))},
                     {QStringLiteral("fetching"), s_proxy->isFetching(b->linkId, b->size)},
                     {QStringLiteral("served"), s_proxy->isServed(b->linkId, b->size)},
+                    {QStringLiteral("error"), s_proxy->fetchError(b->linkId, b->size)},
                 });
             }
         }
@@ -159,14 +160,17 @@ QCborMap proxyCacheToCbor()
                     {QStringLiteral("rows"), rows}};
 }
 
-void connectPushes(ed3k::Ed3kProxy& proxy, std::function<void(const IpcMessage&)> broadcast)
+void connectPushes(ed3k::Ed3kProxy& proxy, std::function<void(const IpcMessage&)> broadcast,
+                   std::function<bool()> wanted)
 {
 #ifdef EMULE_HAVE_ED3K
     // a fetch commits pieces in bursts: one push per 500 ms
     auto* timer = new QTimer(&proxy);
     timer->setSingleShot(true);
     timer->setInterval(500);
-    QObject::connect(timer, &QTimer::timeout, &proxy, [broadcast] {
+    QObject::connect(timer, &QTimer::timeout, &proxy, [broadcast, wanted] {
+        if (!wanted())
+            return;
         IpcMessage m(IpcMsgType::PushProxyCache, 0);
         m.append(proxyCacheToCbor());
         broadcast(m);
@@ -178,6 +182,7 @@ void connectPushes(ed3k::Ed3kProxy& proxy, std::function<void(const IpcMessage&)
 #else
     (void)proxy;
     (void)broadcast;
+    (void)wanted;
 #endif
 }
 

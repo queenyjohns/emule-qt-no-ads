@@ -59,6 +59,12 @@ public:
     /// earns a slot. Returns false when the shared admission gates reject the client.
     bool addRestoredClient(UpDownClient* client);
 
+    /// A client that held an upload slot when the store was saved: granted a slot again at
+    /// once (dial + OP_ACCEPTUPLOADREQ, the normal grant), outside the slot count, with the
+    /// slot time and payload it had used carried over. A dial that cannot start leaves it a
+    /// plain waiter. Returns false when the admission gates reject the client.
+    bool addRestoredSlot(UpDownClient* client, uint32 carryMs, uint64 carryPayload);
+
     /// One-shot load once we are online, then a self-throttled periodic save.
     /// Driven from CoreSession::onTimer()'s 1 s branch, like the clients.met/server.met
     /// autosaves. See transfer/UploadQueueStore.h for the policy.
@@ -393,6 +399,8 @@ private:
     uint32 m_failedUpCount = 0;
     uint32 m_totalUploadTime = 0;   // seconds, successful sessions only
     uint64 m_lastStartUpload = 0;
+    uint64 m_noCandidateUntil = 0;         ///< nobody waiting could take a slot: no scan until then
+    std::size_t m_noCandidateWaiting = 0;  ///< ... with that many waiting
     uint64 m_lastWaiterPurge = 0;   // purgeStaleWaiters() timer
 
     /// Best score on the waiting list, refreshed by updateMaxClientScore() and read only by

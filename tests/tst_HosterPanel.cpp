@@ -4,6 +4,8 @@
 ///
 /// No daemon: items go in as the IpcClient's push signals, as the core would send them.
 
+#include "TestHelpers.h"
+
 #include "app/IpcClient.h"
 #include "app/UiState.h"
 #include "prefs/Preferences.h"
@@ -26,6 +28,7 @@
 #include <QDialog>
 #include <QDir>
 #include <QDragEnterEvent>
+#include <QElapsedTimer>
 #include <QInputDialog>
 #include <QKeyEvent>
 #include <QLineEdit>
@@ -35,6 +38,7 @@
 #include <QMimeData>
 #include <QPushButton>
 #include <QRadioButton>
+#include <QSignalSpy>
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTemporaryDir>
@@ -65,11 +69,17 @@ QCborMap item(qint64 id, const QString& name, qint64 pkg, const QString& package
                     {QStringLiteral("package"), package}};
 }
 
-void push(IpcClient& ipc, const QCborMap& it)
+void emitItem(IpcClient& ipc, const QCborMap& it)
 {
     IpcMessage msg(IpcMsgType::PushHosterItem, 0);
     msg.append(it);
     emit ipc.hosterItemChanged(msg);
+}
+
+void push(IpcClient& ipc, const QCborMap& it)
+{
+    emitItem(ipc, it);
+    QCoreApplication::processEvents();   // packages and counts are summed when the loop turns
 }
 
 void pushRemoved(IpcClient& ipc, qint64 id)
@@ -77,6 +87,7 @@ void pushRemoved(IpcClient& ipc, qint64 id)
     IpcMessage msg(IpcMsgType::PushHosterItemRemoved, 0);
     msg.append(id);
     emit ipc.hosterItemRemoved(msg);
+    QCoreApplication::processEvents();
 }
 
 /// The core's ed3k status with these "hoster" switches.
@@ -172,7 +183,7 @@ private slots:
         QVERIFY(menuEnabled(own) > 0);
         pushRemoved(ipc, base + 2);
         pushRemoved(ipc, base + 1);
-        QCOMPARE(tree->topLevelItemCount(), 1);
+        QTRY_COMPARE(tree->topLevelItemCount(), 1);   // the summary is paced: up to 0.5 s
     }
 
     // "Show proxy downloads" (ext controls): blobs as read-only rows; one a node's row names shows there only
@@ -221,6 +232,26 @@ private slots:
         QCOMPARE(status.value(u"a.mkv"_s), u"Fetching for the node"_s);
         QCOMPARE(status.value(u"b.mkv"_s), u"Partial, nobody asking"_s);
         QCOMPARE(status.value(u"c.mkv"_s), u"Complete"_s);
+
+        // idle isn't paused: nothing to resume. A failed fetch tells why and counts as an error
+        const auto hasButton = [&panel](const QString& text) {
+            const auto buttons = panel.findChildren<QAbstractButton*>();
+            return std::ranges::any_of(buttons, [&](const QAbstractButton* b) { return b->text() == text; });
+        };
+        QVERIFY(hasButton(u"Paused (0)"_s));
+        QCborMap failed = blob(u"bb"_s, u"b.mkv"_s, false, false, false);
+        failed.insert(u"error"_s, u"captcha"_s);
+        failed.insert(u"held"_s, 0);
+        QCborMap empty = blob(u"ee"_s, u"e.mkv"_s, false, false, false);
+        empty.insert(u"held"_s, 0);
+        pushCache(QCborArray{failed, empty, rows.at(2)});
+        status.clear();
+        for (int i = 0; i < pkg->childCount(); ++i)
+            status.insert(pkg->child(i)->text(0), pkg->child(i)->text(5));
+        QCOMPARE(status.value(u"b.mkv"_s), u"Failed: captcha not solved"_s);
+        QCOMPARE(status.value(u"e.mkv"_s), u"Nothing fetched, nobody asking"_s);
+        QVERIFY(hasButton(u"Paused (0)"_s));
+        QVERIFY(hasButton(u"Error (1)"_s));
 
         pushCache(QCborArray{rows.at(2)});   // a and b evicted
         QCOMPARE(tree->topLevelItem(0)->childCount(), 1);
@@ -406,6 +437,100 @@ private slots:
         QCOMPARE(tree->topLevelItemCount(), 2);
         for (int i = 0; i < tree->topLevelItemCount(); ++i)
             QCOMPARE(tree->topLevelItem(i)->childCount(), 0);
+    }
+
+    /// Thousands of new rows in a burst (link checks at start) sort once, not per row: the GUI hung
+    void aBurstOfNewRowsSortsOnce()
+    {
+        theUiState.setHosterFilter(0);
+        IpcClient ipc;
+        HosterPanel panel;
+        panel.setIpcClient(&ipc);
+        auto* tree = panel.findChild<QTreeWidget*>(QStringLiteral("hosterList"));
+        QVERIFY(tree);
+        tree->sortByColumn(0, Qt::AscendingOrder);
+        constexpr int kRows = 3000;
+        QElapsedTimer timer;
+        timer.start();
+        for (int i = 1; i <= kRows; ++i)
+            emitItem(ipc, item(i, QStringLiteral("file %1.rar").arg((i * 7919) % 10007, 5, 10, QLatin1Char('0')), 7,
+                           QStringLiteral("Release")));
+        QCoreApplication::processEvents();
+        QVERIFY2(timer.elapsed() < 10000, qPrintable(QStringLiteral("%1 ms").arg(timer.elapsed())));
+        QVERIFY(tree->isSortingEnabled());
+        QCOMPARE(tree->topLevelItemCount(), 1);
+        QTreeWidgetItem* pkg = tree->topLevelItem(0);
+        QCOMPARE(pkg->childCount(), kRows);
+        for (int i = 1; i < kRows; ++i)
+            QVERIFY(pkg->child(i - 1)->text(0) <= pkg->child(i)->text(0));
+        QCOMPARE(pkg->text(1), formatByteSize(100 * kRows));
+    }
+
+    /// The same when every row comes in a loop turn of its own, as over a socket: totals, counts
+    /// and the sort went over all rows per turn
+    void rowsOfManyLoopTurnsAreSummedTogether()
+    {
+        theUiState.setHosterFilter(0);
+        IpcClient ipc;
+        HosterPanel panel;
+        panel.setIpcClient(&ipc);
+        auto* tree = panel.findChild<QTreeWidget*>(QStringLiteral("hosterList"));
+        QVERIFY(tree);
+        tree->sortByColumn(0, Qt::AscendingOrder);
+        constexpr int kRows = 3000;
+        QElapsedTimer timer;
+        timer.start();
+        for (int i = 1; i <= kRows; ++i) {
+            emitItem(ipc, item(i, QStringLiteral("file %1.rar").arg((i * 7919) % 10007, 5, 10, QLatin1Char('0')), 7,
+                               QStringLiteral("Release")));
+            QCoreApplication::processEvents();
+        }
+        qInfo("%lld ms", static_cast<long long>(timer.elapsed()));
+        QVERIFY2(timer.elapsed() < eMule::testing::timeLimitMs(3000), qPrintable(QStringLiteral("%1 ms").arg(timer.elapsed())));
+        QTRY_VERIFY(tree->isSortingEnabled());
+        QTreeWidgetItem* pkg = tree->topLevelItem(0);
+        QTRY_COMPARE(pkg->text(1), formatByteSize(100 * kRows));
+        for (int i = 1; i < kRows; ++i)
+            QVERIFY(pkg->child(i - 1)->text(0) <= pkg->child(i)->text(0));
+    }
+
+    /// Sorted by a live column: progress pushes sort a burst once, not the tree per push
+    void progressPushesSortTogether()
+    {
+        theUiState.setHosterFilter(0);
+        IpcClient ipc;
+        HosterPanel panel;
+        panel.setIpcClient(&ipc);
+        auto* tree = panel.findChild<QTreeWidget*>(QStringLiteral("hosterList"));
+        QVERIFY(tree);
+        constexpr int kRows = 500;
+        const auto withSpeed = [](int i, int round) {
+            QCborMap m = item(i, QStringLiteral("file %1.rar").arg(i), 0, {});
+            m[QStringLiteral("speed")] = qint64((i * 7919LL * round) % 10007);
+            return m;
+        };
+        for (int i = 1; i <= kRows; ++i)
+            emitItem(ipc, withSpeed(i, 1));
+        tree->sortByColumn(3, Qt::AscendingOrder);
+        QTRY_VERIFY(tree->isSortingEnabled());
+        QSignalSpy sorts(tree->model(), &QAbstractItemModel::layoutChanged);
+        for (int i = 1; i <= kRows; ++i)
+            emitItem(ipc, withSpeed(i, 2));
+        QCoreApplication::processEvents();
+        QTRY_VERIFY(tree->isSortingEnabled());
+        QVERIFY2(sorts.count() <= 2, qPrintable(QString::number(sorts.count())));
+        for (int i = 1; i < kRows; ++i)
+            QVERIFY(tree->topLevelItem(i - 1)->data(3, Qt::UserRole).toLongLong()
+                    <= tree->topLevelItem(i)->data(3, Qt::UserRole).toLongLong());
+
+        // sorted by name: nothing moves, nothing sorts
+        tree->sortByColumn(0, Qt::AscendingOrder);
+        sorts.clear();
+        for (int i = 1; i <= kRows; ++i)
+            emitItem(ipc, withSpeed(i, 3));
+        QVERIFY(tree->isSortingEnabled());
+        QCoreApplication::processEvents();
+        QCOMPARE(sorts.count(), 0);
     }
 
     /// The status filter row hides rows of other states; a package shows while an item does

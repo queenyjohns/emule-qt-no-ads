@@ -3,6 +3,7 @@
 
 #include "pch.h"
 #include "panels/HosterPanel.h"
+#include "panels/Ed3kProxyCacheView.h"
 #include "dialogs/AddLinksDialog.h"
 #include "dialogs/ArchiveContentsDialog.h"
 #include "dialogs/FitDialog.h"
@@ -45,6 +46,7 @@
 #include <QCborArray>
 #include <QCheckBox>
 #include <QClipboard>
+#include <QElapsedTimer>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDialog>
@@ -129,6 +131,12 @@ bool previewable(const QCborMap& it)
            || it.value(QStringLiteral("verified")).toBool();
 }
 
+/// A proxy row (a node's link, or a cached blob) nobody asks for: not paused, nothing to resume.
+bool servedIdle(const QCborMap& it)
+{
+    return it.value(QStringLiteral("served")).toBool() && it.value(QStringLiteral("state")).toInteger() == kStatePaused;
+}
+
 /// The filter row's buttons. Persisted in UiState: append only.
 enum Filter : int { FilterAll, FilterDownloading, FilterComplete, FilterPaused, FilterActive, FilterError, FilterCount };
 
@@ -151,7 +159,7 @@ bool matchesFilter(const QCborMap& it, int filter)
     case FilterComplete:
         return state == kStateComplete;
     case FilterPaused:
-        return state == kStatePaused;
+        return state == kStatePaused && !servedIdle(it);
     case FilterActive:
         return it.value(QStringLiteral("speed")).toInteger() > 0;
     case FilterError:
@@ -193,8 +201,17 @@ QString servedStateText(int state)
     case 3: return HosterPanel::tr("Complete");
     case 4: return HosterPanel::tr("Node stopped asking");
     case 5: return HosterPanel::tr("Partial, nobody asking");
+    case 6: return HosterPanel::tr("Nothing fetched, nobody asking");
     default: return {};
     }
+}
+
+/// Status of a proxy row: why its last fetch failed, else where it stands
+QString servedStatusText(const QCborMap& it)
+{
+    const QString error = Ed3kProxyCacheView::fetchErrorText(it.value(QStringLiteral("servedError")).toString());
+    return error.isEmpty() ? servedStateText(int(it.value(QStringLiteral("servedState")).toInteger()))
+                           : HosterPanel::tr("Failed") + QStringLiteral(": ") + error;
 }
 
 /// Reason::HosterStep: what the resolver does before bytes flow
@@ -318,12 +335,23 @@ QByteArray linearBar(const QList<std::pair<qint64, qint64>>& parts)
     if (total <= 0)
         return {};
     QByteArray bar(kBarBuckets, '\0');
+    // parts before this one end in front of the bucket: one pass over a package of thousands
+    qsizetype first = 0;
+    double firstOffset = 0;
     for (int b = 0; b < kBarBuckets; ++b) {
         const double from = double(total) * b / kBarBuckets;
         const double to = double(total) * (b + 1) / kBarBuckets;
+        while (first < parts.size()) {
+            const double next = firstOffset + double(std::max<qint64>(parts[first].first, 0));
+            if (next > from)
+                break;
+            firstOffset = next;
+            ++first;
+        }
         double have = 0;
-        double offset = 0;
-        for (const auto& [size, done] : parts) {
+        double offset = firstOffset;
+        for (qsizetype i = first; i < parts.size() && offset < to; ++i) {
+            const auto& [size, done] = parts[i];
             const double end = offset + double(std::clamp<qint64>(done, 0, std::max<qint64>(size, 0)));
             have += std::max(0.0, std::min(to, end) - std::max(from, offset));
             offset += double(std::max<qint64>(size, 0));
@@ -502,6 +530,11 @@ HosterPanel::HosterPanel(QWidget* parent)
     m_tree->setUniformRowHeights(true);
     m_tree->setSortingEnabled(true);
     m_tree->sortByColumn(ColName, Qt::AscendingOrder);
+    m_sortHold.setView(m_tree);
+    m_summaryTimer = new QTimer(this);
+    m_summaryTimer->setSingleShot(true);
+    m_summaryTimer->setInterval(0);
+    connect(m_summaryTimer, &QTimer::timeout, this, &HosterPanel::updateSummaries);
     m_tree->setSelectionMode(QAbstractItemView::ExtendedSelection);
     m_tree->setContextMenuPolicy(Qt::CustomContextMenu);
     layout->addWidget(m_tree, 1);
@@ -579,6 +612,14 @@ void HosterPanel::setIpcClient(IpcClient* ipc)
     // the ed3k sources of joined items change without a push
     m_sourcePoller = new PanelPoller(this, [this] { pollSources(); });
     m_sourcePoller->setInterval(2000);
+    // the cache's and the uploads' lists are pushed only while this panel is on screen
+    m_sourcePoller->setOnScreenHook([this, hold = m_ipc->pushGroupHold(Ipc::PushGroupHoster)](bool on) {
+        hold(on);
+#ifdef EMULE_HAVE_HOSTER_UPLOAD
+        if (on)
+            m_uploads->refresh();   // its tab shows the count
+#endif
+    });
     m_sourcePoller->setEnabled(m_ipc->isConnected());
     connect(m_ipc, &IpcClient::connected, this, [this] { m_sourcePoller->setEnabled(true); });
     connect(m_ipc, &IpcClient::disconnected, this, [this] { m_sourcePoller->setEnabled(false); });
@@ -886,17 +927,20 @@ void HosterPanel::refresh()
         if (!r.fieldBool(0))
             return;
         const QCborMap res = r.fieldMap(1);
+        m_sortHold.hold();   // per row it sorted all rows: the GUI hung for minutes
         m_tree->clear();
         m_rows.clear();
         m_packages.clear();
         m_items.clear();
         m_bulkFill = true;
+        m_bulkPackages.clear();
         for (const QCborValue& v : res.value(QStringLiteral("items")).toArray())
             upsert(v.toMap());
         // cleared with the rest: made again
         m_cacheIds.clear();
         m_cacheAt.clear();
         applyProxyCache(m_cacheRows);
+        updateBulkPackages();
         m_bulkFill = false;
         updateProxyFeedback();
         updateFilterCounts();
@@ -928,6 +972,8 @@ void HosterPanel::applySources(const QCborMap& sources)
         for (const QCborValue& v : sources.value(it.key()).toArray()) {
             const Ed3kJobSource e = Ed3kJobSource::fromCbor(v.toMap());
             QTreeWidgetItem* child = existing.take(e.key);
+            if (!child || sortedByLiveColumn())
+                m_sortHold.hold();   // else the next child(i) sorts all rows, or each change moves one
             if (!child) {
                 child = new HosterRow(row);
                 child->setData(ColName, kItemIdRole, it.key());
@@ -956,14 +1002,15 @@ void HosterPanel::upsert(const QCborMap& item)
     const qint64 id = item.value(QStringLiteral("id")).toInteger();
     if (id == 0)
         return;
-    const qint64 oldPackage = m_items.value(id).value(QStringLiteral("packageId")).toInteger();
+    const QCborMap old = m_items.value(id);
+    const qint64 oldPackage = old.value(QStringLiteral("packageId")).toInteger();
     // an extraction that just ended wanting a password asks for one (not a refresh's rows)
     const bool askPassword = m_items.contains(id)
-        && m_items.value(id).value(QStringLiteral("reason")).toInteger() != kReasonUnpackPassword
+        && old.value(QStringLiteral("reason")).toInteger() != kReasonUnpackPassword
         && item.value(QStringLiteral("state")).toInteger() == kStateComplete
         && item.value(QStringLiteral("reason")).toInteger() == kReasonUnpackPassword;
     // the proxy download that moved last is the one the bottom bar tells about
-    if (const QCborMap old = m_items.value(id); item.value(QStringLiteral("viaProxy")).toBool() && !m_bulkFill
+    if (item.value(QStringLiteral("viaProxy")).toBool() && !m_bulkFill
         && (!old.value(QStringLiteral("viaProxy")).toBool()
             || old.value(QStringLiteral("state")) != item.value(QStringLiteral("state"))
             || old.value(QStringLiteral("reason")) != item.value(QStringLiteral("reason")))) {
@@ -989,10 +1036,12 @@ void HosterPanel::upsert(const QCborMap& item)
         parent->setIcon(ColName, hoster);
     }
     QTreeWidgetItem* row = m_rows.value(id);
+    if (!row || row->parent() != parent || (sortedByLiveColumn() && old != item))
+        m_sortHold.hold();
     if (row && row->parent() != parent) {
         // moved between packages: take it out, put it back under the new parent
-        if (QTreeWidgetItem* old = row->parent())
-            old->removeChild(row);
+        if (QTreeWidgetItem* from = row->parent())
+            from->removeChild(row);
         else
             m_tree->takeTopLevelItem(m_tree->indexOfTopLevelItem(row));
         if (parent)
@@ -1008,14 +1057,14 @@ void HosterPanel::upsert(const QCborMap& item)
     }
     fillRow(row, item);
     applyFilter(row);
+    // summed once at the end, or when the loop turns (a burst of progress pushes):
+    // per item it went over all the package's items, and all items for the counts
     if (oldPackage != 0 && oldPackage != pkg)
-        updatePackage(oldPackage);
+        m_bulkPackages.insert(oldPackage);
     if (pkg != 0)
-        updatePackage(pkg);
-    if (!m_bulkFill) {
-        updateFilterCounts();
-        updateProxyFeedback();
-    }
+        m_bulkPackages.insert(pkg);
+    if (!m_bulkFill && !m_summaryTimer->isActive())
+        m_summaryTimer->start();
     if (askPassword)
         QMetaObject::invokeMethod(this, [this, id] { promptArchivePassword({id}); }, Qt::QueuedConnection);
 }
@@ -1025,15 +1074,16 @@ void HosterPanel::removeRow(qint64 id)
     const qint64 pkg = m_items.take(id).value(QStringLiteral("packageId")).toInteger();
     delete m_rows.take(id);
     if (pkg != 0)
-        updatePackage(pkg);
-    updateFilterCounts();
-    updateProxyFeedback();
+        m_bulkPackages.insert(pkg);
+    if (!m_summaryTimer->isActive())
+        m_summaryTimer->start();
 }
 
 QTreeWidgetItem* HosterPanel::packageRow(qint64 id, const QString& name)
 {
     if (QTreeWidgetItem* row = m_packages.value(id))
         return row;
+    m_sortHold.hold();
     auto* row = new HosterRow(m_tree);
     row->setData(ColName, kItemIdRole, 0);
     row->setData(ColName, kPackageIdRole, id);
@@ -1159,14 +1209,14 @@ void HosterPanel::fillRow(QTreeWidgetItem* row, const QCborMap& it)
     row->setToolTip(ColStatus, status);
     const bool known = it.value(QStringLiteral("verified")).toBool();
     if (it.value(QStringLiteral("proxyCache")).toBool()) {
-        const QString served = servedStateText(int(it.value(QStringLiteral("servedState")).toInteger()));
+        const QString served = servedStatusText(it);
         row->setText(ColStatus, served);
         row->setToolTip(ColStatus, served);
         row->setText(ColSource, tr("proxy cache"));
         row->setToolTip(ColSource, tr("In the hoster proxy cache, read only (Shared Files, Proxy cache)"));
     } else if (it.value(QStringLiteral("served")).toBool()) {
         // hoster proxy: fetched for an ed3k node, nothing to change here
-        const QString served = servedStateText(int(it.value(QStringLiteral("servedState")).toInteger()));
+        const QString served = servedStatusText(it);
         row->setText(ColStatus, served);
         row->setToolTip(ColStatus, served);
         QString node = it.value(QStringLiteral("nodeName")).toString();
@@ -1966,6 +2016,9 @@ void HosterPanel::applyFilter(QTreeWidgetItem* row)
     };
     const bool hide = !matchesFilter(m_items.value(row->data(ColName, kItemIdRole).toLongLong()), m_filter)
                       || (!m_textTokens.isEmpty() && !textMatches());
+    // only on a change: after a row was added, setHidden/setSelected sort all rows
+    if (hide == row->isHidden())
+        return;
     if (hide)
         row->setSelected(false);
     row->setHidden(hide);
@@ -1976,6 +2029,8 @@ void HosterPanel::syncPackageVisibility(QTreeWidgetItem* row)
     bool shown = false;
     for (int i = 0; i < row->childCount() && !shown; ++i)
         shown = !row->child(i)->isHidden();
+    if (shown != row->isHidden())
+        return;
     if (!shown)
         row->setSelected(false);
     row->setHidden(!shown);
@@ -2060,6 +2115,7 @@ void HosterPanel::applyProxyCache(const QCborArray& rows)
                                                        && held >= prev->first)
             speed = (held - prev->first) * 1000 / (now - prev->second);
         m_cacheAt.insert(id, {held, now});
+        const QString error = whole || fetching ? QString() : m.value(QStringLiteral("error")).toString();
         QString name = m.value(QStringLiteral("name")).toString();
         if (name.isEmpty())
             name = link.left(16);
@@ -2069,11 +2125,15 @@ void HosterPanel::applyProxyCache(const QCborArray& rows)
                         {QStringLiteral("size"), size},
                         {QStringLiteral("done"), held},
                         {QStringLiteral("speed"), speed},
-                        {QStringLiteral("state"), whole ? kStateComplete : fetching ? kStateDownloading : kStatePaused},
+                        {QStringLiteral("state"), whole               ? kStateComplete
+                                                   : fetching          ? kStateDownloading
+                                                   : !error.isEmpty() ? kStateFailed
+                                                                      : kStatePaused},
                         {QStringLiteral("reason"), 0},
                         {QStringLiteral("served"), true},
                         {QStringLiteral("proxyCache"), true},
-                        {QStringLiteral("servedState"), whole ? 3 : fetching ? 1 : 5},
+                        {QStringLiteral("servedState"), whole ? 3 : fetching ? 1 : held > 0 ? 5 : 6},
+                        {QStringLiteral("servedError"), error},
                         {QStringLiteral("packageId"), kCacheBase},
                         {QStringLiteral("package"), tr("Hoster proxy cache")}});
     }
@@ -2088,13 +2148,37 @@ void HosterPanel::applyProxyCache(const QCborArray& rows)
         const qint64 pkg = m_items.take(id).value(QStringLiteral("packageId")).toInteger();
         delete m_rows.take(id);
         if (pkg != 0)
-            updatePackage(pkg);
+            m_bulkPackages.insert(pkg);
     }
     m_bulkFill = bulk;
-    if (!bulk) {
-        updateFilterCounts();
-        updateProxyFeedback();
-    }
+    if (!bulk)
+        updateSummaries();
+}
+
+void HosterPanel::updateSummaries()
+{
+    m_summaryTimer->stop();
+    QElapsedTimer took;
+    took.start();
+    updateBulkPackages();
+    updateFilterCounts();
+    updateProxyFeedback();
+    // pushes that come one per loop turn: a long list is not summed for each
+    m_summaryTimer->setInterval(SortHold::paceMs(took.elapsed()));
+}
+
+bool HosterPanel::sortedByLiveColumn() const
+{
+    const int col = m_tree->sortColumn();
+    return col == ColProgress || col == ColSpeed || col == ColStatus;
+}
+
+void HosterPanel::updateBulkPackages()
+{
+    if (m_bulkPackages.size() > 1 && sortedByLiveColumn())
+        m_sortHold.hold();
+    for (const qint64 id : std::exchange(m_bulkPackages, {}))
+        updatePackage(id);
 }
 
 } // namespace eMule

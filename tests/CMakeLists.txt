@@ -1499,6 +1499,7 @@ if(EMULE_HOSTER_JD)
     emule_add_test(tst_HosterPanel FOLDER "Gui"
         SOURCES tst_HosterPanel.cpp
                 "${CMAKE_SOURCE_DIR}/src/gui/panels/HosterPanel.cpp"
+                "${CMAKE_SOURCE_DIR}/src/gui/panels/Ed3kProxyCacheView.cpp"
                 "${CMAKE_SOURCE_DIR}/src/gui/panels/LinkGrabberPanel.cpp"
                 "${CMAKE_SOURCE_DIR}/src/gui/panels/HosterUploadsPanel.cpp"
                 "${CMAKE_SOURCE_DIR}/src/gui/controls/StatusFilterBar.cpp"
@@ -1654,6 +1655,9 @@ target_link_libraries(tst_OptionsDialogSizing PRIVATE
     eMule::Core eMule::Ipc Qt6::Widgets)
 if(WIN32)
     target_link_libraries(tst_OptionsDialogSizing PRIVATE shell32)  # SHChangeNotify
+    # offscreen finds no fonts by itself here: text is measured far too wide
+    file(TO_CMAKE_PATH "$ENV{SystemRoot}/Fonts" EMULE_WIN_FONTS)
+    set_property(TEST tst_OptionsDialogSizing APPEND PROPERTY ENVIRONMENT "QT_QPA_FONTDIR=${EMULE_WIN_FONTS}")
 endif()
 
 # The Statistics window's Usenet branch, fed a GetUsenetStats reply in wire shape.

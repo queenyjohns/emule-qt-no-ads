@@ -41,12 +41,16 @@
 #include "utils/ArgStr.h"
 
 #include <algorithm>
+#include <cstring>
 
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QDirIterator>
+#include <QCoreApplication>
+#include <QPointer>
 #include <QSet>
+#include <QThreadPool>
 #include <QTimer>
 
 #include <ctime>
@@ -153,6 +157,7 @@ void DownloadQueue::loadPartMet(const QString& metFile, const PartMetPreload* pr
 
     connectPartFileSignals(partFile);
     m_items.push_back(partFile);
+    indexFile(partFile);
     m_visibleDirty = true;
     // "part files are always shared files" — srchybrid/DownloadQueue.cpp:109,127.
     // loadPartFile() has already latched Ready if a part verified, so this
@@ -251,8 +256,8 @@ void DownloadQueue::addDownload(PartFile* file, bool paused)
     addEntity(file, /*skipDupCheck=*/true);
 
     // A new file can be the one that does not fit (srchybrid/DownloadQueue.cpp:314).
-    if (m_diskCheckClock.isValid())
-        checkDiskspace();
+    // On the next tick: a pass walks every file, thousands added at once took minutes.
+    m_diskCheckPending = true;
 }
 
 void DownloadQueue::removeFile(PartFile* file)
@@ -312,6 +317,8 @@ void DownloadQueue::deleteAll()
         delete file;
     }
     m_items.clear();
+    m_byHash.clear();
+    m_unindexed = 0;
     m_candidates = 0;
     m_visibleDirty = true;
     m_localServerReqQueue.clear();
@@ -371,6 +378,13 @@ PartFile* DownloadQueue::fileByID(const uint8* hash) const
     if (!hash)
         return nullptr;
 
+    std::array<uint8, 16> key;
+    std::memcpy(key.data(), hash, key.size());
+    // the hash may have changed since it was listed
+    if (const auto it = m_byHash.find(key); it != m_byHash.end() && md4equ(it->second->fileHash(), hash))
+        return it->second;
+    if (m_unindexed == 0)
+        return nullptr;
     for (auto* file : m_items) {
         if (md4equ(file->fileHash(), hash))
             return file;
@@ -966,14 +980,14 @@ void DownloadQueue::addKadNoteResult(const uint8* fileHash, const uint8* publish
     // A notes result may target an in-progress download or an already-completed file.
     if (PartFile* pf = fileByID(fileHash)) {
         pf->addKadNote(pub, name, comment, rating, now);
-        pf->savePartFile();  // cheap single-file write; survives restart/completion
+        pf->savePartFile();  // queued to the writer, notes in a burst share one write
         return;
     }
 
     if (m_knownFileList) {
         if (KnownFile* kf = m_knownFileList->findKnownFileByID(fileHash)) {
             kf->addKadNote(pub, name, comment, rating, now);
-            m_knownFileList->save();  // persist into known.met
+            m_knownFileList->markDirty();  // known.met with the next timed save, not per note
         }
     }
 }
@@ -1631,10 +1645,13 @@ void DownloadQueue::sortByPriority()
 /// pre-write refusal to catch what happens in between — a failed write calls
 /// checkDiskspace() directly rather than waiting for this.
 static constexpr qint64 kDiskCheckIntervalMs = 60 * 1000;
+/// The same after a download was added.
+static constexpr qint64 kDiskCheckAddedMs = 1000;
 
 void DownloadQueue::checkDiskspaceTimed()
 {
-    if (m_diskCheckClock.isValid() && m_diskCheckClock.elapsed() < kDiskCheckIntervalMs)
+    if (m_diskCheckClock.isValid()
+        && m_diskCheckClock.elapsed() < (m_diskCheckPending ? kDiskCheckAddedMs : kDiskCheckIntervalMs))
         return;
     m_diskCheckClock.start();
     checkDiskspace();
@@ -1642,6 +1659,7 @@ void DownloadQueue::checkDiskspaceTimed()
 
 void DownloadQueue::checkDiskspace()
 {
+    m_diskCheckPending = false;
     // Switched off: nothing may stay parked for a floor that no longer applies.
     if (!thePrefs.checkDiskspace()) {
         int resumed = 0;
@@ -1653,38 +1671,76 @@ void DownloadQueue::checkDiskspace()
         }
         if (resumed > 0)
             logInfo(QStringLiteral("Downloads resumed: disk space check off, %1 file(s)").arg(resumed));
-        m_diskStallLogged = false;
+        m_diskStalled.clear();
         return;
     }
 
+    // One measurement per volume and pass
+    QHash<QString, QString> dirOf;   // volume → a temp dir on it
+    QSet<QString> seenDirs;
+    for (auto* file : m_items) {
+        if (!file || !diskCheckApplies(file) || seenDirs.contains(file->tmpPath()))
+            continue;
+        seenDirs.insert(file->tmpPath());
+        dirOf.tryInsert(volumeKey(file->tmpPath()), file->tmpPath());
+    }
+    if (!m_freeSpaceProbe) {
+        // On a worker: a sleeping or hung disk took seconds here. Each volume is swept
+        // when its own answer is in.
+        for (auto it = dirOf.cbegin(); it != dirOf.cend(); ++it)
+            measureVolume(it.key(), it.value(), /*sweep*/ true);
+        return;
+    }
+    QSet<QString> measured;
+    for (auto it = dirOf.cbegin(); it != dirOf.cend(); ++it) {
+        static_cast<void>(probeFreeSpace(it.value(), /*fresh*/ true));
+        measured.insert(it.key());
+    }
+    sweepDiskspace(measured);
+}
+
+void DownloadQueue::sweepDiskspace(const QSet<QString>& measured)
+{
+    if (!thePrefs.checkDiskspace())
+        return;   // switched off while it was measured
     const uint64 floor = thePrefs.minFreeDiskSpace();
 
-    // One measurement per volume and pass, and what its parked files still need.
+    // Free bytes of each volume, and what its parked files still need.
     struct Volume {
         std::optional<uint64> free;
         uint64 parkedNeed = 0;
     };
     QHash<QString, Volume> volumes;
+    for (const QString& key : measured)
+        volumes.insert(key, Volume{m_volumeFree.value(key).free, 0});
+    // few temp dirs, many files
+    QHash<QString, QString> keys;
+    const auto keyOf = [&](const QString& dir) {
+        auto it = keys.constFind(dir);
+        if (it == keys.constEnd())
+            it = keys.insert(dir, volumeKey(dir));
+        return *it;
+    };
     for (auto* file : m_items) {
-        if (!file || !diskCheckApplies(file))
+        if (!file || !file->isInsufficient() || !diskCheckApplies(file))
             continue;
-        const QString key = volumeKey(file->tmpPath());
-        auto it = volumes.find(key);
-        if (it == volumes.end())
-            it = volumes.insert(key, Volume{probeFreeSpace(file->tmpPath(), /*fresh*/ true), 0});
-        if (file->isInsufficient())
+        if (const auto it = volumes.find(keyOf(file->tmpPath())); it != volumes.end())
             it->parkedNeed += file->neededSpace();
     }
 
     // One line per pass, not one per file: a big queue logged thousands (SomeSupport/eMule#11)
-    bool anyShort = false;
+    QSet<QString> shortVolumes;
     int paused = 0;
     int resumed = 0;
     QString shortLine;
     for (auto* file : m_items) {
         if (!file || !diskCheckApplies(file))
             continue;
-        const Volume& vol = volumes[volumeKey(file->tmpPath())];
+        const QString key = keyOf(file->tmpPath());
+        const auto volIt = volumes.constFind(key);
+        if (volIt == volumes.constEnd())
+            continue;
+        const Volume& vol = *volIt;
 
         // Unknown is not full. Unlike the Usenet queue, which waits and can afford
         // to be wrong in the safe direction, pausing eD2K downloads because a path
@@ -1699,7 +1755,7 @@ void DownloadQueue::checkDiskspace()
             // (srchybrid/DownloadQueue.cpp:1001-1006).
             const bool isShort = need > 0 && (floor > 0 ? free < floor : free < need);
             if (isShort) {
-                anyShort = true;
+                shortVolumes.insert(key);
                 // Deliberated, not done: pause only files receiving data, since sourceless
                 // ones use no space but each pause still rewrites their .part.met (eMule#11)
                 // Idempotent: pauseFile() saves the .met, and a sweep that re-paused
@@ -1723,20 +1779,17 @@ void DownloadQueue::checkDiskspace()
             file->resumeFile(/*quiet*/ true);   // only files this paused: a user's pause has m_paused set
             ++resumed;
         } else {
-            anyShort = true;
+            shortVolumes.insert(key);
         }
     }
 
-    if (paused > 0) {
-        if (!m_diskStallLogged)
-            logWarning(QStringLiteral("Downloads paused for disk space: %1 file(s), %2")
-                           .arg(paused).arg(shortLine));
-        m_diskStallLogged = true;
-    }
+    if (paused > 0 && !m_diskStalled.contains(shortVolumes))
+        logWarning(QStringLiteral("Downloads paused for disk space: %1 file(s), %2")
+                       .arg(paused).arg(shortLine));
     if (resumed > 0)
         logInfo(QStringLiteral("Downloads resumed: %1 file(s) have disk space again").arg(resumed));
-    if (!anyShort)
-        m_diskStallLogged = false;
+    m_diskStalled.subtract(measured);
+    m_diskStalled.unite(shortVolumes);
 }
 
 bool DownloadQueue::reserveForWrite(const PartFile* file, uint64 bytes)
@@ -2198,9 +2251,22 @@ void DownloadQueue::connectPartFileSignals(PartFile* file)
 
 void DownloadQueue::onEntityAdded(PartFile* file)
 {
+    indexFile(file);
     if (file->isCandidate())
         ++m_candidates;
-    sortByPriority();
+    // To its place in the sorted list. The others may have changed since the last sort, so by
+    // hand: upper_bound is undefined then. process() sorts once for everything added by then.
+    auto place = m_items.begin();
+    for (auto end = std::prev(m_items.end()); place != end;) {
+        const auto mid = place + (end - place) / 2;
+        if (PartFile::rightFileHasHigherPrio(*mid, file))
+            end = mid;
+        else
+            place = std::next(mid);
+    }
+    std::rotate(place, std::prev(m_items.end()), m_items.end());
+    m_visibleDirty = true;
+    requestPrioritySort();
     if (file->isCandidate())
         return;
     logInfo(QStringLiteral("Download started: %1").arg(file->fileName()));
@@ -2339,6 +2405,7 @@ DownloadQueue::SourceStats DownloadQueue::sourceStats() const
 
 void DownloadQueue::onEntityRemoved(PartFile* file)
 {
+    unindexFile(file);
     removeLocalServerRequest(file);
 
     // Keep the global-UDP-source file cursor from dangling on the freed file.
@@ -2362,7 +2429,7 @@ void DownloadQueue::onEntityRemoved(PartFile* file)
 
     if (file->isCandidate())
         --m_candidates;
-    sortByPriority();
+    m_visibleDirty = true;   // no sort: the rest stays in order
     if (file->isCandidate()) {
         emit candidateRemoved(QByteArray(reinterpret_cast<const char*>(file->fileHash()), 16));
         return;
@@ -2668,12 +2735,59 @@ std::optional<uint64> DownloadQueue::probeFreeSpace(const QString& dir, bool fre
         m_volumeClock.start();
     const qint64 now = m_volumeClock.elapsed();
 
-    VolumeFree& entry = m_volumeFree[volumeKey(dir)];
-    if (fresh || entry.stamp < 0 || now - entry.stamp > kVolumeCacheMs) {
-        entry.free = m_freeSpaceProbe ? m_freeSpaceProbe(dir) : eMule::tryFreeDiskSpace(dir);
+    const QString key = volumeKey(dir);
+    VolumeFree& entry = m_volumeFree[key];
+    if (!fresh && entry.stamp >= 0 && now - entry.stamp <= kVolumeCacheMs)
+        return entry.free;
+    if (m_freeSpaceProbe) {
+        entry.free = m_freeSpaceProbe(dir);
         entry.stamp = now;
+        return entry.free;
     }
-    return entry.free;
+    // The last answer, less what was charged since; unknown until the first is in.
+    const std::optional<uint64> last = entry.free;
+    measureVolume(key, dir, /*sweep*/ false);
+    return last;
+}
+
+void DownloadQueue::measureVolume(const QString& key, const QString& dir, bool sweep)
+{
+    VolumeFree& entry = m_volumeFree[key];
+    entry.sweep = entry.sweep || sweep;
+    if (entry.measuring)
+        return;   // one at a time: a hung disk holds one thread, not one per flush
+    entry.measuring = true;
+    // Leaked, threads of its own: a hung disk must hold up neither other jobs nor the exit
+    static QThreadPool* const pool = [] {
+        auto* p = new QThreadPool;
+        p->setMaxThreadCount(8);
+        return p;
+    }();
+    pool->start([self = QPointer<DownloadQueue>(this), key, dir] {
+        const std::optional<uint64> free = eMule::tryFreeDiskSpace(dir);
+        // to the app, not to self: that may be gone by now
+        QCoreApplication* const app = QCoreApplication::instance();
+        if (!app)
+            return;
+        QMetaObject::invokeMethod(app, [self, key, free] {
+            if (self)
+                self->onVolumeMeasured(key, free);
+        }, Qt::QueuedConnection);
+    });
+}
+
+void DownloadQueue::onVolumeMeasured(const QString& key, std::optional<uint64> free)
+{
+    const auto it = m_volumeFree.find(key);
+    if (it == m_volumeFree.end())
+        return;
+    if (!m_volumeClock.isValid())
+        m_volumeClock.start();
+    it->free = free;
+    it->stamp = m_volumeClock.elapsed();
+    it->measuring = false;
+    if (std::exchange(it->sweep, false))
+        sweepDiskspace({key});
 }
 
 // ===========================================================================
@@ -2752,6 +2866,27 @@ bool DownloadQueue::addSourceAndConnect(PartFile* file, UpDownClient* client)
     if (added == client && (!client->isUrlClient() || theApp.isConnectedAnyNetwork()))
         client->tryToConnect();
     return added != nullptr;
+}
+
+void DownloadQueue::indexFile(PartFile* file)
+{
+    std::array<uint8, 16> key;
+    std::memcpy(key.data(), file->fileHash(), key.size());
+    if (!m_byHash.try_emplace(key, file).second)
+        ++m_unindexed;   // a second file of one hash: fileByID() walks the list meanwhile
+}
+
+void DownloadQueue::unindexFile(const PartFile* file)
+{
+    std::array<uint8, 16> key;
+    std::memcpy(key.data(), file->fileHash(), key.size());
+    if (const auto it = m_byHash.find(key); it != m_byHash.end() && it->second == file) {
+        m_byHash.erase(it);   // indexed once
+        return;
+    }
+    // by pointer: the hash may have changed, and the file is deleted next
+    if (std::erase_if(m_byHash, [file](const auto& e) { return e.second == file; }) == 0 && m_unindexed > 0)
+        --m_unindexed;
 }
 
 void DownloadQueue::dropCandidate(const uint8* hash)

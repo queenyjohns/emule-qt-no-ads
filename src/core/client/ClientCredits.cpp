@@ -3,6 +3,7 @@
 /// @brief Credit system + clients.met persistence — replaces MFC CClientCredits + CClientCreditsList.
 
 #include "client/ClientCredits.h"
+#include "utils/BackgroundFileWriter.h"
 #include "utils/TimeUtils.h"
 #include "prefs/Preferences.h"
 #include "server/ServerConnect.h"
@@ -21,8 +22,12 @@
 #include <openssl/x509.h>
 #include <openssl/err.h>
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
+#include <QMetaObject>
+#include <QThreadPool>
+#include <QPointer>
 #include <QFile>
 #include <QString>
 
@@ -256,56 +261,52 @@ void ClientCredits::clearWaitStartTime()
 
 bool ClientCreditsList::loadList(const QString& filePath)
 {
-    if (readList(filePath))
-        return true;
-    // saveList keeps the previous file as .bak: a damaged one must not cost all credits
-    const QString bak = filePath + QStringLiteral(".bak");
-    if (!QFileInfo::exists(filePath) || !QFileInfo::exists(bak))
+    const auto records = readRecords(filePath);
+    if (!records)
         return false;
-    logWarning(QStringLiteral("Credit file damaged, reading %1").arg(QFileInfo(bak).fileName()));
-    m_clients.clear();
-    return readList(bak);
+    takeRecords(*records);
+    return true;
+}
+
+void ClientCreditsList::loadListAsync(const QString& filePath, QObject* context, std::function<void(bool)> done)
+{
+    QPointer<QObject> alive(context);
+    QThreadPool::globalInstance()->start([this, alive, filePath, done = std::move(done)]() mutable {
+        auto records = std::make_shared<std::optional<std::vector<CreditStruct>>>(readRecords(filePath));
+        QMetaObject::invokeMethod(qApp, [this, alive, records, done = std::move(done)] {
+            if (!alive)
+                return;
+            if (*records)
+                takeRecords(**records);
+            if (done)
+                done(records->has_value());
+        }, Qt::QueuedConnection);
+    });
 }
 
 bool ClientCreditsList::saveList(const QString& filePath) const
 {
-    const QString tmpPath = filePath + QStringLiteral(".tmp");
     if (thePrefs.wantsFileSavingLog())
         logDebug([&]() -> QString { return QStringLiteral("Saving clients credit list file \"%1\"").arg(filePath); });
 
-    try {
-        QFile::remove(tmpPath);
-
-        {
-            SafeFile file;
-            if (!file.open(tmpPath, QIODevice::WriteOnly))
-                return false;
-
-            file.writeUInt8(CREDITFILE_VERSION);
-
-            // Count entries with actual transfer data
-            uint32 count = 0;
-            for (auto& [key, credit] : m_clients) {
-                if (credit->uploadedTotal() || credit->downloadedTotal())
-                    ++count;
-            }
-
-            file.writeUInt32(count);
-
-            for (auto& [key, credit] : m_clients) {
-                if (credit->uploadedTotal() || credit->downloadedTotal())
-                    file.write(&credit->m_credits, sizeof(CreditStruct));
-            }
-
-            commitAndReplace(file, tmpPath, filePath, theApp.commitFilesNow());
-        }
-
-        return true;
-    } catch (const FileException& e) {
-        logError(QStringLiteral("Error saving credit file: %1").arg(QLatin1StringView(e.what())));
-        QFile::remove(tmpPath);
-        return false;
+    // encoded here, written by the background writer (MBs, fsync: stalled the core thread
+    // on a slow disk); the file before stays as .bak for loadList
+    SafeMemFile file;
+    file.writeUInt8(CREDITFILE_VERSION);
+    // Count entries with actual transfer data
+    uint32 count = 0;
+    for (auto& [key, credit] : m_clients) {
+        if (credit->uploadedTotal() || credit->downloadedTotal())
+            ++count;
     }
+    file.writeUInt32(count);
+    file.reserve(qint64(count) * qint64(sizeof(CreditStruct)) + 8);
+    for (auto& [key, credit] : m_clients) {
+        if (credit->uploadedTotal() || credit->downloadedTotal())
+            file.write(&credit->m_credits, sizeof(CreditStruct));
+    }
+    BackgroundFileWriter::instance().write(filePath, file.takeBuffer(), BackgroundFileWriter::rotatingSave(theApp.commitFilesNow()));
+    return true;
 }
 
 ClientCredits* ClientCreditsList::getCredit(const uint8* userHash)
@@ -812,24 +813,39 @@ float ClientCredits::creditRatio(uint64 received, uint64 sent, bool newFormula)
     return std::clamp(result, 1.0f, 10.0f);
 }
 
-bool ClientCreditsList::readList(const QString& filePath)
+std::optional<std::vector<CreditStruct>> ClientCreditsList::readRecords(const QString& filePath)
+{
+    BackgroundFileWriter::instance().flush(filePath);   // a save of this run still queued
+    if (auto records = readFile(filePath))
+        return records;
+    // saveList keeps the previous file as .bak: a damaged one must not cost all credits
+    const QString bak = filePath + QStringLiteral(".bak");
+    if (!QFileInfo::exists(filePath) || !QFileInfo::exists(bak))
+        return std::nullopt;
+    logWarning(QStringLiteral("Credit file damaged, reading %1").arg(QFileInfo(bak).fileName()));
+    return readFile(bak);
+}
+
+std::optional<std::vector<CreditStruct>> ClientCreditsList::readFile(const QString& filePath)
 {
     SafeFile file;
     if (!file.open(filePath, QIODevice::ReadOnly)) {
         logWarning(QStringLiteral("Failed to load credit file \"%1\", 0 clients are known").arg(filePath));
-        return false;
+        return std::nullopt;
     }
 
     try {
         uint8 version = file.readUInt8();
         if (version != CREDITFILE_VERSION && version != CREDITFILE_VERSION_29) {
             logWarning(QStringLiteral("Credit file has unsupported version: %1").arg(version));
-            return false;
+            return std::nullopt;
         }
 
         uint32 count = file.readUInt32();
         const auto expired = static_cast<uint32>(std::time(nullptr) - DAY2S(150));
         uint32 deleted = 0;
+        std::vector<CreditStruct> records;
+        records.reserve(std::min<uint32>(count, 1u << 20));
 
         for (uint32 i = 0; i < count; ++i) {
             CreditStruct cs{};
@@ -838,13 +854,10 @@ bool ClientCreditsList::readList(const QString& filePath)
                 : sizeof(CreditStruct);
             file.read(&cs, static_cast<qint64>(readSize));
 
-            if (cs.lastSeen < expired) {
+            if (cs.lastSeen < expired)
                 ++deleted;
-            } else {
-                auto credits = std::make_unique<ClientCredits>(cs, this);
-                HashKeyOwn hk(credits->key());
-                m_clients[hk] = std::move(credits);
-            }
+            else
+                records.push_back(cs);
         }
 
         // MFC wording: "Creditfile loaded, %u clients are known"
@@ -854,10 +867,20 @@ bool ClientCreditsList::readList(const QString& filePath)
         else
             logInfo(QStringLiteral("Credit file loaded, %1 clients are known").arg(count));
 
-        return true;
+        return records;
     } catch (const FileException& e) {
         logError(QStringLiteral("Error reading credit file: %1").arg(QLatin1StringView(e.what())));
-        return false;
+        return std::nullopt;
+    }
+}
+
+void ClientCreditsList::takeRecords(const std::vector<CreditStruct>& records)
+{
+    m_clients.clear();
+    for (const CreditStruct& cs : records) {
+        auto credits = std::make_unique<ClientCredits>(cs, this);
+        HashKeyOwn hk(credits->key());
+        m_clients[hk] = std::move(credits);
     }
 }
 

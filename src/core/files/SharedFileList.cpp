@@ -1011,7 +1011,8 @@ void SharedFileList::saveSharedFilesConfig() const
 void SharedFileList::purgeUnseenEntries(time_t cutoff, QHash<QString, time_t> recordSeen)
 {
     const QString storePath = QDir(thePrefs.configDir()).filePath(QStringLiteral("sharedfiles_missing.dat"));
-    diskWorker()->run(QStringLiteral("singles"),
+    // own lane: a stats request on "singles" would replace it
+    diskWorker()->run(QStringLiteral("purge-singles"),
         [this, cutoff, storePath, recordSeen = std::move(recordSeen),
          shared = m_singleSharedFiles, excluded = m_singleExcludedFiles]() -> ShareDiskApply {
             QHash<QString, time_t> missingSince;
@@ -2228,6 +2229,8 @@ void SharedFileList::rescan(const QStringList& onlyDirs, RescanFollowUps follow)
                              || std::ranges::any_of(scope, [&](const QString& key) { return inShareTree(rules, key); })))
         requestTreeWalk(rules);
     const time_t now = std::time(nullptr);
+    QElapsedTimer took;   // core-thread time of the pass, in the log line
+    took.start();
 
     // 1. What the disk offers, as listed off-thread just now.
     QHash<QString, DiskEntry> onDisk;
@@ -2455,9 +2458,10 @@ void SharedFileList::rescan(const QStringList& onlyDirs, RescanFollowUps follow)
         m_watcher->setRoots(watchRoots(roots));
 
     if (joined > 0 || relocated > 0 || !leaving.empty() || !toHash.empty())
-        logInfo(QStringLiteral("Shared files%1: %2 joined, %3 left, %4 renamed, %5 to hash")
+        logInfo(QStringLiteral("Shared files%1: %2 joined, %3 left, %4 renamed, %5 to hash (%6 ms)")
                     .arg(argStr(full ? QString() : QStringLiteral(" in ") + onlyDirs.join(QStringLiteral(", "))),
-                         argStr(joined), argStr(leaving.size()), argStr(relocated), argStr(toHash.size())));
+                         argStr(joined), argStr(leaving.size()), argStr(relocated), argStr(toHash.size()),
+                         argStr(took.elapsed())));
     emit scanned(full);
 }
 
@@ -3578,7 +3582,7 @@ SharedFileList::DirListings SharedFileList::listByVolume(const QStringList& dirs
     qsizetype left = volumes.size();
     {
         std::vector<std::jthread> threads;
-        threads.reserve(volumes.size());
+        threads.reserve(static_cast<std::size_t>(volumes.size()));
         for (const auto& [volume, volumeDirs] : volumes)
             threads.emplace_back([&, volumeDirs] {
                 DirListings mine = listVolume(volumeDirs);

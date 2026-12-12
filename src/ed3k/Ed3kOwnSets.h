@@ -61,6 +61,7 @@
 #include "Ed3kStore.h"
 
 #include <QByteArray>
+#include <QHash>
 #include <QJsonObject>
 #include <QJsonValueRef>
 #include <QPointer>
@@ -330,8 +331,18 @@ private:
 
     void onSellerChanged();
     void checkOffers();
-    /// Starts a version of @p s: @p restore: the one kept when nothing changed.
+    /// A file of a set as scanned: path in the set, file, size, mtime
+    struct ScannedFile {
+        QString path;
+        QString file;
+        qint64 size = 0;
+        qint64 mtimeMs = 0;
+    };
+    /// Starts a version of @p s: @p restore: the one kept when nothing changed. Its files are
+    /// scanned on a worker first.
     void startBuild(Set& s, bool restore);
+    /// The build of @p s (scanned) goes on with @p files.
+    void buildFrom(Set& s, bool restore, std::vector<ScannedFile> files);
     void buildStep(const QString& owner);
     void buildFailed(const QString& owner, const QString& error);
     void finishBuild(const QString& owner);
@@ -346,13 +357,28 @@ private:
     [[nodiscard]] static QString keyRefusal(::ed3k::KeyKind files, ::ed3k::KeyKind set);
     void unshareSet(Set& s);
     /// The watcher follows the published folder sets (and their subfolders now); none while off.
+    /// The subfolders are walked on a worker (was: here, on each folder event).
     void updateWatch();
     /// @p dir changed (empty: anything, an overflow): sets whose files changed get a version.
+    /// Scanned on a worker; the versions start here when it is back.
     void onFolderChanged(const QString& dir);
-    /// The files of @p s differ from its last version (or the one being built).
-    [[nodiscard]] bool filesChanged(const Set& s) const;
+    /// What a worker needs to tell whether a set's files changed.
+    struct ScanJob {
+        QString idHex;
+        QString folder;
+        QStringList files;
+        std::vector<Member> members;   ///< of the last version or the one being built
+    };
+    /// The files of @p job differ from its members; any thread.
+    [[nodiscard]] static bool filesChanged(const ScanJob& job);
     /// the files of @p s now: (path in the set, file)
     [[nodiscard]] std::vector<std::pair<QString, QString>> scan(const Set& s) const;
+    /// scan() of a folder or a file list; any thread
+    [[nodiscard]] static std::vector<std::pair<QString, QString>> scanFiles(const QString& folder, const QStringList& files);
+    /// scanFiles() with each file's size and mtime; any thread
+    [[nodiscard]] static std::vector<ScannedFile> statFiles(const QString& folder, const QStringList& files);
+    /// @p folders and their subfolders, dot names left out; any thread
+    [[nodiscard]] static QStringList watchDirsOf(const QStringList& folders);
     [[nodiscard]] std::optional<Seed> keyOf(const Set& s) const;
     /// The set's own key, public (a co-owned set: this node's key in the grant)
     [[nodiscard]] std::optional<::ed3k::Key32> publicKeyOf(const Set& s) const;
@@ -400,6 +426,9 @@ private:
     int m_watchSettleMs = 2000;
     int m_watchMaxHoldMs = 10000;
     SharedDirWatcher* m_watcher = nullptr;
+    quint64 m_watchGen = 0;   ///< a newer walk or a stop makes older ones stale
+    quint64 m_scanGen = 0;    ///< of the last folder-event scan
+    QHash<QString, quint64> m_scanOf;   ///< set id -> its newest scan out; older ones are stale
 };
 
 } // namespace eMule::ed3k

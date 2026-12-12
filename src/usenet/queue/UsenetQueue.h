@@ -65,6 +65,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <thread>
 #include <vector>
 
 class QThread;
@@ -155,6 +156,11 @@ public:
     [[nodiscard]] bool isRunning() const { return m_running; }
     /// The items are in memory: running, or listed by an add while stopped.
     [[nodiscard]] bool itemsRestored() const { return m_itemsRestored; }
+    /// start() reads the stored items on a worker: they are in memory once this returns
+    /// (each announced with itemAdded). Nothing to do when no read runs.
+    void waitForRestore();
+    /// start() reads the stored items on a worker (the daemon); off: inline (tests).
+    void setBackgroundRestore(bool on) { m_backgroundRestore = on; }
 
     /// Block until every posted `.nzbstate` write is on disk. stop() does this;
     /// tests that read a sidecar mid-run call it first.
@@ -892,8 +898,16 @@ private:
         QHash<quint64, QPair<qint64, qint64>> landed;
     };
 
-    /// Lists the saved items, once until stop(). start(), or an add while stopped.
+    /// Lists the saved items, once until stop(). An add while stopped; while start()'s read
+    /// runs, waits for it.
     void restoreItems();
+    /// The stored items, read and parsed; any thread.
+    [[nodiscard]] static std::vector<std::unique_ptr<UsenetQueueItem>> loadStoredItems(const QString& tempDir);
+    /// @p items into the queue (m_itemsRestored). @p announce: itemAdded each, and dispatched
+    /// when running (start()'s read, done after the queue started).
+    void adoptRestored(std::vector<std::unique_ptr<UsenetQueueItem>> items, bool announce);
+    /// start()'s read of generation @p gen is done: adoptRestored().
+    void finishRestore(quint64 gen);
     void startWorkers();
     void stopWorkers();
     void startPostProcessor();
@@ -972,7 +986,14 @@ private:
 
     /// Re-measure the scratch volume, at most every kDiskCheckIntervalMs unless
     /// @p force. Parks or unparks the queue, with one log line per edge.
+    /// The first and a forced measure run here, the others on the pool.
     void refreshDiskState(bool force = false);
+    struct DiskProbe {
+        bool missing = false;   ///< volumeMissing
+        std::optional<std::uint64_t> free;
+    };
+    [[nodiscard]] static DiskProbe probeDisk(const QString& dir);
+    void applyDiskProbe(const DiskProbe& probe);
 
     /// Whether @p dir has room to receive a release, for the publish gate.
     /// Unknown reads as "no" for the same reason it does at dispatch: a volume
@@ -981,6 +1002,12 @@ private:
     /// The disk floor for one item: the shared stall for the default folder, a measured
     /// (cached) answer for a folder it was moved to (#187).
     [[nodiscard]] bool itemDiskBlocked(const ItemRuntime& rt);
+    [[nodiscard]] static bool rootBlocked(const DiskProbe& probe);
+    /// Ends @p rt's extractions without waiting for them and, with @p dir, deletes that folder
+    /// on the pool once they are out of it. The folder is renamed aside now.
+    void releaseWorkDir(ItemRuntime& rt, const QString& dir);
+    using ExtractionThreads = std::vector<std::pair<QObject*, QThread*>>;   ///< worker, its thread
+    static void deleteWorkDir(const QString& dir, ExtractionThreads runs);
     /// moveItem(): copy once the in-flight articles are back (polls), then finishMove().
     void continueMove(const QString& id, int attempt);
     void finishMove(const QString& id, const QString& from, const QString& to, const QString& error);
@@ -1535,8 +1562,11 @@ private:
     struct RootRoom {
         QElapsedTimer clock;
         bool blocked = false;
+        bool probing = false;   ///< a measure is on the pool
     };
     QHash<QString, RootRoom> m_rootRoom;
+    bool m_diskProbing = false;   ///< the same for the shared folder
+    quint64 m_diskProbeGen = 0;   ///< a forced measure outdates the one on the pool
 
     /// Route for every connection the workers open; NoProxy unless the user's
     /// proxy is on and meant for news servers.
@@ -1565,6 +1595,11 @@ private:
 
     bool m_running = false;
     bool m_itemsRestored = false;   ///< m_items holds what is on disk
+    /// start()'s read of the stored items (was: on this thread, a YAML parse per item)
+    std::thread m_restoreThread;
+    std::vector<std::unique_ptr<UsenetQueueItem>> m_restored;   ///< its result, read after the join
+    quint64 m_restoreGen = 0;
+    bool m_backgroundRestore = false;
 };
 
 } // namespace eMule::usenet

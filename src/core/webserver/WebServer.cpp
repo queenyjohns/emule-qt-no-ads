@@ -40,6 +40,7 @@
 #include "transfer/DownloadQueue.h"
 #include "transfer/UploadQueue.h"
 #include "kademlia/Kademlia.h"
+#include "utils/PrefetchFileDevice.h"
 #include "utils/CreditsText.h"
 #include "utils/DateTimeText.h"
 #include "utils/HosterLinkPrivacy.h"
@@ -171,98 +172,6 @@ constexpr int kDownloadStreamWaitMs = 60000;
     err.setHeaders(std::move(h));
     return err;
 }
-
-/// A read-only window onto a file, read ahead on the pool (#84).
-///
-/// QHttpServerResponder reads the device it writes on this thread, a chunk per
-/// readyRead or bytesWritten, so a QFile here would read a NAS on the core
-/// thread. This one hands out what the pool read ahead and asks for more; while
-/// nothing is buffered a read returns 0 and readyRead says when to try again.
-/// Not sequential, so the responder still sends size() as Content-Length.
-class PrefetchFileDevice : public QIODevice     // no Q_OBJECT: adds no signals
-{
-public:
-    static constexpr qint64 kChunk = 256 * 1024;
-    static constexpr qint64 kAhead = 1024 * 1024;
-
-    /// @p file already open and seeked, with no thread affinity; @p first read from it.
-    PrefetchFileDevice(std::shared_ptr<QFile> file, qint64 length, QByteArray first, QObject* parent)
-        : QIODevice(parent), m_file(std::move(file)), m_length(length), m_buf(std::move(first)),
-          m_fetched(m_buf.size())
-    {
-    }
-
-    bool open(OpenMode mode) override { return QIODevice::open(mode | QIODevice::Unbuffered); }
-
-    /// The window, sent as Content-Length
-    qint64 size() const override { return m_length; }
-    bool isSequential() const override { return false; }
-    qint64 bytesAvailable() const override { return m_buf.size() - m_bufPos; }
-    bool atEnd() const override { return m_failed || pos() >= m_length; }
-
-    /// Forward only: nothing behind is kept
-    bool seek(qint64 pos) override { return pos == this->pos() && QIODevice::seek(pos); }
-
-protected:
-    qint64 readData(char* data, qint64 maxSize) override
-    {
-        const qint64 n = qMin(maxSize, bytesAvailable());
-        std::memcpy(data, m_buf.constData() + m_bufPos, static_cast<size_t>(n));
-        m_bufPos += n;
-        if (m_bufPos == m_buf.size()) {
-            m_buf.clear();
-            m_bufPos = 0;
-        }
-        requestMore();
-        return n;
-    }
-
-    qint64 writeData(const char*, qint64) override { return -1; }
-
-private:
-    void requestMore()
-    {
-        if (m_reading || m_failed || m_fetched >= m_length || bytesAvailable() >= kAhead)
-            return;
-        m_reading = true;
-        const qint64 want = qMin(kChunk, m_length - m_fetched);
-        QThreadPool::globalInstance()->start([self = QPointer<QObject>(this), file = m_file, want] {
-            QByteArray data = file->read(want);
-            QMetaObject::invokeMethod(QCoreApplication::instance(), [self, data = std::move(data), want] {
-                if (self)
-                    static_cast<PrefetchFileDevice*>(self.data())->onRead(data, want);
-            });
-        });
-    }
-
-    void onRead(const QByteArray& data, qint64 want)
-    {
-        m_reading = false;
-        if (data.size() < want) {
-            // Shrunk or unreadable: the promised length cannot be kept
-            logDebug([&]() -> QString { return QStringLiteral("Incoming: read failed at %1 of %2 bytes").arg(m_fetched).arg(m_length); });
-            m_failed = true;
-            emit readChannelFinished();
-            return;
-        }
-        if (m_bufPos > 0) {
-            m_buf.remove(0, m_bufPos);
-            m_bufPos = 0;
-        }
-        m_buf.append(data);
-        m_fetched += data.size();
-        emit readyRead();
-        requestMore();
-    }
-
-    std::shared_ptr<QFile> m_file;   ///< read by one pool task at a time
-    qint64 m_length;
-    QByteArray m_buf;
-    qint64 m_bufPos = 0;
-    qint64 m_fetched;                ///< bytes of the window read so far
-    bool m_reading = false;
-    bool m_failed = false;
-};
 
 /// @p want bytes of the logical file at @p from, stitched across @p pieces; short
 /// at a gap in the map or an unreadable file. Pool-safe. A piece with no length
@@ -835,9 +744,15 @@ bool WebServer::start(const WebServerConfig& config)
         ? QHostAddress::Any
         : QHostAddress(m_config.listenAddress);
 
+    // Preview-only: no surface the user set a port for, so a taken port (2nd
+    // instance) just moves to a free one; the GUI reads the port from the stats.
+    const bool previewOnly = !(m_config.webUiEnabled || m_config.restApiEnabled
+                               || m_config.mcpEnabled || m_config.arrApiEnabled);
+
     // A wildcard listen succeeds even if another program holds the port on one
     // local address; requests to that address would then go to it, key included.
-    if (const auto held = heldLocalAddresses(addr, m_config.port); !held.isEmpty()) {
+    const auto held = heldLocalAddresses(addr, m_config.port);
+    if (!held.isEmpty() && !previewOnly) {
         // Status bar too: the server staying off is otherwise only a log line.
         logStatusError(QStringLiteral("WebServer: port %1 is already used by another program on %2 "
                                 "— not started").arg(m_config.port).arg(addressListText(held)));
@@ -853,7 +768,19 @@ bool WebServer::start(const WebServerConfig& config)
         m_tcpServer = new QTcpServer(m_server.get());
     }
 
-    if (!m_tcpServer->listen(addr, m_config.port)) {
+    // Preview-only: never beside a holder, Windows and macOS would let the listen succeed
+    const bool shared = previewOnly
+                        && (!held.isEmpty()
+                            || (addr == QHostAddress(QHostAddress::Any)
+                                && ipv4WildcardHeld(m_config.port, QAbstractSocket::TcpSocket)));
+    bool bound = !shared && m_tcpServer->listen(addr, m_config.port);
+    if (!bound && previewOnly && m_config.port != 0) {
+        logDebug([&]() -> QString { return QStringLiteral("WebServer: preview port %1 taken (%2), using a free one")
+                     .arg(argStr(m_config.port),
+                          shared ? QStringLiteral("held by another program") : argStr(m_tcpServer->errorString())); });
+        bound = m_tcpServer->listen(addr, 0);
+    }
+    if (!bound) {
         // Status bar too: without the server there is no preview at all
         logStatusError(QStringLiteral("WebServer: failed to listen on port %1: %2")
                      .arg(m_config.port)
@@ -1617,8 +1544,7 @@ void WebServer::streamWindow(QHttpServerResponder& responder, const UsenetStream
     // No total yet (an extraction still writing): no Content-Length can be promised,
     // so one in-memory window with `/*`
     if (w.totalUnknown) {
-        responder.sendResponse(serveRange(now.pieces, now.fileName, now.totalSize, now.availableEnd,
-                                          rangeHeader));
+        sendWindow(responder, std::move(w), now.fileName);
         return;
     }
 
@@ -1650,9 +1576,20 @@ void WebServer::streamWindow(QHttpServerResponder& responder, const UsenetStream
             .arg(argStr(what), argStr(w.start), argStr(w.end), argStr(w.fileSize), argStr(w.contentEnd),
                  argStr(w.hasRange)); });
 
-    responder.write(device, headers,
-                    w.hasRange ? static_cast<QHttpServerResponse::StatusCode>(206)
-                               : QHttpServerResponse::StatusCode::Ok);
+    writeDevice(responder, device, headers,
+                w.hasRange ? static_cast<QHttpServerResponse::StatusCode>(206)
+                           : QHttpServerResponse::StatusCode::Ok);
+}
+
+void WebServer::writeDevice(QHttpServerResponder& responder, QIODevice* device,
+                            const QHttpHeaders& headers, QHttpServerResponse::StatusCode status)
+{
+    device->setParent(this);
+    const QPointer<QIODevice> sent(device);
+    responder.write(device, headers, status);
+    // Qt unparents what it takes; a client gone before: not taken, it leaked with its file
+    if (sent && sent->parent() == this)
+        sent->deleteLater();
 }
 
 WebServer::PreviewWindow WebServer::planRange(const QList<UsenetStreamPiece>& piecesIn,
@@ -1761,32 +1698,42 @@ WebServer::PreviewWindow WebServer::planRange(const QList<UsenetStreamPiece>& pi
     return w;
 }
 
-QHttpServerResponse WebServer::serveRange(const QList<UsenetStreamPiece>& pieces,
-                                          const QString& fileName,
-                                          qint64 totalSize, qint64 availableEnd,
-                                          const QByteArray& rangeHeader)
+void WebServer::sendWindow(QHttpServerResponder& responder, PreviewWindow w, const QString& fileName)
 {
-    PreviewWindow w = planRange(pieces, fileName, totalSize, availableEnd, rangeHeader);
-    if (w.error)
-        return std::move(*w.error);
-
     // Two ceilings, both load-bearing:
     //   - contentEnd, so the preallocated tail of a half-downloaded file is
     //     never handed over as content;
     //   - kPreviewChunkBytes, because the body is assembled in memory.
     // Content-Range states what was actually sent and the client comes back for
     // the next window.
-    qint64 rangeEnd = qMin(w.end, w.contentEnd - 1);
-    rangeEnd = qMin(rangeEnd, w.start + kPreviewChunkBytes - 1);
+    const qint64 rangeEnd = qMin(qMin(w.end, w.contentEnd - 1), w.start + kPreviewChunkBytes - 1);
 
     // Usually one piece — but a window landing on a volume boundary spans two
     // files, and stitching them is what makes a RAR set look like one file.
-    const QByteArray data = readPieces(w.pieces, w.start, rangeEnd - w.start + 1);
+    // Read on the pool, answered back here
+    auto pending = std::make_shared<QHttpServerResponder>(std::move(responder));
+    auto window = std::make_shared<PreviewWindow>(std::move(w));
+    QThreadPool::globalInstance()->start([self = QPointer<WebServer>(this), window, fileName, rangeEnd,
+                                          pending]() mutable {
+        QByteArray data = readPieces(window->pieces, window->start, rangeEnd - window->start + 1);
+        // Moved, not copied: the responder must die on the core thread
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [self, window = std::move(window), fileName,
+                                                                 data = std::move(data),
+                                                                 pending = std::move(pending)] {
+            if (self)
+                pending->sendResponse(self->windowResponse(*window, fileName, data));
+        });
+    });
+}
+
+QHttpServerResponse WebServer::windowResponse(const PreviewWindow& w, const QString& fileName,
+                                              const QByteArray& data) const
+{
     if (data.isEmpty()) {
         logDebug([&]() -> QString { return QStringLiteral("Preview: 416 — byte %1 could not be read").arg(w.start); });
         return rangeNotSatisfiable(w.fileSize);
     }
-    rangeEnd = w.start + data.size() - 1;
+    const qint64 rangeEnd = w.start + data.size() - 1;
 
     // A capped answer to an uncapped request is still a *partial* one, so it has
     // to be 206 with a Content-Range even when the client sent no Range header.
@@ -2263,7 +2210,7 @@ void WebServer::sendIncomingStream(QHttpServerResponder& responder, IncomingSend
         return;
     }
 
-    // Deliberately not serveRange(). That one assembles its body in memory,
+    // Deliberately not sendWindow(). That one assembles its body in memory,
     // because a preview is stitched out of a release that is still arriving, and
     // its 4 MiB cap makes every answer a 206 — including the answer to a request
     // that carried no Range at all, which a browser then saves as a truncated
@@ -2284,7 +2231,7 @@ void WebServer::sendIncomingStream(QHttpServerResponder& responder, IncomingSend
     // responder documents that it takes the device, and a parent makes the other
     // reading harmless instead of a leak per request.
     auto* device = new PrefetchFileDevice(std::move(send.file), send.end - send.start + 1,
-                                          std::move(send.first), this);
+                                          std::move(send.first), *QThreadPool::globalInstance(), this);
     device->open(QIODevice::ReadOnly);
 
     const QString& name = send.name;
@@ -2345,9 +2292,9 @@ void WebServer::sendIncomingStream(QHttpServerResponder& responder, IncomingSend
     headers.append(QHttpHeaders::WellKnownHeader::ContentDisposition,
                    contentDisposition(forceAttachment ? u"attachment" : u"inline", name));
 
-    responder.write(device, headers,
-                    send.hasRange ? static_cast<QHttpServerResponse::StatusCode>(206)
-                                  : QHttpServerResponse::StatusCode::Ok);
+    writeDevice(responder, device, headers,
+                send.hasRange ? static_cast<QHttpServerResponse::StatusCode>(206)
+                              : QHttpServerResponse::StatusCode::Ok);
 }
 
 void WebServer::handleIncomingDownload(const QHttpServerRequest& req,
@@ -2404,9 +2351,9 @@ void WebServer::sendIncomingDownload(QHttpServerResponder& responder, IncomingSe
     // Parented rather than owned outright: the responder documents that it takes
     // the device, and a parent makes the other reading harmless instead of a leak
     // per download.
-    auto* device = new PrefetchFileDevice(std::move(send.file), send.size, std::move(send.first), this);
+    auto* device = new PrefetchFileDevice(std::move(send.file), send.size, std::move(send.first), *QThreadPool::globalInstance(), this);
     device->open(QIODevice::ReadOnly);
-    responder.write(device, headers, QHttpServerResponse::StatusCode::Ok);
+    writeDevice(responder, device, headers, QHttpServerResponse::StatusCode::Ok);
 }
 
 bool WebServer::streamTokenValid(const QHttpServerRequest& req)
@@ -3530,8 +3477,11 @@ QHttpServerResponse WebServer::handleStaticFile(const QString& path)
     }
 
     const QByteArray data = file.readAll();
+    // was: mimeTypeForFile(path), which opened the file a second time
     const QMimeDatabase mimeDb;
-    const auto mimeType = mimeDb.mimeTypeForFile(filePath);
+    auto mimeType = mimeDb.mimeTypeForFile(filePath, QMimeDatabase::MatchExtension);
+    if (mimeType.isDefault())
+        mimeType = mimeDb.mimeTypeForData(data);
 
     QHttpServerResponse resp(mimeType.name().toUtf8(), data);
 

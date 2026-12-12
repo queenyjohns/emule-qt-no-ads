@@ -146,6 +146,7 @@ static QString ipcMsgTypeName(Ipc::IpcMsgType type)
     case T::PushCoreLoading:      return QStringLiteral("PushCoreLoading");
     case T::PushCoreRestarting:   return QStringLiteral("PushCoreRestarting");
     case T::PushCoreUpdating:     return QStringLiteral("PushCoreUpdating");
+    case T::PushCoreStopping:     return QStringLiteral("PushCoreStopping");
     case T::PushSharedFileUpdate: return QStringLiteral("PushSharedFileUpdate");
     case T::PushSharedFileRemoved: return QStringLiteral("PushSharedFileRemoved");
     case T::PushSharedHashing:    return QStringLiteral("PushSharedHashing");
@@ -642,6 +643,24 @@ void IpcClient::sendShutdown()
     disconnectFromDaemon();
 }
 
+void IpcClient::requestStop()
+{
+    if (!isConnected()) {
+        emit coreStopped();
+        return;
+    }
+    m_stopping = true;
+    m_autoReconnect = false;
+    m_reconnectTimer.stop();
+    // The core turns no loop while it stops: no pong comes
+    m_keepaliveTimer.stop();
+    m_keepaliveTimeoutTimer.stop();
+    sendRequest(IpcMessage(IpcMsgType::Shutdown), [](const IpcMessage& reply) {
+        if (reply.type() == IpcMsgType::Error)
+            logWarning(QStringLiteral("Core refused the shutdown request"));
+    });
+}
+
 void IpcClient::sendRestart()
 {
     if (!isConnected())
@@ -729,19 +748,23 @@ void IpcClient::sendPoll(const QObject* owner, IpcMessage msg, ResponseCallback 
     // reply for a connection since dropped must not release the poll of the new one.
     auto seq = std::make_shared<int>(-1);
     m_polls.insert(identity, Poll{});
-    *seq = sendRequest(std::move(msg), [this, owner, identity, seq, callback](const IpcMessage& reply) {
+    const QPointer<const QObject> guard(owner);   // a panel may go with a poll on its way
+    *seq = sendRequest(std::move(msg), [this, owner, guard, identity, seq, callback](const IpcMessage& reply) {
         Poll next;
         if (const auto it = m_polls.find(identity); it != m_polls.end() && it->seqId == *seq) {
             next = std::move(*it);
             m_polls.erase(it);
         }
+        if (owner && !guard)
+            return;
         if (callback)
             callback(reply);
         // One turn of the event loop first: applying a list and asking for the next
         // back to back would leave no room for input on a machine that is behind.
         if (next.again && reply.isValid()) {
-            QTimer::singleShot(0, this, [this, owner, next = std::move(next)]() mutable {
-                sendPoll(owner, std::move(next.msg), std::move(next.callback));
+            QTimer::singleShot(0, this, [this, owner, guard, next = std::move(next)]() mutable {
+                if (!owner || guard)
+                    sendPoll(owner, std::move(next.msg), std::move(next.callback));
             });
         }
     });
@@ -1587,6 +1610,16 @@ void IpcClient::onMessageReceived(const IpcMessage& msg)
 
 void IpcClient::onConnectionLost()
 {
+    if (m_stopping) {
+        m_handshakeTimer.stop();
+        m_keepaliveTimer.stop();
+        m_keepaliveTimeoutTimer.stop();
+        m_handshaked = false;
+        failPendingRequests();
+        setCoreLink(CoreLink::Offline);
+        emit coreStopped();
+        return;
+    }
     m_handshakeTimer.stop();
     m_keepaliveTimer.stop();
     m_keepaliveTimeoutTimer.stop();
@@ -1671,6 +1704,9 @@ void IpcClient::dispatchPushEvent(const IpcMessage& msg)
             else
                 setCoreLink(link);
         }
+        break;
+    case IpcMsgType::PushCoreStopping:
+        emit coreStopping(msg.fieldString(0));
         break;
     case IpcMsgType::PushCoreRestarting:
         expectRestart();

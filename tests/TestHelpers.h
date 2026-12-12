@@ -9,6 +9,7 @@
 #include <QTest>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QMap>
 #include <QTemporaryDir>
 #include <QString>
@@ -30,6 +31,45 @@
 #define EMULE_STRINGIFY(x) EMULE_STRINGIFY_(x) // force preprocessor to expand x
 
 namespace eMule::testing {
+
+/// A time limit of @p ms, wider where nothing is optimized: an MSVC Debug build (checked
+/// iterators, debug Qt) takes 5 to 10 times as long as a Release one.
+constexpr qint64 timeLimitMs(qint64 ms)
+{
+#if defined(_MSC_VER) && defined(_DEBUG)
+    return ms * 5;
+#else
+    return ms;
+#endif
+}
+
+/// Keeps @p path from being deleted while it lives: another handle (Windows), a folder
+/// without write access elsewhere.
+class HeldFile {
+public:
+    explicit HeldFile(const QString& path)
+        : m_file(path)
+        , m_dir(QFileInfo(path).absolutePath())
+    {
+#ifdef Q_OS_WIN
+        (void)m_file.open(QIODevice::ReadOnly);   // plain QFile: no FILE_SHARE_DELETE
+#else
+        QFile::setPermissions(m_dir, QFile::ReadOwner | QFile::ExeOwner);
+#endif
+    }
+    ~HeldFile()
+    {
+#ifndef Q_OS_WIN
+        QFile::setPermissions(m_dir, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+#endif
+    }
+    HeldFile(const HeldFile&) = delete;
+    HeldFile& operator=(const HeldFile&) = delete;
+
+private:
+    QFile m_file;
+    QString m_dir;
+};
 
 /// RAII temporary directory that self-cleans on destruction.
 /// Use this instead of raw QTemporaryDir for deterministic cleanup.

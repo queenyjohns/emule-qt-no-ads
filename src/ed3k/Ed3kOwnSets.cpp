@@ -16,6 +16,7 @@
 #include "utils/Log.h"
 #include "utils/ArgStr.h"
 
+#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
@@ -25,6 +26,8 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QPointer>
+#include <QThreadPool>
 #include <QRandomGenerator>
 #include <QRegularExpression>
 
@@ -139,6 +142,7 @@ struct Ed3kOwnSets::Build {
     bool restore = false;
     bool changed = false;     ///< a member added, dropped or not carried
     bool again = false;       ///< another version asked meanwhile
+    bool scanning = false;    ///< its files walked on a worker, no members yet
     std::vector<Member> members;
     std::vector<bool> carried;
     std::vector<std::optional<FileHash>> hashes;
@@ -183,6 +187,7 @@ void Ed3kOwnSets::stop()
     if (!m_started)
         return;
     m_offerTimer.stop();
+    m_scanOf.clear();   // folder scans on a worker: dropped
     m_builds.clear();
     // half-sealed members: their .part goes with the sealer (made again for the next start)
     m_sealer = std::make_unique<Ed3kSealedSealer>();
@@ -949,24 +954,63 @@ void Ed3kOwnSets::startBuild(Set& s, bool restore)
     }
     if (!m_started)
         return;
-    const auto files = scan(s);
-    if (files.empty()) {
-        s.error = tr("There are no files to publish.");
-        emit versionDone(QString::fromLatin1(s.id.toHex()), s.seq, false);
-        markChanged();
-        return;
-    }
+    // folder walk + a stat per file on a worker (a NAS set stalled the core here); the
+    // placeholder makes a second ask "again" and shows the set as building
     static quint64 gens = 0;
     auto b = std::make_unique<Build>();
     b->gen = ++gens;
+    b->scanning = true;
+    const quint64 gen = b->gen;
+    m_builds[owner] = std::move(b);
+    markChanged();
+    QPointer<Ed3kOwnSets> self(this);
+    QThreadPool::globalInstance()->start([self, owner, gen, restore, folder = s.folder, list = s.files] {
+        auto files = statFiles(folder, list);
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [self, owner, gen, restore, files = std::move(files)]() mutable {
+            // a stop, a delete or a hide change dropped it
+            if (!self)
+                return;
+            const auto it = self->m_builds.find(owner);
+            if (it == self->m_builds.end() || it->second->gen != gen || !it->second->scanning)
+                return;
+            Set* s = self->findOwner(owner);
+            if (!s) {
+                self->m_builds.erase(it);
+                return;
+            }
+            self->buildFrom(*s, restore, std::move(files));
+        }, Qt::QueuedConnection);
+    });
+}
+
+void Ed3kOwnSets::buildFrom(Set& s, bool restore, std::vector<ScannedFile> files)
+{
+    const QString owner = ownerOf(s.id);
+    const auto bit = m_builds.find(owner);
+    if (bit == m_builds.end())
+        return;
+    // no version: the placeholder goes; an ask meanwhile tries once more
+    const auto fail = [&](const QString& error) {
+        const bool again = bit->second->again;
+        m_builds.erase(bit);
+        s.error = error;
+        emit versionDone(QString::fromLatin1(s.id.toHex()), s.seq, false);
+        markChanged();
+        if (again)
+            startBuild(s, false);
+    };
+    if (files.empty()) {
+        fail(tr("There are no files to publish."));
+        return;
+    }
+    Build* b = bit->second.get();
+    b->scanning = false;
     // rules, mounts, co-owners or a certificate changed: not the version kept
     b->restore = restore && s.seq > 0 && !s.newVersionDue;
     if (s.kind == Kind::Paid) {
         auto key = (m_seller && !s.scope.isEmpty()) ? m_seller->sealKey(s.scope) : std::nullopt;
         if (!key) {
-            s.error = tr("The set is not sold here (no key for its members).");
-            emit versionDone(QString::fromLatin1(s.id.toHex()), s.seq, false);
-            markChanged();
+            fail(tr("The set is not sold here (no key for its members)."));
             return;
         }
         b->epoch = key->epoch;
@@ -976,24 +1020,21 @@ void Ed3kOwnSets::startBuild(Set& s, bool restore)
         const QString link = hiddenLink(s);
         auto keys = ffi::hiddenLinkParse(utf8(link));
         if (!keys) {
-            s.error = tr("The key of the set is missing.");
-            emit versionDone(QString::fromLatin1(s.id.toHex()), s.seq, false);
-            markChanged();
+            fail(tr("The key of the set is missing."));
             return;
         }
         b->kData = std::make_unique<Secret>(keys->kData);
         wipe(std::span<std::uint8_t>{keys->kData});
     }
     std::set<QString> paths;
-    for (const auto& [path, file] : files) {
+    for (ScannedFile& f : files) {
         Member m;
-        m.path = path;
-        m.file = file;
-        const QFileInfo fi(file);
-        m.fileSize = fi.size();
-        m.mtimeMs = fi.lastModified().toMSecsSinceEpoch();
-        paths.insert(path);
-        const auto old = std::ranges::find_if(s.members, [&](const Member& o) { return o.path == path && o.file == file; });
+        m.path = std::move(f.path);
+        m.file = std::move(f.file);
+        m.fileSize = f.size;
+        m.mtimeMs = f.mtimeMs;
+        paths.insert(m.path);
+        const auto old = std::ranges::find_if(s.members, [&](const Member& o) { return o.path == m.path && o.file == m.file; });
         const bool sameMode = old != s.members.end()
                               && (s.kind == Kind::Paid ? old->epoch.has_value() : s.kind == Kind::Hidden ? old->sealed : !old->epoch && !old->sealed);
         // §8.1: a member kept keeps epoch and root, not resealed
@@ -1018,7 +1059,6 @@ void Ed3kOwnSets::startBuild(Set& s, bool restore)
         b->changed = true;
     b->hashes.resize(b->members.size());
     s.error.clear();
-    m_builds[owner] = std::move(b);
     markChanged();
     buildStep(owner);
 }
@@ -1441,11 +1481,16 @@ void Ed3kOwnSets::unshareSet(Set& s)
 
 std::vector<std::pair<QString, QString>> Ed3kOwnSets::scan(const Set& s) const
 {
+    return scanFiles(s.folder, s.files);
+}
+
+std::vector<std::pair<QString, QString>> Ed3kOwnSets::scanFiles(const QString& folder, const QStringList& files)
+{
     std::vector<std::pair<QString, QString>> out;
-    if (!s.folder.isEmpty()) {
-        const QDir root(s.folder);
+    if (!folder.isEmpty()) {
+        const QDir root(folder);
         // hidden files and folders are left out (no QDir::Hidden; dot names explicitly)
-        QDirIterator it(s.folder, QDir::Files | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+        QDirIterator it(folder, QDir::Files | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
         while (it.hasNext()) {
             const QString file = it.next();
             const QString rel = root.relativeFilePath(file);
@@ -1457,7 +1502,7 @@ std::vector<std::pair<QString, QString>> Ed3kOwnSets::scan(const Set& s) const
         return out;
     }
     std::set<QString> names;
-    for (const QString& file : s.files) {
+    for (const QString& file : files) {
         const QFileInfo fi(file);
         if (!fi.isFile())
             continue;
@@ -1468,6 +1513,16 @@ std::vector<std::pair<QString, QString>> Ed3kOwnSets::scan(const Set& s) const
                                          : QStringLiteral("%1 (%2).%3").arg(argStr(fi.completeBaseName()), argStr(n), argStr(fi.suffix()));
         names.insert(name);
         out.emplace_back(name, fi.absoluteFilePath());
+    }
+    return out;
+}
+
+std::vector<Ed3kOwnSets::ScannedFile> Ed3kOwnSets::statFiles(const QString& folder, const QStringList& files)
+{
+    std::vector<ScannedFile> out;
+    for (auto& [path, file] : scanFiles(folder, files)) {
+        const QFileInfo fi(file);
+        out.push_back({std::move(path), std::move(file), fi.size(), fi.lastModified().toMSecsSinceEpoch()});
     }
     return out;
 }
@@ -1753,20 +1808,116 @@ QString Ed3kOwnSets::keyRefusal(ffi::KeyKind files, ffi::KeyKind set)
 
 void Ed3kOwnSets::updateWatch()
 {
+    const quint64 gen = ++m_watchGen;
     if (!m_watch || !m_started) {
         delete m_watcher;
         m_watcher = nullptr;
         return;
     }
-    // SharedDirWatcher is not recursive: the folder and every subfolder (dot names left out,
-    // as scan() does)
-    QStringList dirs;
+    QStringList folders;
+    for (const auto& [id, s] : m_sets)
+        if (s.published && !s.folder.isEmpty())
+            folders << s.folder;
+    // SharedDirWatcher is not recursive: the subfolders walked on a worker (a NAS folder
+    // stalled the core here on each folder event)
+    QPointer<Ed3kOwnSets> self(this);
+    QThreadPool::globalInstance()->start([self, gen, folders] {
+        QStringList dirs = watchDirsOf(folders);
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [self, gen, dirs = std::move(dirs)] {
+            if (!self || gen != self->m_watchGen || !self->m_watch || !self->m_started)
+                return;
+            if (!self->m_watcher) {
+                self->m_watcher = new SharedDirWatcher(self);
+                self->m_watcher->setTimings(self->m_watchSettleMs, self->m_watchMaxHoldMs, SharedDirWatcher::kDefaultPollMs);
+                connect(self->m_watcher, &SharedDirWatcher::directoryChanged, self, &Ed3kOwnSets::onFolderChanged);
+                connect(self->m_watcher, &SharedDirWatcher::overflow, self, [s = self.data()] { s->onFolderChanged(QString()); });
+            }
+            self->m_watcher->setRoots(dirs);
+        }, Qt::QueuedConnection);
+    });
+}
+
+void Ed3kOwnSets::onFolderChanged(const QString& dir)
+{
+    if (!m_started)
+        return;
+    const QString changed = QDir::cleanPath(dir);
+    std::vector<ScanJob> jobs;
     for (const auto& [id, s] : m_sets) {
-        if (!s.published || s.folder.isEmpty() || !QFileInfo(s.folder).isDir())
+        if (!s.published || s.folder.isEmpty())
             continue;
-        dirs << s.folder;
-        const QDir root(s.folder);
-        QDirIterator it(s.folder, QDir::Dirs | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+        const QString folder = QDir::cleanPath(s.folder);
+        if (!dir.isEmpty() && changed != folder && !changed.startsWith(folder + QLatin1Char('/')))
+            continue;
+        const auto b = m_builds.find(ownerOf(s.id));
+        jobs.push_back({QString::fromLatin1(s.id.toHex()), s.folder, s.files,
+                        b != m_builds.end() && !b->second->scanning ? b->second->members : s.members});
+    }
+    if (jobs.empty())
+        return;
+    // scanned on a worker (was: here, a folder walk and a stat per file each event)
+    const quint64 gen = ++m_scanGen;
+    QStringList ids;
+    for (const ScanJob& job : jobs) {
+        ids << job.idHex;
+        m_scanOf[job.idHex] = gen;
+    }
+    QPointer<Ed3kOwnSets> self(this);
+    QThreadPool::globalInstance()->start([self, gen, ids, jobs = std::move(jobs)] {
+        QStringList due;
+        for (const ScanJob& job : jobs)
+            if (filesChanged(job))
+                due << job.idHex;
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [self, gen, ids, due = std::move(due)] {
+            if (!self || !self->m_started)
+                return;
+            bool current = false;
+            for (const QString& idHex : ids) {
+                // a newer event of this set scans it again (was: of any set, its change was lost); a stop drops it
+                if (self->m_scanOf.value(idHex) != gen)
+                    continue;
+                self->m_scanOf.remove(idHex);
+                current = true;
+                if (!due.contains(idHex))
+                    continue;
+                const Set* s = self->find(idHex);
+                if (!s || !s->published)
+                    continue;
+                logEd3k(QStringLiteral("ed3k: own set %1: its folder changed, a new version").arg(idHex));
+                // the GUI's "Publish New Version"
+                if (auto ok = self->publishNewVersion(idHex); !ok)
+                    logEd3kWarning(QStringLiteral("ed3k: own set %1: no new version (%2)").arg(idHex, ok.error()));
+            }
+            // subfolders made or gone
+            if (current)
+                self->updateWatch();
+        }, Qt::QueuedConnection);
+    });
+}
+
+bool Ed3kOwnSets::filesChanged(const ScanJob& job)
+{
+    const auto files = scanFiles(job.folder, job.files);
+    if (files.size() != job.members.size())
+        return true;
+    return std::ranges::any_of(files, [&](const auto& pf) {
+        const auto m = std::ranges::find_if(job.members, [&](const Member& o) { return o.path == pf.first && o.file == pf.second; });
+        if (m == job.members.end())
+            return true;
+        const QFileInfo fi(pf.second);
+        return m->fileSize != fi.size() || m->mtimeMs != fi.lastModified().toMSecsSinceEpoch();
+    });
+}
+
+QStringList Ed3kOwnSets::watchDirsOf(const QStringList& folders)
+{
+    QStringList dirs;
+    for (const QString& folder : folders) {
+        if (!QFileInfo(folder).isDir())
+            continue;
+        dirs << folder;
+        const QDir root(folder);
+        QDirIterator it(folder, QDir::Dirs | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
         while (it.hasNext()) {
             const QString d = it.next();
             const QStringList parts = root.relativeFilePath(d).split(QLatin1Char('/'));
@@ -1775,55 +1926,7 @@ void Ed3kOwnSets::updateWatch()
         }
     }
     dirs.removeDuplicates();
-    if (!m_watcher) {
-        m_watcher = new SharedDirWatcher(this);
-        m_watcher->setTimings(m_watchSettleMs, m_watchMaxHoldMs, SharedDirWatcher::kDefaultPollMs);
-        connect(m_watcher, &SharedDirWatcher::directoryChanged, this, &Ed3kOwnSets::onFolderChanged);
-        connect(m_watcher, &SharedDirWatcher::overflow, this, [this] { onFolderChanged(QString()); });
-    }
-    m_watcher->setRoots(dirs);
-}
-
-void Ed3kOwnSets::onFolderChanged(const QString& dir)
-{
-    if (!m_started)
-        return;
-    const QString changed = QDir::cleanPath(dir);
-    bool refresh = false;
-    for (auto& [id, s] : m_sets) {
-        if (!s.published || s.folder.isEmpty())
-            continue;
-        const QString folder = QDir::cleanPath(s.folder);
-        if (!dir.isEmpty() && changed != folder && !changed.startsWith(folder + QLatin1Char('/')))
-            continue;
-        refresh = true;
-        if (!filesChanged(s))
-            continue;
-        const QString idHex = QString::fromLatin1(s.id.toHex());
-        logEd3k(QStringLiteral("ed3k: own set %1: its folder changed, a new version").arg(idHex));
-        // the GUI's "Publish New Version"
-        if (auto ok = publishNewVersion(idHex); !ok)
-            logEd3kWarning(QStringLiteral("ed3k: own set %1: no new version (%2)").arg(idHex, ok.error()));
-    }
-    // subfolders made or gone
-    if (refresh)
-        updateWatch();
-}
-
-bool Ed3kOwnSets::filesChanged(const Set& s) const
-{
-    const auto b = m_builds.find(ownerOf(s.id));
-    const std::vector<Member>& members = b != m_builds.end() ? b->second->members : s.members;
-    const auto files = scan(s);
-    if (files.size() != members.size())
-        return true;
-    return std::ranges::any_of(files, [&](const auto& pf) {
-        const auto m = std::ranges::find_if(members, [&](const Member& o) { return o.path == pf.first && o.file == pf.second; });
-        if (m == members.end())
-            return true;
-        const QFileInfo fi(pf.second);
-        return m->fileSize != fi.size() || m->mtimeMs != fi.lastModified().toMSecsSinceEpoch();
-    });
+    return dirs;
 }
 
 std::optional<ffi::Key32> Ed3kOwnSets::publicKeyOf(const Set& s) const

@@ -86,8 +86,10 @@ void fetchFirst(const QString& hexRoot, const ArchiveGaps& ranges);
 /// GetDownloadDetails of the ed3k download @p hexRoot: the General page's fields as eD2K
 /// sends them (FileDetailDialog), network "ed3k", plus ed3kKey and ed3kAliases. Without
 /// @p generalOnly also the other pages: NOTE comments, media info, ed3k link, archive gaps.
-/// Empty: none.
-[[nodiscard]] std::optional<QCborMap> detailsOf(const QString& hexRoot, bool generalOnly = false);
+/// Empty: none. The file is read on the pool: @p reply runs on the core thread, if @p guard
+/// still exists then.
+void detailsOf(const QString& hexRoot, bool generalOnly, QObject* guard,
+               const std::function<void(const std::optional<QCborMap>&)>& reply);
 
 /// GetEd3kDownloads, also what PushEd3kDownloads carries.
 [[nodiscard]] QCborMap listToCbor();
@@ -95,8 +97,10 @@ void fetchFirst(const QString& hexRoot, const ArchiveGaps& ranges);
 /// The plain ed3k downloads as jobs (size, done, transferring, state) for DownloadProgress.
 [[nodiscard]] QList<SingleTransfer::Job> progressJobs();
 
-/// Broadcasts PushEd3kDownloads on every change of @p downloads for as long as it lives.
-void connectPushes(ed3k::Ed3kDownloads& downloads, std::function<void(const Ipc::IpcMessage&)> broadcast);
+/// Broadcasts PushEd3kDownloads on every change of @p downloads for as long as it lives,
+/// while @p wanted says a client listens.
+void connectPushes(ed3k::Ed3kDownloads& downloads, std::function<void(const Ipc::IpcMessage&)> broadcast,
+                   std::function<bool()> wanted);
 
 } // namespace Ed3kDownloadsBridge
 } // namespace eMule

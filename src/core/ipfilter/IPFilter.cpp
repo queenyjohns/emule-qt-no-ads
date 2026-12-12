@@ -11,10 +11,13 @@
 #include "utils/BackgroundFileWriter.h"
 #include "utils/ArgStr.h"
 
+#include <QCoreApplication>
 #include <QBuffer>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QPointer>
+#include <QThreadPool>
 #include <QRegularExpression>
 #include <QTimeZone>
 
@@ -307,6 +310,43 @@ int IPFilter::loadFromDefaultFile(const QString& configDir)
         return 0;
     }
     return loadFromFile(path);
+}
+
+void IPFilter::loadFromDefaultFileAsync(const QString& configDir, std::function<void(int entries)> done)
+{
+    QPointer<IPFilter> self(this);
+    QThreadPool::globalInstance()->start([self, configDir, done = std::move(done)]() mutable {
+        // parsed into a filter of the worker's own; its ranges are moved over
+        struct Parsed {
+            std::vector<IPFilterEntry> v4;
+            std::vector<IPFilterEntry6> v6;
+            bool loaded = false;
+            bool modified = false;
+        };
+        auto parsed = std::make_shared<Parsed>();
+        {
+            IPFilter tmp;
+            QObject::connect(&tmp, &IPFilter::filterLoaded, &tmp, [&parsed] { parsed->loaded = true; }, Qt::DirectConnection);
+            tmp.loadFromDefaultFile(configDir);
+            parsed->v4 = std::move(tmp.m_entries);
+            parsed->v6 = std::move(tmp.m_entries6);
+            parsed->modified = tmp.m_modified;
+        }
+        QMetaObject::invokeMethod(qApp, [self, parsed, done = std::move(done)] {
+            if (!self)
+                return;
+            self->removeAllFilters();
+            self->m_entries = std::move(parsed->v4);
+            self->m_entries6 = std::move(parsed->v6);
+            self->m_modified = parsed->modified;
+            if (parsed->loaded) {
+                emit self->filterLoaded(self->entryCount());
+                emit self->filterChanged();
+            }
+            if (done)
+                done(self->entryCount());
+        }, Qt::QueuedConnection);
+    });
 }
 
 int IPFilter::loadFromFile(const QString& filePath)

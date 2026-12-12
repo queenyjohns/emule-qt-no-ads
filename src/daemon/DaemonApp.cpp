@@ -178,6 +178,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <QElapsedTimer>
 
 
 namespace eMule {
@@ -199,6 +200,23 @@ QString appProxyUrl()
                              : QString();
     return QStringLiteral("%1://%2%3:%4").arg(argStr(scheme), argStr(auth), argStr(p.host), argStr(p.port));
 }
+
+/// Logs start steps slower than 1 s: a slow core start names its step (the loop, and so the
+/// stall watchdog's beat, waits for all of start())
+class StartupSteps {
+public:
+    StartupSteps() { m_timer.start(); }
+
+    void mark(const char* step)
+    {
+        if (const qint64 ms = m_timer.restart(); ms >= kSlowMs)
+            logWarning(QStringLiteral("Core start: %1 took %2 ms").arg(QLatin1StringView(step)).arg(ms));
+    }
+
+private:
+    static constexpr qint64 kSlowMs = 1000;
+    QElapsedTimer m_timer;
+};
 
 } // namespace
 
@@ -247,6 +265,8 @@ bool DaemonApp::start()
 {
     if (m_running)
         return true;
+
+    StartupSteps steps;
 
     // Install log forwarder first so all startup messages (including Kad start)
     // are captured in the buffer and visible to the GUI when it connects.
@@ -322,6 +342,7 @@ bool DaemonApp::start()
     }
 
     // Start IPC server
+    steps.mark("core session");
     m_ipcServer = std::make_unique<IpcServer>(this);
 
     // TLS identity for remote GUIs; they pin its fingerprint on first connect
@@ -478,6 +499,7 @@ bool DaemonApp::start()
     // Usenet. Always constructed; usenetEnabled() gates only the auto-start, so
     // the switch takes effect without a daemon restart.
     m_usenetSession = std::make_unique<usenet::UsenetSession>();
+    m_usenetSession->queue()->setBackgroundRestore(true);   // stored items read off the main thread
     usenet::theUsenetSession = m_usenetSession.get();
     connectUsenetPushes();
 
@@ -543,6 +565,7 @@ bool DaemonApp::start()
     // ed3k (packmule): after Usenet (E2's usenet join uses both). Its own UDP port,
     // mapped by CoreSession::buildPortMapRequests while ed3kEnabled()
 #ifdef EMULE_HAVE_ED3K
+    steps.mark("IPC server and Usenet");
     m_ed3kSession = std::make_unique<ed3k::Ed3kSession>();
     Ed3kBridge::setSession(m_ed3kSession.get());
     // the app's IP filter on ed3k too (#177), read live: no copy to refresh on a change.
@@ -572,6 +595,7 @@ bool DaemonApp::start()
     if (auto* queue = m_usenetSession->queue()) {
         m_usenetJoinQueue = ed3k::Ed3kUsenetJoin::queueAdapter(*queue);
         m_usenetJoin = std::make_unique<ed3k::Ed3kUsenetJoin>(*m_ed3kSession, *m_usenetJoinQueue, thePrefs.configDir());
+        m_usenetJoin->setBackgroundWrites(true);   // block writes off the main thread
         m_usenetJoin->connectQueue(*queue);
         m_usenetJoin->setHoldBack(!thePrefs.ed3kShareUsenetPosts());
         m_usenetJoin->setAnonKey(thePrefs.ed3kAnonUsenet());
@@ -579,6 +603,7 @@ bool DaemonApp::start()
     }
     // the share list over ed3k; also attaches on statusChanged
     if (theApp.sharedFileList) {
+        steps.mark("ed3k session");
         m_ed3kSharedSource = ed3k::Ed3kShared::listAdapter(*theApp.sharedFileList);
         m_ed3kShared = std::make_unique<ed3k::Ed3kShared>(*m_ed3kSession, *m_ed3kSharedSource, thePrefs.configDir());
         m_ed3kShared->connectList(*theApp.sharedFileList);
@@ -615,6 +640,7 @@ bool DaemonApp::start()
     // decline lists from URLs the operator set (pref ed3k.declineUrls; none by default)
     m_ed3kSession->setDeclineUrls(thePrefs.ed3kDeclineUrls());
     // friends and chat; attaches on statusChanged
+    steps.mark("ed3k shared files");
     m_ed3kFriends = std::make_unique<ed3k::Ed3kFriends>(*m_ed3kSession);
     applyEd3kChatOptions();
     Ed3kFriendsBridge::setFriends(m_ed3kFriends.get());
@@ -662,6 +688,7 @@ bool DaemonApp::start()
     // ed3k §11: an eD2K server's index node (ST_ED3K of its ident or description reply)
     theApp.ed3kIndexLink = [s = m_ed3kSession.get()](const QString& link) { (void)s->addIndexLink(link); };
     theApp.ed3kIndexDrop = [s = m_ed3kSession.get()](const QString& link) { (void)s->removeIndexLink(link); };
+    theApp.ed3kIndexConnect = [s = m_ed3kSession.get()](const QString& link) { return s->connectIndexLink(link); };
     m_ed3kBootstrap->setAsker([this](std::uint64_t ask, const QString& host, const QString& url) {
         if (!m_ipcServer || !m_ipcServer->hasReadyClient())
             return false;
@@ -757,7 +784,10 @@ bool DaemonApp::start()
     connect(m_ed3kChain.get(), &ed3k::Ed3kChain::txUnknown, this, pushChainStatus);
     // plain ed3k downloads; after Ed3kShared (it starts first on statusChanged and takes the
     // complete files of the share list: those are not shared twice)
+    steps.mark("ed3k friends, rooms, names, credit, filters");
     m_ed3kDownloads = std::make_unique<ed3k::Ed3kDownloads>(*m_ed3kSession, thePrefs.configDir());
+    m_ed3kDownloads->setBackgroundWrites(true);   // block writes off the main thread
+    m_ed3kDownloads->setBackgroundScans(true);   // temp dirs on a sleeping disk stalled the start
     {
         const QStringList temps = thePrefs.tempDirs();
         m_ed3kDownloads->setDirs(temps.isEmpty() ? QStringList{thePrefs.incomingDir()} : temps, thePrefs.incomingDir());
@@ -795,7 +825,7 @@ bool DaemonApp::start()
     Ed3kDownloadsBridge::connectPushes(*m_ed3kDownloads, [this](const IpcMessage& msg) {
         if (m_ipcServer)
             m_ipcServer->broadcast(msg);
-    });
+    }, [this] { return m_ipcServer && m_ipcServer->hasSubscriber(IpcMsgType::PushEd3kDownloads); });
     // single transfer mode: torrent/usenet/hoster jobs joined with ed3k as Transfers rows
     SingleTransfer::setSession(m_ed3kSession.get(), [this](const IpcMessage& msg) {
         if (m_ipcServer)
@@ -852,6 +882,7 @@ bool DaemonApp::start()
     m_ed3kSeller->serve(*m_ed3kLiveBroadcast);
     Ed3kPaidSellerBridge::setSeller(m_ed3kSeller.get(), m_ed3kLiveBroadcast.get());
     // My ed3k Sets (batch 15): published again at each ed3k start; sold through the seller
+    steps.mark("ed3k downloads and sets");
     m_ed3kOwnSets = std::make_unique<ed3k::Ed3kOwnSets>(*m_ed3kSession, thePrefs.configDir());
     m_ed3kOwnSets->setSeller(m_ed3kSeller.get());
     m_ed3kOwnSets->setWatchFolders(thePrefs.ed3kOwnSetsWatch());
@@ -906,6 +937,7 @@ bool DaemonApp::start()
             m_ipcServer->broadcast(msg);
     });
     // ed3k keyword search: SearchType::Ed3k through the Meta search runner
+    steps.mark("ed3k own sets");
     m_ed3kSearch = std::make_unique<ed3k::Ed3kSearch>(*m_ed3kSession);
     MetaSearchService::instance().setEd3kRunner(m_ed3kSearch.get());
     // SearchType::Ed3kLive (batch 14): channel files fetched by the viewer's fetcher (kept for a watch)
@@ -996,7 +1028,9 @@ bool DaemonApp::start()
         connect(m_ed3kSets.get(), &ed3k::Ed3kSets::changed, m_ed3kSearch.get(), rejudge, Qt::QueuedConnection);
     }
     // hoster links (hoster.md); the resolver is the JDownloader sidecar when built in
+    steps.mark("ed3k search and eD2K join");
     m_hosterJoin = std::make_unique<ed3k::Ed3kHosterJoin>(*m_ed3kSession, thePrefs.configDir());
+    m_hosterJoin->setBackgroundScans(true);   // temp dirs on a sleeping disk stalled the start
     m_hosterJoin->setDeletedDays(thePrefs.ed3kDeletedFileDays());
     m_hosterJoin->setAnonKey(thePrefs.ed3kAnonHoster());
     // what unpacked archives hold (hoster.md §6.1): read on the unpacker's thread, published here.
@@ -1115,6 +1149,7 @@ bool DaemonApp::start()
         if (held && theApp.sharedFileList)
             theApp.sharedFileList->dropNeverShared();
     });
+    steps.mark("hoster join and upload");
     m_proxyBuyer = std::make_unique<ed3k::Ed3kProxyBuyer>(*m_ed3kSession, thePrefs.configDir());
     m_proxyBuyer->setWallet([this] {
         ed3k::Ed3kProxyBuyer::Wallet w;
@@ -1178,6 +1213,7 @@ bool DaemonApp::start()
         ed3k::Ed3kJavaRuntime* java = nullptr;
 #ifdef EMULE_HAVE_HOSTER_JD
         m_jdResolver = std::make_unique<ed3k::Ed3kJdResolver>();
+        m_jdResolver->setBackgroundInstalls(true);   // unpacks and zip reads off the core thread
         // one folder for ed3k: config/ed3k/java; older versions fetched it to <eMuleQt>/runtime
         m_javaRuntime = std::make_unique<ed3k::Ed3kJavaRuntime>(
             ed3k::stateDir(thePrefs.configDir()),
@@ -1218,6 +1254,7 @@ bool DaemonApp::start()
         });
         m_resolverUpdater = std::make_unique<ed3k::Ed3kResolverUpdater>(
             QDir(thePrefs.configDir()).filePath(QStringLiteral("ed3k/resolver/update")));
+        m_resolverUpdater->setBackgroundReads(true);   // the bundled zip's revision: a scan of the whole zip
         // a new zip: the resolver swaps it in once its sidecar is idle
         connect(m_resolverUpdater.get(), &ed3k::Ed3kResolverUpdater::zipReady, this, [this] { applyHosterConfig(); });
         // bundles ship no zip: the first one when a hoster link wants it, not at start
@@ -1285,7 +1322,7 @@ bool DaemonApp::start()
         Ed3kProxyBridge::connectPushes(*m_hosterProxy, [this](const IpcMessage& msg) {
             if (m_ipcServer)
                 m_ipcServer->broadcast(msg);
-        });
+        }, [this] { return m_ipcServer && m_ipcServer->hasSubscriber(IpcMsgType::PushProxyCache); });
         Ed3kHosterBridge::connectPushes(*m_hosterJoin, [this](const IpcMessage& msg) {
             if (m_ipcServer)
                 m_ipcServer->broadcast(msg);
@@ -1324,7 +1361,7 @@ bool DaemonApp::start()
             if (m_ipcServer)
                 m_ipcServer->broadcast(msg);
         });
-        m_linkGrabber->load();
+        m_linkGrabber->loadAsync();   // linkgrabber.json read on a worker
         // what the Add account dialogs offer: account plugins and favicons
         m_hosterCatalog = std::make_unique<ed3k::Ed3kHosterCatalog>(thePrefs.configDir());
         m_hosterCatalog->setResolver(resolver);
@@ -1361,6 +1398,7 @@ bool DaemonApp::start()
 #ifdef EMULE_HAVE_BITTORRENT
     m_btSession = std::make_unique<bt::BtSession>();
     btSession = m_btSession.get();
+    m_btSession->setBackgroundResumeReads(true);   // .fastresume files read off the core thread
     m_btWatchFolder = std::make_unique<bt::BtWatchFolder>(m_btSession.get());
     BtBridge::setSession(m_btSession.get());
 #ifdef EMULE_HAVE_ED3K
@@ -1460,6 +1498,7 @@ bool DaemonApp::start()
     // libtorrent drops the connected peers the new filter blocks (TCP and uTP alike)
     if (theApp.ipFilter)
         connect(theApp.ipFilter, &IPFilter::filterChanged, this, [] { BtBridge::applyIpFilter(); });
+    steps.mark("hoster resolver and link grabber");
     if (thePrefs.btEnabled() && !m_enginesHeld)
         m_btSession->start(BtBridge::settingsFromPrefs());
     else
@@ -1470,7 +1509,9 @@ bool DaemonApp::start()
     startEd3kAliasHelpers();
 #if defined(EMULE_HAVE_ED3K) && defined(EMULE_HAVE_BITTORRENT)
     // after both sessions; the node may run already (statusChanged was before this)
+    steps.mark("BitTorrent");
     m_torrentJoin = std::make_unique<ed3k::Ed3kTorrentJoin>(*m_ed3kSession, *m_btSession, thePrefs.configDir());
+    m_torrentJoin->setBackgroundWrites(true);   // block writes off the main thread
     m_torrentJoin->setI2pJoins(thePrefs.btI2pEd3kJoin());
     m_torrentJoin->setAnonKey(thePrefs.ed3kAnonTorrent());
     // torrent.md §6.3: private torrents join only with btShareMode "all"
@@ -1581,6 +1622,7 @@ bool DaemonApp::start()
             m_powerManager.get(), &PowerManager::evaluate);
     m_powerManager->start();
 
+    steps.mark("the rest");
     m_running = true;
     logInfo(QStringLiteral("Daemon started — IPC server on %1 port %2")
                 .arg(argStr(addressListText(m_ipcServer->listenAddresses())), argStr(port)));
@@ -1602,6 +1644,15 @@ void DaemonApp::stop()
 
     // Each step on record: a hung teardown names where it stopped (#129)
     logInfo(QStringLiteral("Daemon stopping..."));
+    // The IPC server goes last: the GUIs see each step, and its end is the core's.
+    // Nothing read or broadcast from here on, the objects behind it go away
+    const auto announce = [this](const char* stage) {
+        if (m_ipcServer)
+            m_ipcServer->announceStop(QLatin1StringView(stage));
+    };
+    if (m_ipcServer)
+        m_ipcServer->beginShutdown();
+    announce("begin");
     m_autoUpdater.reset();
 
     // First: its predicate reads the Usenet session and core queues.
@@ -1645,6 +1696,7 @@ void DaemonApp::stop()
     m_sharedOrigins.save();
 #ifdef EMULE_HAVE_ED3K
     logInfo(QStringLiteral("Stopping ed3k..."));
+    announce("ed3k");
     // the joins first: save themselves and close their downloads while the engines run
     theApp.ed3kHint = {};
     theApp.partVerdict = {};
@@ -1735,6 +1787,7 @@ void DaemonApp::stop()
     theApp.ed3kKadSeed = {};
     theApp.ed3kIndexLink = {};
     theApp.ed3kIndexDrop = {};
+    theApp.ed3kIndexConnect = {};
     Ed3kBridge::setBootstrap(nullptr);
     m_ed3kBootstrap.reset();
     Ed3kNamesBridge::setNames(nullptr, nullptr);
@@ -1806,6 +1859,7 @@ void DaemonApp::stop()
 #endif
 
     logInfo(QStringLiteral("Stopping Usenet..."));
+    announce("usenet");
     if (theApp.statsHistory)
         theApp.statsHistory->setUsenetDownRateSource({});
     usenet::theUsenetSession = nullptr;
@@ -1815,6 +1869,7 @@ void DaemonApp::stop()
     m_usenetSession.reset();
 
     logInfo(QStringLiteral("Stopping BitTorrent..."));
+    announce("bt");
     // saves resume data and the DHT state; before IPC and core go away
     if (theApp.statsHistory)
         theApp.statsHistory->setBtRateSource({});
@@ -1845,17 +1900,19 @@ void DaemonApp::stop()
     m_notifierBridge.reset();
 
     m_ipcListenWatch.reset();
-    if (m_ipcServer)
-        m_ipcServer->stop();
-    m_ipcServer.reset();
 
     logInfo(QStringLiteral("Stopping eD2K and Kad..."));
+    announce("ed2k");
     if (m_coreSession)
         m_coreSession->stop();
     m_coreSession.reset();
 
     // resume data and ed3k joins written in the background land before exit
+    announce("files");
     BackgroundFileWriter::instance().flush();
+    if (m_ipcServer)
+        m_ipcServer->stop();
+    m_ipcServer.reset();
     m_running = false;
     logInfo(QStringLiteral("Daemon stopped."));
 
@@ -1989,9 +2046,12 @@ void DaemonApp::startWebServer()
     // The web port only needs forwarding while the server is actually up, and
     // only when the user asked for it. This is what finally gives the
     // webServerUPnP preference an effect — the old UPnPManager exposed
-    // enableWebServerPort() but nothing ever called it.
-    if (m_coreSession)
+    // enableWebServerPort() but nothing ever called it. Map the bound port: 0 when
+    // the listen failed (e.g. a second instance on the same port)
+    if (m_coreSession) {
+        m_coreSession->setWebServerPort(m_webServer->port());
         m_coreSession->updatePortMappings();
+    }
 }
 
 namespace {
@@ -2024,7 +2084,9 @@ void DaemonApp::connectUsenetPushes()
         const auto subKey = static_cast<quint32>(qHash(id));
         coalescer->post(IpcMsgType::PushUsenetQueueItem, [this, id] {
             IpcMessage msg(IpcMsgType::PushUsenetQueueItem, 0);
-            if (auto* session = m_usenetSession.get(); session && session->queue()) {
+            // no row for a list off screen; the empty message still hints the REST events
+            if (auto* session = m_usenetSession.get();
+                session && session->queue() && m_ipcServer->hasSubscriber(IpcMsgType::PushUsenetQueueItem)) {
                 if (const auto* item = session->queue()->findItem(id))
                     msg.append(UsenetBridge::itemToCbor(*item));
             }
@@ -2079,7 +2141,9 @@ void DaemonApp::connectBtPushes()
     });
 
     // A row per second per torrent: coalesced on the id
-    connect(m_btSession.get(), &bt::BtSession::torrentChanged, this, [coalescer](const QString& id) {
+    connect(m_btSession.get(), &bt::BtSession::torrentChanged, this, [this, coalescer](const QString& id) {
+        if (!m_ipcServer->hasSubscriber(IpcMsgType::PushTorrentUpdate))
+            return;   // Torrents refetches when it shows
         coalescer->post(IpcMsgType::PushTorrentUpdate, [id] {
             IpcMessage msg(IpcMsgType::PushTorrentUpdate, 0);
             msg.append(BtBridge::rowToCbor(id));
@@ -2159,10 +2223,29 @@ void DaemonApp::guardSavedTorrents()
 {
 #ifdef EMULE_HAVE_BITTORRENT
     const bt::BtSettings settings = BtBridge::settingsFromPrefs();
+    // resume files with info dicts, MBs: was read here, on the core thread
+    QThreadPool::globalInstance()->start([self = QPointer<DaemonApp>(this), stateDir = settings.stateDir,
+                                          downloadDir = settings.downloadDir] {
+        auto saved = std::make_shared<QList<bt::BtSavedTorrent>>(bt::BtSession::savedTorrents(stateDir, downloadDir));
+        QCoreApplication* const app = QCoreApplication::instance();
+        if (!app)
+            return;
+        QMetaObject::invokeMethod(app, [self, saved] {
+            // started meanwhile: the session's own rows feed the guard
+            if (self && !(self->m_btSession && self->m_btSession->isRunning()))
+                self->guardTorrents(*saved);
+        }, Qt::QueuedConnection);
+    });
+#endif
+}
+
+#ifdef EMULE_HAVE_BITTORRENT
+void DaemonApp::guardTorrents(const QList<bt::BtSavedTorrent>& saved)
+{
     QStringList released;
     QStringList completed;
     bool blockedMore = false;
-    for (const bt::BtSavedTorrent& t : bt::BtSession::savedTorrents(settings.stateDir, settings.downloadDir)) {
+    for (const bt::BtSavedTorrent& t : saved) {
         const auto change = m_btShareGuard.update(t.row.id, t.row, [&t] { return std::optional(t.files); });
         released += change.released;
         blockedMore = blockedMore || change.blockedMore;
@@ -2177,8 +2260,8 @@ void DaemonApp::guardSavedTorrents()
     for (const QString& f : std::as_const(completed))
         if (!m_btShareGuard.blocks(f))
             (void)theApp.sharedFileList->addFileInSharedLocation(f);
-#endif
 }
+#endif
 
 void DaemonApp::applyI2pRouter(const bt::BtSettings& settings)
 {
@@ -3085,8 +3168,10 @@ void DaemonApp::stopWebServer()
         m_webServer->stop();
         m_webServer.reset();
     }
-    if (m_coreSession)
+    if (m_coreSession) {
+        m_coreSession->setWebServerPort(0);
         m_coreSession->updatePortMappings();
+    }
 }
 
 void DaemonApp::onWebServerConfigChanged()

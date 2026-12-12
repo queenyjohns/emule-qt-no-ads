@@ -410,7 +410,12 @@ public:
     /// The same on the disk worker: returns at once, the outcome arrives through
     /// applyFlushResult(). Until then the data counts as buffered — not servable,
     /// and saved as gaps. Inline when there is no worker.
-    void flushBufferAsync();
+    /// @p verifyToo: also with nothing buffered, for changed parts that wait for a check.
+    void flushBufferAsync(bool verifyToo = false);
+    /// @p then once what is buffered is on disk (flushBufferAsync, no wait); at once when
+    /// nothing is. A failed write, no room or a move: as it is then. File gone meanwhile:
+    /// after that, so @p then looks the file up instead of holding it.
+    void whenFlushed(std::function<void()> then);
     void applyFlushResult(PartFileWriteResult& result, bool forceICH = false, bool noAICH = false);
     [[nodiscard]] bool isFlushPending() const { return m_flushToken != 0; }
     /// No gap left, but the disk worker has not said yet whether the last parts
@@ -856,6 +861,21 @@ private:
     [[nodiscard]] PartDigestRequest digestRequest(uint32 partNumber);
     [[nodiscard]] QString partFilePath() const;
     void finishPendingFlush(bool forceICH, bool noAICH);
+    /// whenFlushed() calls: run once no write is out and nothing is buffered (@p asIs: now).
+    void settleFlush(bool asIs);
+    /// aichRecoveryDataAvailable() on a worker: the part read and hashed with the geometry
+    /// of its recovery node; nullptr tree: unreadable.
+    /// @p missing: blockGaps() at the read.
+    void aichRecoveryHashed(uint32 partNumber, std::shared_ptr<AICHHashTree> tree, const PartDigest& digest,
+                            const std::vector<uint64>& missing);
+    /// aichRecoveryDataAvailable(); @p flushes: waited for that many already
+    void recoverWithAICH(uint32 partNumber, int flushes);
+    /// Bytes of the range still buffered or with the disk worker.
+    [[nodiscard]] bool hasUnwrittenData(uint64 start, uint64 end) const;
+    /// Bytes missing in each EMBLOCKSIZE block of the part.
+    [[nodiscard]] std::vector<uint64> blockGaps(uint64 partStart, uint64 partLen) const;
+    /// relocate()'s copy on a worker, once no write is out.
+    void startRelocateThread(const QString& target, const QString& metName);
     /// moveTo() worker done: switch to the new place (ok) and resume as before. Also
     /// from the destructor, for a move that finished before its queued call ran.
     void finishRelocate();
@@ -968,6 +988,7 @@ private:
     bool m_paused = false;
     bool m_destroying = false;   // set first thing in the destructor
     bool m_stopped = false;
+    bool m_cancelled = false;   // stopFile(true): no .part.met any more
     bool m_insufficient = false;
     bool m_completionError = false;
     CompletionFailure m_completionFailure = CompletionFailure::None;
@@ -994,6 +1015,9 @@ private:
     bool m_relocating = false;
     bool m_resumeAfterRelocate = false;
     std::vector<uint32> m_aichRecoveryAfterRelocate;   // parts whose recovery data came mid-move
+    bool m_verifyAgain = false;   ///< changed parts the last disk job had no digest for
+    std::vector<std::function<void()>> m_afterFlush;   ///< whenFlushed()
+    std::set<uint32> m_aichRecoveryHashing;            ///< parts read on a worker for AICH recovery
     QString m_completionDir;   ///< moveTo() of a finished file: completes here, not incoming
     QByteArray m_completedAICHMaster;   // root of the set the move thread stored
     bool m_recoveringArchive = false;

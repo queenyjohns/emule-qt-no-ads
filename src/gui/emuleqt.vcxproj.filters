@@ -715,6 +715,9 @@
     <ClInclude Include="controls\Ed3kDownloadRows.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="controls\ChangedRows.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="controls\BarShader.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -908,6 +911,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="utils\ColorUtils.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="utils\SortHold.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="utils\NzbAdd.h">

@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <memory>
 #include <optional>
 
@@ -54,7 +55,8 @@ public:
     void bindTransferSplitter(QSplitter* splitter);
     void bindSharedHorzSplitter(QSplitter* splitter);
     void bindSharedVertSplitter(QSplitter* splitter);
-    void bindMessagesSplitter(QSplitter* splitter);
+    /// true when saved sizes were restored
+    bool bindMessagesSplitter(QSplitter* splitter);
     void bindIrcSplitter(QSplitter* splitter);
     void bindStatsSplitter(QSplitter* splitter);
     /// Torrents tab: the list over the Peers/Trackers/Files pane.
@@ -279,10 +281,10 @@ public:
 
     /// "Don't show this again" on the Low ID hint. One-way: save() keeps a true
     /// already on disk, so another GUI window's stale copy cannot undo it (#146).
-    [[nodiscard]] bool lowIdHintDisabled() const { return m_lowIdHintDisabled; }
+    [[nodiscard]] bool lowIdHintDisabled() const { return m_lowIdHintDisabled || *m_lowIdHintOffOnDisk; }
     void setLowIdHintDisabled(bool disabled)
     {
-        if (m_lowIdHintDisabled == disabled)
+        if (lowIdHintDisabled() == disabled)
             return;
         m_lowIdHintDisabled = disabled;
         save();   // now, not debounced: the session may not exit cleanly
@@ -668,7 +670,7 @@ public:
 private:
     /// Restore @p sizes into @p splitter and capture every later drag into it.
     /// Shared by all eight bind*Splitter() entry points.
-    void bindSplitter(QSplitter* splitter, QList<int>& sizes);
+    bool bindSplitter(QSplitter* splitter, QList<int>& sizes);
 
     /// One-time move of the keys older builds kept in the platform QSettings store
     /// (~/.config/eMule/GUI.conf, a macOS plist, the registry), which ignored --config.
@@ -715,6 +717,8 @@ private:
     int m_dateFormat = 0;
     int m_startCount = 0;
     bool m_lowIdHintDisabled = false;
+    /// Set by the writer's thread when it finds the tick of another window in the file
+    std::shared_ptr<std::atomic_bool> m_lowIdHintOffOnDisk = std::make_shared<std::atomic_bool>(false);
     bool m_showCountryFlags = true;
     bool m_showTaskbarProgress = true;
     bool m_mainAlwaysOnTop = false;

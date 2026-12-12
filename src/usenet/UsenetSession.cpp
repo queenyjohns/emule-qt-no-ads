@@ -1,6 +1,7 @@
 #include "UsenetSession.h"
 
 #include "nntp/NntpServerPool.h"
+#include "nntp/NntpSocket.h"
 #include "queue/UsenetQueue.h"
 #include "queue/UsenetQueueStore.h"
 #include "queue/UsenetWatchFolder.h"
@@ -95,6 +96,14 @@ void UsenetSession::applyPreferences()
     m_pool->setRetryInterval(thePrefs.usenetRetryIntervalSeconds());
     m_pool->setServers(thePrefs.usenetServers());
 
+    // usenetDirect flipped: open connections still use the old route, reopen them
+    const bool direct = thePrefs.usenetDirect();
+    const bool routeFlipped = direct != NntpSocket::skipBoundInterface();
+    NntpSocket::setSkipBoundInterface(direct);
+    if (routeFlipped)
+        logUsenet(direct ? QStringLiteral("Usenet: connections skip the bound network interface")
+                         : QStringLiteral("Usenet: connections use the bound network interface"));
+
     // Compile the subject rules and throw them away. The only reason is the log:
     // a pattern the user got wrong is named here, at start-up, instead of the
     // first time an NZB happens to be added. Once per *change* — this function
@@ -132,6 +141,8 @@ void UsenetSession::applyPreferences()
             .sfv = thePrefs.usenetSfvCheck(),
         });
     }
+    if (routeFlipped)
+        onNetworkRouteChanged();
 }
 
 int UsenetSession::refetchRange(const QString& itemId, int fileIndex, qint64 offset,
@@ -150,6 +161,8 @@ void UsenetSession::remapCategories(const QHash<uint32, uint32>& oldToNew)
 {
     // Listed: the live items are the truth and persist themselves. Otherwise
     // the queue is holding nothing, and the sidecars on disk are all there is.
+    if (m_queue)
+        m_queue->waitForRestore();   // start()'s read: not the files under it
     if (m_queue && m_queue->itemsRestored()) {
         m_queue->remapCategories(oldToNew);
         return;

@@ -54,6 +54,8 @@ const QString kHopsFile = QStringLiteral("hops.dat");
 const QString kRoomsFile = QStringLiteral("rooms.dat");   // secret (generation keys): owner-only
 const QString kNamesFile = QStringLiteral("names.dat");
 const QString kPaidFile = QStringLiteral("paid.dat");
+// upload slots held at shutdown, offered again after a quick restart (packmule resume.rs)
+const QString kSlotsFile = QStringLiteral("upload-slots.dat");
 
 // toAddress / toQHostAddress: moved to Ed3kPlumbing (shared with Ed3kLan)
 
@@ -531,16 +533,42 @@ bool Ed3kSession::removeIndexLink(const QString& link)
 {
     const QString trimmed = link.trimmed();
     const QByteArray text = trimmed.toUtf8();
-    const auto parsed = ffi::parseNodeLink(std::string_view(text.constData(), std::size_t(text.size())));
-    if (!parsed)
+    if (!ffi::parseNodeLink(std::string_view(text.constData(), std::size_t(text.size()))))
         return false;
-    m_indexLinks.removeAll(trimmed);
-    logEd3k(QStringLiteral("ed3k: index node of a disconnected eD2K server dropped: %1").arg(trimmed));
+    const bool byUser = m_userIndexLink == trimmed;
+    if (byUser)
+        m_userIndexLink.clear();
+    if (m_indexLinks.removeAll(trimmed) > 0 || byUser)
+        logEd3k(QStringLiteral("ed3k: index node of a disconnected eD2K server dropped: %1").arg(trimmed));
     if (!m_engine)
         return true;
-    // NOT_FOUND: never dialled (auto connect off); the next of the list only with auto connect
-    if (auto ok = m_engine->removeIndexNode(now(), parsed->id, m_autoIndex); !ok && ok.error() != ffi::Error::NotFound)
-        logEd3kWarning(QStringLiteral("ed3k: index node not removed (error %1)").arg(errorName(ok.error())));
+    dropIndexLink(trimmed, m_autoIndex);   // the next of the list only with auto connect
+    pump();
+    emit statusChanged();
+    return true;
+}
+
+bool Ed3kSession::connectIndexLink(const QString& link)
+{
+    if (!m_engine)
+        return false;
+    const QString trimmed = link.trimmed();
+    const QByteArray text = trimmed.toUtf8();
+    const auto parsed = ffi::parseNodeLink(std::string_view(text.constData(), std::size_t(text.size())));
+    if (!parsed || parsed->endpoints.empty())
+        return false;
+    // one index node at a time (§11), as with a new eD2K server
+    for (const QString& old : QStringList(m_indexLinks) << m_userIndexLink)
+        if (!old.isEmpty() && old != trimmed)
+            dropIndexLink(old, false);
+    if (const auto links = m_engine->indexLinks(now()))   // one of an opened node link
+        for (const auto& l : *links)
+            if (l.current != 0 && !std::ranges::equal(l.node.id, parsed->id.bytes))
+                (void)m_engine->removeIndexNode(now(), ffi::NodeId{std::to_array(l.node.id)}, false);
+    m_indexLinks.clear();
+    m_userIndexLink = trimmed;
+    logEd3k(QStringLiteral("ed3k: connecting to the index node of an eD2K server: %1").arg(trimmed));
+    dialIndexLink(trimmed);
     pump();
     emit statusChanged();
     return true;
@@ -686,6 +714,29 @@ void Ed3kSession::pump()
     armTimer();
 }
 
+namespace {
+
+/// Down to 7/8 of @p cap, the ones seen longest ago first: one pass for many adds, not per add.
+template <class Map>
+void evictOldest(Map& map, std::size_t cap)
+{
+    if (map.size() <= cap)
+        return;
+    std::vector<qint64> seen;
+    seen.reserve(map.size());
+    for (const auto& [key, v] : map)
+        seen.push_back(v.lastSeen);
+    std::size_t drop = map.size() - (cap - cap / 8);
+    const auto nth = seen.begin() + std::ptrdiff_t(drop - 1);
+    std::ranges::nth_element(seen, nth);
+    const qint64 last = *nth;
+    // the older ones first, then of the same ms only as many as are left
+    drop -= std::erase_if(map, [last](const auto& kv) { return kv.second.lastSeen < last; });
+    std::erase_if(map, [last, &drop](const auto& kv) { return drop > 0 && kv.second.lastSeen == last && drop-- > 0; });
+}
+
+} // namespace
+
 void Ed3kSession::addPeerBytes(::ed3k::KeyKind key, const ::ed3k::NodeId& node, std::uint64_t up, std::uint64_t down)
 {
     constexpr std::size_t kMaxPeerBytesEntries = 4096;
@@ -704,12 +755,7 @@ void Ed3kSession::addPeerBytes(::ed3k::KeyKind key, const ::ed3k::NodeId& node, 
         std::erase_if(m_peerBytes, [&](const auto& kv) {
             return now - kv.second.lastSeen > kPeerStatsStaleMs;
         });
-        while (m_peerBytes.size() > kMaxPeerBytesEntries) {
-            auto oldest = std::ranges::min_element(m_peerBytes, {}, [](const auto& kv) {
-                return kv.second.lastSeen;
-            });
-            m_peerBytes.erase(oldest);
-        }
+        evictOldest(m_peerBytes, kMaxPeerBytesEntries);
     }
 
     if (down == 0)
@@ -720,6 +766,10 @@ void Ed3kSession::addPeerBytes(::ed3k::KeyKind key, const ::ed3k::NodeId& node, 
         std::erase_if(m_recentDown, [&](const auto& kv) {
             return kv.second.blocks.empty() || now - kv.second.blocks.back().first > kRateWindowMs;
         });
+    }
+    // an hour's staleness: once a minute is enough
+    if (now - m_statsPruned >= 60'000) {
+        m_statsPruned = now;
         std::erase_if(m_peerBytes, [&](const auto& kv) {
             return now - kv.second.lastSeen > kPeerStatsStaleMs;
         });
@@ -782,12 +832,7 @@ void Ed3kSession::addPeerFileDown(::ed3k::KeyKind key, const ::ed3k::NodeId& nod
         std::erase_if(m_peerFileDown, [&](const auto& kv) {
             return now - kv.second.lastSeen > kPeerStatsStaleMs;
         });
-        while (m_peerFileDown.size() > kMaxPeerFileDownEntries) {
-            auto oldest = std::ranges::min_element(m_peerFileDown, {}, [](const auto& kv) {
-                return kv.second.lastSeen;
-            });
-            m_peerFileDown.erase(oldest);
-        }
+        evictOldest(m_peerFileDown, kMaxPeerFileDownEntries);
     }
 }
 
@@ -1045,20 +1090,45 @@ void Ed3kSession::applyEd2kCap()
 
 void Ed3kSession::applyIndexLinks()
 {
-    if (!m_engine || !m_autoIndex)
+    if (!m_engine)
         return;
-    // packmule keeps one entry per node ID: repeats only refresh the address
-    for (const QString& link : std::as_const(m_indexLinks)) {
-        const QByteArray text = link.toUtf8();
-        const auto parsed = ffi::parseNodeLink(std::string_view(text.constData(), std::size_t(text.size())));
-        if (!parsed || parsed->endpoints.empty())
-            continue;
-        // its IPv4 endpoint first, else the link's first
-        const auto v4 = std::ranges::find_if(parsed->endpoints, [](const ffi::Address& a) { return a.isV4(); });
-        const ffi::Address& ep = v4 != parsed->endpoints.end() ? *v4 : parsed->endpoints.front();
-        if (auto ok = m_engine->addIndexNode(ffi::Node{parsed->id, ep}); !ok)
-            logEd3kWarning(QStringLiteral("ed3k: index node not added (error %1)").arg(errorName(ok.error())));
+    // the connected server's takes over from the one the user picked
+    if (m_autoIndex && !m_indexLinks.isEmpty() && !m_userIndexLink.isEmpty()) {
+        if (!m_indexLinks.contains(m_userIndexLink))
+            dropIndexLink(m_userIndexLink, false);
+        m_userIndexLink.clear();
     }
+    if (!m_userIndexLink.isEmpty())
+        dialIndexLink(m_userIndexLink);
+    if (!m_autoIndex)
+        return;
+    for (const QString& link : std::as_const(m_indexLinks))
+        dialIndexLink(link);
+}
+
+void Ed3kSession::dialIndexLink(const QString& link)
+{
+    const QByteArray text = link.toUtf8();
+    const auto parsed = ffi::parseNodeLink(std::string_view(text.constData(), std::size_t(text.size())));
+    if (!m_engine || !parsed || parsed->endpoints.empty())
+        return;
+    // its IPv4 endpoint first, else the link's first
+    const auto v4 = std::ranges::find_if(parsed->endpoints, [](const ffi::Address& a) { return a.isV4(); });
+    const ffi::Address& ep = v4 != parsed->endpoints.end() ? *v4 : parsed->endpoints.front();
+    // packmule keeps one entry per node ID: repeats only refresh the address
+    if (auto ok = m_engine->addIndexNode(ffi::Node{parsed->id, ep}); !ok)
+        logEd3kWarning(QStringLiteral("ed3k: index node not added (error %1)").arg(errorName(ok.error())));
+}
+
+void Ed3kSession::dropIndexLink(const QString& link, bool dialNext)
+{
+    const QByteArray text = link.toUtf8();
+    const auto parsed = ffi::parseNodeLink(std::string_view(text.constData(), std::size_t(text.size())));
+    if (!m_engine || !parsed)
+        return;
+    // NOT_FOUND: never dialled (auto connect off)
+    if (auto ok = m_engine->removeIndexNode(now(), parsed->id, dialNext); !ok && ok.error() != ffi::Error::NotFound)
+        logEd3kWarning(QStringLiteral("ed3k: index node not removed (error %1)").arg(errorName(ok.error())));
 }
 
 void Ed3kSession::setDeclined(DeclineList list)
@@ -1133,9 +1203,14 @@ void Ed3kSession::loadDeclineFile(bool force)
     // the dir catches a file created or written by rename; the file one in place
     if (m_declineWatch.directories().isEmpty()) {
         m_declineWatch.addPath(m_dir);
-        connect(&m_declineWatch, &QFileSystemWatcher::directoryChanged, this, [this] { loadDeclineFile(false); });
+        connect(&m_declineWatch, &QFileSystemWatcher::directoryChanged, this, [this] {
+            // every state save changes the dir: read only when the file is another one
+            if (declineStamp() != m_declineStamp)
+                loadDeclineFile(false);
+        });
         connect(&m_declineWatch, &QFileSystemWatcher::fileChanged, this, [this] { loadDeclineFile(false); });
     }
+    m_declineStamp = declineStamp();   // before the read: a write meanwhile is seen next time
     std::optional<DeclineList> file;
     if (QFileInfo::exists(path)) {
         if (!m_declineWatch.files().contains(path))
@@ -1155,6 +1230,12 @@ void Ed3kSession::loadDeclineFile(bool force)
     if (file)
         m_decline = std::move(*file);
     applyDeclined();
+}
+
+std::pair<qint64, qint64> Ed3kSession::declineStamp() const
+{
+    const QFileInfo fi(filePath(QString::fromLatin1(kDeclineFile)));
+    return fi.exists() ? std::pair{fi.lastModified().toMSecsSinceEpoch(), fi.size()} : std::pair<qint64, qint64>{-1, -1};
 }
 
 void Ed3kSession::applyUploadSlots()
@@ -1250,6 +1331,9 @@ void Ed3kSession::loadState()
     put(ffi::State::Rooms, kRoomsFile);
     put(ffi::State::Names, kNamesFile);
     put(ffi::State::Paid, kPaidFile);
+    // "Remember the upload queue" covers the slots of both networks
+    if (thePrefs.rememberUploadQueue())
+        put(ffi::State::Slots, kSlotsFile);
     // was: put(ffi::State::KadStore, kKadStoreFile), read here on the main thread
     putBlob(ffi::State::KadStore, kKadStoreFile,
             m_kadStoreRead.valid() ? m_kadStoreRead.get() : readBlob(filePath(kKadStoreFile)));
@@ -1288,6 +1372,8 @@ void Ed3kSession::saveState(bool all)
     saveSlot(ffi::State::Rooms, kRoomsFile);
     saveSlot(ffi::State::Names, kNamesFile);
     saveSlot(ffi::State::Paid, kPaidFile);
+    if (thePrefs.rememberUploadQueue())
+        saveSlot(ffi::State::Slots, kSlotsFile);
     // the records held for others, so they are not lost to the network until republished
     saveSlot(ffi::State::KadStore, kKadStoreFile);
     saveFriends();

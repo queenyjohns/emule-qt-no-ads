@@ -105,6 +105,11 @@ PartFile::~PartFile()
     if (!m_partMetFilename.isEmpty() && status() != PartFileStatus::Complete)
         savePartFile();
 
+    // whenFlushed() calls still waiting: run once this is gone, each looks the file up itself
+    if (QCoreApplication* const app = QCoreApplication::instance())
+        for (auto& then : std::exchange(m_afterFlush, {}))
+            QMetaObject::invokeMethod(app, std::move(then), Qt::QueuedConnection);
+
     // Null out m_reqFile in any sources still referencing this file,
     // so late socket-error callbacks don't dereference a dangling pointer.
     for (auto* client : m_srcList) {
@@ -701,17 +706,17 @@ uint32 PartFile::writeToBuffer(uint64 transize, const uint8* data,
     return static_cast<uint32>(end - start + 1);
 }
 
-void PartFile::flushBufferAsync()
+void PartFile::flushBufferAsync(bool verifyToo)
 {
-    if (m_relocating)
-        return;   // held: the bytes go to the new place
+    if (m_relocating || m_cancelled)
+        return;   // held: the bytes go to the new place (cancelled: nowhere)
     PartFileWriteThread* writer = theApp.partFileWriter;
     if (!writer || m_destroying) {
         flushBuffer();
         return;
     }
     // One job per file: what came in since goes with the next one.
-    if (m_bufferedData.empty() || m_flushToken != 0)
+    if (m_flushToken != 0 || (m_bufferedData.empty() && !(verifyToo && std::ranges::find(m_changedParts, true) != m_changedParts.end())))
         return;
 
     if (theApp.downloadQueue && !theApp.downloadQueue->reserveForWrite(this, m_totalBufferData)) {
@@ -757,11 +762,21 @@ void PartFile::flushBufferAsync()
     writer->enqueue(std::move(job), this);
 }
 
+void PartFile::whenFlushed(std::function<void()> then)
+{
+    m_afterFlush.push_back(std::move(then));
+    if (m_flushToken == 0)
+        settleFlush(false);
+}
+
 void PartFile::applyFlushResult(PartFileWriteResult& result, bool forceICH, bool noAICH)
 {
     if (result.token != m_flushToken || m_flushToken == 0)
         return;                          // not ours any more
     m_flushToken = 0;
+    // whenFlushed() calls: after this result is taken in (queued, dropped with the file)
+    if (!m_afterFlush.empty())
+        QTimer::singleShot(0, &m_partNotifier, [this, asIs = !result.written] { settleFlush(asIs); });
 
     if (!result.written) {
         // Held, not discarded: the bytes come back and the next flush tries again.
@@ -789,6 +804,8 @@ void PartFile::applyFlushResult(PartFileWriteResult& result, bool forceICH, bool
     m_flushingBytes = 0;
 
     verifyChangedParts(forceICH, noAICH, &result.digests);
+    if (std::exchange(m_verifyAgain, false))   // flagged while the worker was out (hashsetReceived)
+        QTimer::singleShot(0, &m_partNotifier, [this] { flushBufferAsync(/*verifyToo*/ true); });
 
     // A part came back bad: the sources that were held on the verdict take it up.
     if (!m_gapList.empty() && !m_destroying)
@@ -927,8 +944,13 @@ void PartFile::hashsetReceived()
         markChangedParts(static_cast<uint64>(p) * PARTSIZE, static_cast<uint64>(p) * PARTSIZE);
         any = true;
     }
-    if (any)
-        verifyChangedParts(/*forceICH*/ false, /*noAICH*/ false);
+    if (any) {
+        // was: verifyChangedParts() here, 9.28 MB read and hashed per part on this thread
+        if (theApp.partFileWriter && !m_destroying)
+            flushBufferAsync(/*verifyToo*/ true);   // a write still out: applyFlushResult goes on
+        else
+            verifyChangedParts(/*forceICH*/ false, /*noAICH*/ false);
+    }
 
     // Persist the new hashset
     savePartFile();
@@ -1942,6 +1964,7 @@ void PartFile::stopFile(bool cancel)
     // its ID. Doing it by hand here used to leave the search dangling, so Stop/Start
     // did not recover a file whose search ID had gone stale (Pause/Resume did).
     m_stopped = true;
+    m_cancelled = m_cancelled || cancel;
     pauseFile(false);
     removeAllSources(true);
 
@@ -1949,9 +1972,14 @@ void PartFile::stopFile(bool cancel)
                 .arg(argStr(cancel ? QStringLiteral("cancelled") : QStringLiteral("stopped")),
                      argStr(fileName())));
 
-    // Flush any buffered data
-    if (!m_bufferedData.empty())
+    // Flush any buffered data; cancelled: the file goes, only a write still out is waited for
+    if (cancel) {
+        finishPendingFlush(false, false);
+        m_bufferedData.clear();
+        m_totalBufferData = 0;
+    } else if (!m_bufferedData.empty()) {
         flushBuffer();
+    }
 
     m_lastSearchTimeKad = 0;
     m_totalSearchesKad = 0;
@@ -1970,10 +1998,11 @@ void PartFile::stopFile(bool cancel)
         if (partPath.endsWith(QStringLiteral(".met")))
             partPath.chop(4);
 
-        BackgroundFileWriter::instance().discard(metPath);   // no save lands after this
-        QFile::remove(partPath);                              // NNN.part
-        QFile::remove(metPath);                               // NNN.part.met
-        QFile::remove(metPath + QStringLiteral(".bak"));      // NNN.part.met.bak
+        // On the writer: unlinking many GB can take seconds. No save of the .met lands after.
+        // NNN.part last: while it is there no new download takes the number.
+        auto& writer = BackgroundFileWriter::instance();
+        writer.removeLater(metPath, {metPath + QStringLiteral(".bak")});
+        writer.removeLater(partPath);
 
         // Must happen before m_partMetFilename is cleared below — the list path cannot be
         // derived without it (MorphXT CPartFile::Delete, PartFile.cpp:4841).
@@ -2018,7 +2047,7 @@ QString PartFile::moveTo(const QString& dir)
     m_resumeAfterRelocate = (!m_paused && !m_stopped) || m_insufficient || m_writeError;
     if (!m_paused && !m_stopped)
         pauseFile(/*insufficient*/ false, /*quiet*/ true);
-    finishPendingFlush(false, false);
+    // was: finishPendingFlush() here, a wait for the disk worker; the copy starts once it is done
     if (m_partFileHandle.isOpen())
         m_partFileHandle.close();
 
@@ -2035,26 +2064,11 @@ QString PartFile::moveTo(const QString& dir)
     emit m_partNotifier.statusChanged(status());
     logInfo(QStringLiteral("Moving %1 to %2").arg(fileName(), target));
 
-    const QString src = partFilePath();
-    const QString dst = target + u'/' + metName.chopped(4);
-    const uint64 floor = thePrefs.checkDiskspace() ? thePrefs.minFreeDiskSpace() : 0;
-    auto result = std::make_shared<RelocateResult>();
-    result->dir = target;
-    result->metName = metName;
-    m_relocateResult = result;
-    QPointer<QObject> notifier(&m_partNotifier);
-    const uint64 held = static_cast<uint64>(m_completedSize) + m_totalBufferData;   // sparse: what is really there
-    m_relocateThread = QThread::create([this, notifier, result, src, dst, floor, held] {
-        // the old .part goes once the new one is in use (finishRelocate)
-        result->error = relocateFile(src, dst, floor, /*removeSource*/ false, &result->renamed, held,
-                                     &result->permille);
-        result->ok = result->error.isEmpty();
-        result->done = true;
-        // queued on the notifier: dropped once the file is gone
-        QMetaObject::invokeMethod(notifier.data(), [this] { finishRelocate(); }, Qt::QueuedConnection);
+    // a write still out goes to the old place first (m_relocating: nothing more is flushed)
+    whenFlushed([this, alive = QPointer<const PartFileNotifier>(&m_partNotifier), target, metName] {
+        if (alive)
+            startRelocateThread(target, metName);
     });
-    QObject::connect(m_relocateThread, &QThread::finished, m_relocateThread, &QObject::deleteLater);
-    m_relocateThread->start();
     return {};
 }
 
@@ -3041,7 +3055,8 @@ namespace {
 
 bool PartFile::savePartFile()
 {
-    if (m_fullName.isEmpty())
+    // cancelled: its files go, the delete would wait for this write
+    if (m_fullName.isEmpty() || m_cancelled)
         return false;
 
     // Writing the .met mid-rehash would persist a gap list the worker is about to
@@ -3347,10 +3362,12 @@ uint32 PartFile::process(uint32 reduceDownload, uint32 counter)
         // Deliberately not removed on sight: these sources pop in and out and cost more
         // churn than they save. Kept until either side's ID changes, and only thinned out
         // when we are near the source cap.
-        if (ds == DownloadState::LowToLowIP) {
+        // Once a second: the rendezvous check builds keys and asks every path (10 Hz with
+        // thousands of these sources was a core of its own).
+        if (ds == DownloadState::LowToLowIP && counter == 3) {
             // A NAT rendezvous also reaches it, unless one failed this session (net/natt).
-            const bool natReachable = theApp.natRendezvous && theApp.natRendezvous->canStart(*client);
-            if (client->hasLowID() && !theApp.canDoCallback(client) && !natReachable) {
+            if (client->hasLowID() && !theApp.canDoCallback(client)
+                && !(theApp.natRendezvous && theApp.natRendezvous->canStart(*client))) {
                 if (curTick >= m_lastPurgeTime + SEC2MS(30)
                     && sourceCount() >= static_cast<int>(maxSources()) * 4 / 5)
                 {
@@ -3983,6 +4000,7 @@ bool FileMoveThread::copyThenRename(const QString& srcPath, const QString& final
         return false;
 
     const qint64 total = srcFile.size();
+    ReadOnceHint hint(srcFile);   // read once, then deleted
     qint64 copied = 0;
     bool ok = true;
     std::vector<char> buf(256 * 1024);
@@ -3997,6 +4015,7 @@ bool FileMoveThread::copyThenRename(const QString& srcPath, const QString& final
             ok = false;
         else {
             copied += got;
+            hint.readUpTo(copied);
             if (onProgress)
                 onProgress(copied, total);
         }
@@ -4010,7 +4029,7 @@ bool FileMoveThread::copyThenRename(const QString& srcPath, const QString& final
         QFile::remove(staged);
         return false;
     }
-    QFile::remove(srcPath);
+    (void)removeWhenFree(srcPath);   // a reader may still hold it (Windows)
     return true;
 }
 
@@ -4076,10 +4095,8 @@ void PartFile::performFileMove(const QString& srcPath, const QString& destPath, 
         m_fileOp = PartFileOp::None;
         if (success) {
             // Delete .part.met and .bak, after any save still queued
-            BackgroundFileWriter::instance().discard(m_fullName);
-            QFile::remove(m_fullName);
-            QFile::remove(m_fullName + QStringLiteral(".bak"));
-            QFile::remove(m_fullName + QStringLiteral(".backup"));
+            BackgroundFileWriter::instance().removeLater(
+                m_fullName, {m_fullName + QStringLiteral(".bak"), m_fullName + QStringLiteral(".backup")});
 
             // The download is finished, so its saved source list is dead weight
             // (MorphXT CPartFile::PerformFileComplete, PartFile.cpp:4659).
@@ -4349,129 +4366,7 @@ void PartFile::requestAICHRecovery(uint32 partNumber)
 
 void PartFile::aichRecoveryDataAvailable(uint32 partNumber)
 {
-    if (partNumber >= partCount())
-        return;
-    // Moving: the handle would reopen the old .part; run once the move is done
-    if (m_relocating) {
-        if (std::ranges::find(m_aichRecoveryAfterRelocate, partNumber) == m_aichRecoveryAfterRelocate.end())
-            m_aichRecoveryAfterRelocate.push_back(partNumber);
-        return;
-    }
-
-    // Flush any pending data first (without requesting AICH again)
-    flushBuffer(/*forceICH*/ true, /*noAICH*/ true);
-
-    const uint64 partStart = static_cast<uint64>(partNumber) * PARTSIZE;
-    const uint64 partLen = std::min<uint64>(PARTSIZE, static_cast<uint64>(fileSize()) - partStart);
-
-    // If the part is already complete, nothing to recover
-    if (isComplete(partStart, partStart + partLen - 1)) {
-        logDebug([&]() -> QString { return QStringLiteral("PartFile AICH recovery: part %1 is already complete").arg(partNumber); });
-        return;
-    }
-
-    // Get the verified hash subtree for this part
-    const AICHHashTree* verifiedHash =
-        m_aichRecoveryHashSet.m_hashTree.findExistingHash(partStart, partLen);
-    if (!verifiedHash || !verifiedHash->m_hashValid) {
-        logWarning(QStringLiteral("PartFile AICH recovery: no verified hash for part %1").arg(partNumber));
-        return;
-    }
-
-    // Open file and read part data
-    if (!m_partFileHandle.isOpen()) {
-        QString partPath = m_fullName;
-        if (partPath.endsWith(QStringLiteral(".met")))
-            partPath.chop(4);
-        m_partFileHandle.setFileName(partPath);
-        if (!m_partFileHandle.open(QIODevice::ReadWrite))
-            return;
-    }
-
-    m_partFileHandle.seek(static_cast<qint64>(partStart));
-    QByteArray partData = m_partFileHandle.read(static_cast<qint64>(partLen));
-    if (static_cast<uint64>(partData.size()) != partLen)
-        return;
-
-    // Build our own AICH hash tree from the actual data on disk
-    AICHHashTree ourHash(verifiedHash->m_dataSize, verifiedHash->m_isLeftBranch,
-                         verifiedHash->getBaseSize());
-    KnownFile::createHashFromMemory(
-        reinterpret_cast<const uint8*>(partData.constData()),
-        static_cast<uint32>(partLen), nullptr, &ourHash);
-
-    if (!ourHash.m_hashValid) {
-        logWarning(QStringLiteral("PartFile AICH recovery: failed to hash part %1 data").arg(partNumber));
-        return;
-    }
-
-    // Compare block-by-block: recover good blocks, discard bad ones
-    uint64 recovered = 0;
-    for (uint64 pos = 0; pos < partLen; pos += EMBLOCKSIZE) {
-        const uint64 blockSize = std::min<uint64>(EMBLOCKSIZE, partLen - pos);
-        const AICHHashTree* verifiedBlock = verifiedHash->findExistingHash(pos, blockSize);
-        const AICHHashTree* ourBlock = ourHash.findExistingHash(pos, blockSize);
-
-        if (!verifiedBlock || !ourBlock || !verifiedBlock->m_hashValid || !ourBlock->m_hashValid)
-            continue;
-
-        if (ourBlock->m_hash == verifiedBlock->m_hash) {
-            // This block is valid — mark as filled
-            fillGap(partStart + pos, partStart + pos + blockSize - 1);
-            removeBlockFromList(partStart + pos, partStart + pos + blockSize - 1);
-            recovered += blockSize;
-            m_corruptionBlackBox.verifiedData(partStart + pos, partStart + pos + blockSize - 1);
-        } else {
-            m_corruptionBlackBox.corruptedData(partStart + pos, partStart + pos + blockSize - 1);
-        }
-    }
-
-    // AICH has just narrowed the damage to individual blocks, which is the whole
-    // point of it and the only place MFC ever bans for corruption
-    // (srchybrid/PartFile.cpp:5303).
-    punishCorruptionSenders(static_cast<uint16>(partNumber));
-
-    // Adjust corruption loss accounting (MFC: srchybrid/PartFile.cpp:5305-5308).
-    // No ICH credit here — MFC counts parts saved by ICH only on the re-hash path.
-    if (m_corruptionLoss >= recovered)
-        m_corruptionLoss -= recovered;
-    if (theApp.statistics)
-        theApp.statistics->subCorruptionLoss(recovered);
-
-    // Sanity check: if the part became complete, verify with MD4 too
-    if (isComplete(partStart, partStart + partLen - 1)) {
-        const PartVerdict verdict = hashSinglePart(partNumber);
-        if (verdict == PartVerdict::Unread) {
-            logError(QStringLiteral("PartFile AICH recovery: cannot read part %1 of '%2' back")
-                         .arg(partNumber).arg(fileName()));
-            markChangedParts(partStart, partStart);   // checked again on the next flush
-            return;
-        }
-        if (verdict == PartVerdict::Bad) {
-            logWarning(QStringLiteral("PartFile AICH recovery: part %1 completed but MD4 disagrees — marking corrupt")
-                           .arg(partNumber));
-            if (!fileIdentifier().hasAICHHash())
-                m_aichRecoveryHashSet.setStatus(EAICHStatus::Error);
-            addGap(partStart, partStart + partLen - 1);
-            return;
-        }
-
-        logDebug(QStringLiteral("PartFile AICH recovery: part %1 completed and MD4 verified").arg(partNumber));
-
-        // Remove from corrupted list
-        dropCorruptedPart(partNumber);
-
-        // A recovered part is a part we can serve. MFC srchybrid/PartFile.cpp:5329.
-        addToSharedFiles();
-
-        // Check if entire file is now complete
-        if (m_bufferedData.empty() && m_flushingData.empty())
-            completeIfVerified();
-    }
-
-    savePartFile();
-    logInfo(QStringLiteral("PartFile AICH recovery: recovered %1 of %2 bytes from part %3 of '%4'")
-                .arg(recovered).arg(partLen).arg(partNumber).arg(fileName()));
+    recoverWithAICH(partNumber, 0);
 }
 
 // ===========================================================================
@@ -5084,6 +4979,8 @@ void PartFile::finishPendingFlush(bool forceICH, bool noAICH)
         addGap(bd.start, bd.end);
     m_flushingData.clear();
     m_flushingBytes = 0;
+    if (!m_afterFlush.empty())
+        QTimer::singleShot(0, &m_partNotifier, [this] { settleFlush(false); });
 }
 
 void PartFile::finishRelocate()
@@ -5123,10 +5020,8 @@ void PartFile::finishRelocate()
         m_partFileHandle.setFileName(partFilePath());
         savePartFile();   // the .part.met is written fresh beside the data
 
-        BackgroundFileWriter::instance().discard(oldMet);
-        QFile::remove(oldMet);
-        QFile::remove(oldMet + QStringLiteral(".bak"));
-        QFile::remove(oldMet + QStringLiteral(".backup"));
+        BackgroundFileWriter::instance().removeLater(
+            oldMet, {oldMet + QStringLiteral(".bak"), oldMet + QStringLiteral(".backup")});
         // copied: a reader may still hold the old one (Windows), then it goes later
         if (!r->renamed)
             (void)removeWhenFree(oldPart);
@@ -5224,6 +5119,12 @@ void PartFile::verifyChangedParts(bool forceICH, bool noAICH,
         return it != digests->end() ? &it->second : nullptr;
     };
 
+    // Judged off the worker's digests: a part it has none for (flagged after its job went
+    // out) is for the next job, not for a read on this thread.
+    const bool canCheck = fileIdentifier().hasExpectedMD4HashCount()
+        || (fileIdentifier().hasAICHHash() && fileIdentifier().hasExpectedAICHHashCount());
+    const bool leaveUnread = digests && canCheck && theApp.partFileWriter && !m_destroying;
+
     // Hash verification per changed part (MD4 + AICH), mirroring MFC's
     // CPartFile::FlushBuffer (srchybrid/PartFile.cpp:4154-4220). Flag cleared first.
     for (uint32 p = 0; p < partCount(); ++p) {
@@ -5241,6 +5142,11 @@ void PartFile::verifyChangedParts(bool forceICH, bool noAICH,
             // (MFC tests IsCompleteBD here, srchybrid/PartFile.cpp:4163).
             if (!isCompleteBDSafe(partStart, partEnd)) {
                 m_changedParts[p] = true;
+                continue;
+            }
+            if (leaveUnread && !digestOf(p)) {
+                m_changedParts[p] = true;
+                m_verifyAgain = true;
                 continue;
             }
             bool aichAgreed = false;
@@ -5411,11 +5317,21 @@ void PartFile::adoptCompletedAICHHashSet()
                        .arg(fileName()));
     fileIdentifier().setAICHHash(master);
 
-    AICHRecoveryHashSet stored(fileSize());
-    stored.setMasterHash(master, EAICHStatus::HashSetComplete);
-    if (!stored.loadHashSet() || !fileIdentifier().setAICHHashSet(stored))
-        logDebug([&]() -> QString { return QStringLiteral("Failed to create AICH part hashset for %1").arg(fileName()); });
     setAICHRecoverHashSetAvailable(true);
+
+    // the part hashes from known2 on a worker (was: here, under the known2 lock)
+    QPointer<const PartFileNotifier> alive(&m_partNotifier);
+    QThreadPool::globalInstance()->start([this, alive, master, size = static_cast<uint64>(fileSize())] {
+        auto stored = std::make_shared<AICHRecoveryHashSet>(size);
+        stored->setMasterHash(master, EAICHStatus::HashSetComplete);
+        const bool loaded = stored->loadHashSet();
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [this, alive, master, stored, loaded] {
+            if (!alive || fileIdentifier().getAICHHash() != master)
+                return;
+            if (!loaded || !fileIdentifier().setAICHHashSet(*stored))
+                logDebug([&]() -> QString { return QStringLiteral("Failed to create AICH part hashset for %1").arg(fileName()); });
+        });
+    });
 }
 
 // Leaves no client holding this file as an A4AF alternative.
@@ -5953,6 +5869,255 @@ void PartFile::trimEndgameSources(uint64 now)
         client->setDownloadState(DownloadState::OnQueue);   // blocks go back to the others
         client->setLastAskedTime();   // no re-ask into a new slot right away
     }
+}
+
+void PartFile::startRelocateThread(const QString& target, const QString& metName)
+{
+    if (!m_relocating || m_destroying)
+        return;   // gone or given up meanwhile
+    const QString src = partFilePath();
+    const QString dst = target + u'/' + metName.chopped(4);
+    const uint64 floor = thePrefs.checkDiskspace() ? thePrefs.minFreeDiskSpace() : 0;
+    auto result = std::make_shared<RelocateResult>();
+    result->dir = target;
+    result->metName = metName;
+    m_relocateResult = result;
+    QPointer<QObject> notifier(&m_partNotifier);
+    const uint64 held = static_cast<uint64>(m_completedSize) + m_totalBufferData;   // sparse: what is really there
+    m_relocateThread = QThread::create([this, notifier, result, src, dst, floor, held] {
+        // the old .part goes once the new one is in use (finishRelocate)
+        result->error = relocateFile(src, dst, floor, /*removeSource*/ false, &result->renamed, held,
+                                     &result->permille);
+        result->ok = result->error.isEmpty();
+        result->done = true;
+        // queued on the notifier: dropped once the file is gone
+        QMetaObject::invokeMethod(notifier.data(), [this] { finishRelocate(); }, Qt::QueuedConnection);
+    });
+    QObject::connect(m_relocateThread, &QThread::finished, m_relocateThread, &QObject::deleteLater);
+    m_relocateThread->start();
+}
+
+void PartFile::settleFlush(bool asIs)
+{
+    if (m_afterFlush.empty() || m_flushToken != 0)
+        return;   // the result of the write out settles again
+    if (!asIs && !m_bufferedData.empty()) {
+        flushBufferAsync();   // held while moving; inline without a worker
+        if (m_flushToken != 0)
+            return;
+    }
+    // refused (no room), failed or held: as it is
+    for (auto& then : std::exchange(m_afterFlush, {}))
+        then();
+}
+
+// ---------------------------------------------------------------------------
+// AICH recovery — private
+// ---------------------------------------------------------------------------
+
+bool PartFile::hasUnwrittenData(uint64 start, uint64 end) const
+{
+    const auto touches = [&](const BufferedData& bd) { return bd.start <= end && bd.end >= start; };
+    return std::ranges::any_of(m_bufferedData, touches) || std::ranges::any_of(m_flushingData, touches);
+}
+
+std::vector<uint64> PartFile::blockGaps(uint64 partStart, uint64 partLen) const
+{
+    std::vector<uint64> out;
+    for (uint64 pos = 0; pos < partLen; pos += EMBLOCKSIZE)
+        out.push_back(totalGapSizeInRange(partStart + pos, partStart + std::min<uint64>(pos + EMBLOCKSIZE, partLen) - 1));
+    return out;
+}
+
+void PartFile::recoverWithAICH(uint32 partNumber, int flushes)
+{
+    if (partNumber >= partCount())
+        return;
+    // Moving: the handle would reopen the old .part; run once the move is done
+    if (m_relocating) {
+        if (std::ranges::find(m_aichRecoveryAfterRelocate, partNumber) == m_aichRecoveryAfterRelocate.end())
+            m_aichRecoveryAfterRelocate.push_back(partNumber);
+        return;
+    }
+
+    const uint64 partStart = static_cast<uint64>(partNumber) * PARTSIZE;
+    const uint64 partLen = std::min<uint64>(PARTSIZE, static_cast<uint64>(fileSize()) - partStart);
+
+    // The part's pending data on disk first (was: flushBuffer(forceICH, noAICH) inline).
+    // Twice at most: with no room or a failing disk it never gets there
+    if (hasUnwrittenData(partStart, partStart + partLen - 1)) {
+        if (flushes >= 2) {
+            logDebug([&]() -> QString { return QStringLiteral("PartFile AICH recovery: part %1 is not on disk, given up").arg(partNumber); });
+            return;
+        }
+        whenFlushed([this, alive = QPointer<const PartFileNotifier>(&m_partNotifier), partNumber, flushes] {
+            if (alive)
+                recoverWithAICH(partNumber, flushes + 1);
+        });
+        return;
+    }
+
+    // If the part is already complete, nothing to recover
+    if (isComplete(partStart, partStart + partLen - 1)) {
+        logDebug([&]() -> QString { return QStringLiteral("PartFile AICH recovery: part %1 is already complete").arg(partNumber); });
+        return;
+    }
+
+    // Get the verified hash subtree for this part
+    const AICHHashTree* verifiedHash =
+        m_aichRecoveryHashSet.m_hashTree.findExistingHash(partStart, partLen);
+    if (!verifiedHash || !verifiedHash->m_hashValid) {
+        logWarning(QStringLiteral("PartFile AICH recovery: no verified hash for part %1").arg(partNumber));
+        return;
+    }
+    if (!m_aichRecoveryHashing.insert(partNumber).second)
+        return;   // read already
+
+    // was: the part read (9.28 MB) and hashed on this thread; now on a worker, own handle
+    if (m_partFileHandle.isOpen())
+        m_partFileHandle.close();   // no stale pages against the worker's read
+    PartDigestRequest request;
+    request.part = partNumber;
+    request.start = partStart;
+    request.length = partLen;
+    request.wantAICH = true;
+    request.aichDataSize = verifiedHash->m_dataSize;
+    request.aichLeftBranch = verifiedHash->m_isLeftBranch;
+    request.aichBaseSize = verifiedHash->getBaseSize();
+    QPointer<const PartFileNotifier> alive(&m_partNotifier);
+    QThreadPool::globalInstance()->start([this, alive, request, path = partFilePath(),
+                                          missing = blockGaps(partStart, partLen)] {
+        auto tree = std::make_shared<AICHHashTree>(request.aichDataSize, request.aichLeftBranch, request.aichBaseSize);
+        PartDigest digest;
+        QFile f(path);
+        if (f.open(QIODevice::ReadOnly) && f.seek(static_cast<qint64>(request.start))) {
+            DiskLoadLimiter diskLoad;
+            QByteArray data;
+            {
+                const DiskLoadLimiter::Read timed(diskLoad);
+                data = f.read(static_cast<qint64>(request.length));
+            }
+            if (static_cast<uint64>(data.size()) == request.length) {
+                KnownFile::createHashFromMemory(reinterpret_cast<const uint8*>(data.constData()),
+                                                static_cast<uint32>(request.length), digest.md4.data(), tree.get());
+                digest.read = true;
+                digest.aichValid = tree->m_hashValid;
+                digest.aich = tree->m_hash;
+            }
+        }
+        if (!digest.read)
+            tree.reset();
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [this, alive, part = request.part, tree, digest, missing] {
+            if (alive)
+                aichRecoveryHashed(part, tree, digest, missing);
+        });
+    });
+}
+
+void PartFile::aichRecoveryHashed(uint32 partNumber, std::shared_ptr<AICHHashTree> tree, const PartDigest& digest,
+                                  const std::vector<uint64>& missing)
+{
+    m_aichRecoveryHashing.erase(partNumber);
+    if (!tree || partNumber >= partCount())
+        return;   // unreadable: asked again on the next corruption
+    // moved meanwhile: read once more at the new place
+    if (m_relocating) {
+        if (std::ranges::find(m_aichRecoveryAfterRelocate, partNumber) == m_aichRecoveryAfterRelocate.end())
+            m_aichRecoveryAfterRelocate.push_back(partNumber);
+        return;
+    }
+    const uint64 partStart = static_cast<uint64>(partNumber) * PARTSIZE;
+    const uint64 partLen = std::min<uint64>(PARTSIZE, static_cast<uint64>(fileSize()) - partStart);
+    if (isComplete(partStart, partStart + partLen - 1))
+        return;   // got whole meanwhile
+    const AICHHashTree* verifiedHash = m_aichRecoveryHashSet.m_hashTree.findExistingHash(partStart, partLen);
+    if (!verifiedHash || !verifiedHash->m_hashValid)
+        return;
+    const AICHHashTree& ourHash = *tree;
+
+    if (!ourHash.m_hashValid) {
+        logWarning(QStringLiteral("PartFile AICH recovery: failed to hash part %1 data").arg(partNumber));
+        return;
+    }
+
+    // Compare block-by-block: recover good blocks, discard bad ones
+    const std::vector<uint64> missingNow = blockGaps(partStart, partLen);
+    uint64 recovered = 0;
+    for (uint64 pos = 0; pos < partLen; pos += EMBLOCKSIZE) {
+        const auto block = static_cast<std::size_t>(pos / EMBLOCKSIZE);
+        // data came in since the read: the hash says nothing about it (nor about its sender)
+        if (block >= missing.size() || missing[block] != missingNow[block])
+            continue;
+        const uint64 blockSize = std::min<uint64>(EMBLOCKSIZE, partLen - pos);
+        const AICHHashTree* verifiedBlock = verifiedHash->findExistingHash(pos, blockSize);
+        const AICHHashTree* ourBlock = ourHash.findExistingHash(pos, blockSize);
+
+        if (!verifiedBlock || !ourBlock || !verifiedBlock->m_hashValid || !ourBlock->m_hashValid)
+            continue;
+
+        if (ourBlock->m_hash == verifiedBlock->m_hash) {
+            // This block is valid — mark as filled
+            fillGap(partStart + pos, partStart + pos + blockSize - 1);
+            removeBlockFromList(partStart + pos, partStart + pos + blockSize - 1);
+            recovered += blockSize;
+            m_corruptionBlackBox.verifiedData(partStart + pos, partStart + pos + blockSize - 1);
+        } else {
+            m_corruptionBlackBox.corruptedData(partStart + pos, partStart + pos + blockSize - 1);
+        }
+    }
+
+    // AICH has just narrowed the damage to individual blocks, which is the whole
+    // point of it and the only place MFC ever bans for corruption
+    // (srchybrid/PartFile.cpp:5303).
+    punishCorruptionSenders(static_cast<uint16>(partNumber));
+
+    // Adjust corruption loss accounting (MFC: srchybrid/PartFile.cpp:5305-5308).
+    // No ICH credit here — MFC counts parts saved by ICH only on the re-hash path.
+    if (m_corruptionLoss >= recovered)
+        m_corruptionLoss -= recovered;
+    if (theApp.statistics)
+        theApp.statistics->subCorruptionLoss(recovered);
+
+    // Sanity check: if the part became complete, verify with MD4 too. The worker's digest
+    // only when every block came from its read
+    const bool complete = isComplete(partStart, partStart + partLen - 1);
+    if (complete && recovered < partLen) {
+        markChangedParts(partStart, partStart);   // read again, after what came in is on disk
+        m_verifyAgain = m_verifyAgain || m_flushToken != 0;
+        flushBufferAsync(/*verifyToo*/ true);
+    } else if (complete) {
+        const PartVerdict verdict = hashSinglePart(partNumber, nullptr, &digest);
+        if (verdict == PartVerdict::Unread) {
+            logError(QStringLiteral("PartFile AICH recovery: cannot read part %1 of '%2' back")
+                         .arg(partNumber).arg(fileName()));
+            markChangedParts(partStart, partStart);   // checked again on the next flush
+            return;
+        }
+        if (verdict == PartVerdict::Bad) {
+            logWarning(QStringLiteral("PartFile AICH recovery: part %1 completed but MD4 disagrees — marking corrupt")
+                           .arg(partNumber));
+            if (!fileIdentifier().hasAICHHash())
+                m_aichRecoveryHashSet.setStatus(EAICHStatus::Error);
+            addGap(partStart, partStart + partLen - 1);
+            return;
+        }
+
+        logDebug(QStringLiteral("PartFile AICH recovery: part %1 completed and MD4 verified").arg(partNumber));
+
+        // Remove from corrupted list
+        dropCorruptedPart(partNumber);
+
+        // A recovered part is a part we can serve. MFC srchybrid/PartFile.cpp:5329.
+        addToSharedFiles();
+
+        // Check if entire file is now complete
+        if (m_bufferedData.empty() && m_flushingData.empty())
+            completeIfVerified();
+    }
+
+    savePartFile();
+    logInfo(QStringLiteral("PartFile AICH recovery: recovered %1 of %2 bytes from part %3 of '%4'")
+                .arg(recovered).arg(partLen).arg(partNumber).arg(fileName()));
 }
 
 } // namespace eMule
