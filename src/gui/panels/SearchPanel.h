@@ -23,6 +23,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <vector>
 
 class QCheckBox;
@@ -154,7 +155,8 @@ public:
                                  int method = -1,
                                  const QString& tabTitle = {});
 
-    /// Pick a method in the combo by SearchType value; no-op when hidden or unknown
+    /// Pick a method in the combo by SearchType value. One hidden in Options comes back until
+    /// the options are applied again; no-op when its network is off or it is unknown
     void selectMethod(int searchType);
 
     /// "Search Related Files": ask the connected server what else the sharers of these
@@ -174,7 +176,7 @@ public:
 
     /// Show a peer's shared file list in its own tab, creating it on first use and
     /// selecting it. MFC CSearchList::ProcessSearchAnswer(…, sender, …).
-    void showClientSharedFiles(uint32_t searchID, const QString& userName);
+    void showClientSharedFiles(uint32_t searchID, const QString& userName, bool activate);
 
     /// List a saved feed's rows in its own tab (Show Feed), replacing an older one.
     void showIndexerFeed(const QString& name);
@@ -269,6 +271,10 @@ private:
     /// Fetch what changed in a search's result list since the tab's last fetch.
     /// @p whole takes the full list instead: rows may have left or been re-scored.
     void requestSearchResults(uint32_t searchID, bool whole = false);
+    /// One part of the answer: rows after @p cursor are added to @p rows; the last part
+    /// updates the tab. @p since is where the first part started.
+    void fetchSearchResults(uint32_t searchID, quint64 since, quint64 cursor,
+                            std::shared_ptr<std::vector<SearchResultRow>> rows);
     /// Download every selected row, asking once about the ones we already have.
     ///
     /// The entry point for all four ways a download starts here — Enter, the
@@ -398,10 +404,9 @@ private:
     void updateMoreButton();
     /// Grey the result check boxes neither the form's method nor the open tab uses.
     void updateNetworkChecks();
-    /// One method combo entry; @a after = the entry it goes behind, -1 = at the end
-    struct MethodEntry { int id; QString text; QString icon; int after = -1; };
-    /// Add or drop @p entries; a dropped current method falls back to Kad
-    void setMethodEntriesVisible(std::initializer_list<MethodEntry> entries, bool visible);
+    /// Fill the method combo: network on and not hidden in Options. A dropped current
+    /// method falls back to Kad, else to the first entry.
+    void rebuildMethodCombo();
     /// "Torrent results" ticked and not hidden by a switched-off BitTorrent
     [[nodiscard]] bool torrentResultsShown() const;
     /// Hide the rows of unticked networks. A tab that asked for one network shows all.
@@ -422,6 +427,9 @@ private:
     QPushButton* m_cancelBtn = nullptr;
     QComboBox* m_typeCombo = nullptr;
     QComboBox* m_methodCombo = nullptr;
+    bool m_ed3kMethods = false;           ///< ed3k node on
+    bool m_torrentMethods = false;        ///< BitTorrent on
+    int m_forcedMethod = -1;              ///< in the combo although hidden, see selectMethod()
     QPushButton* m_resetBtn = nullptr;
     QPushButton* m_feedsBtn = nullptr;    ///< ext controls only
     QProgressBar* m_sweepProgress = nullptr;

@@ -46,6 +46,7 @@
 #include "utils/CountryFlags.h"
 #include "utils/DialogSizing.h"
 #include "utils/SpinBoxWidth.h"
+#include "utils/SearchMethods.h"
 #include "utils/SharedDirState.h"
 #include "utils/StatusBarNotifier.h"
 #include "utils/WebServices.h"
@@ -464,6 +465,9 @@ OptionsDialog::OptionsDialog(IpcClient* ipc, StatisticsPanel* statsPanel,
     connect(m_maxHalfOpenSpin, &QSpinBox::valueChanged, this, &OptionsDialog::markDirty);
     connect(m_maxServedBuddiesSpin, &QSpinBox::valueChanged, this, &OptionsDialog::markDirty);
     connect(m_serverKeepAliveSpin, &QSpinBox::valueChanged, this, &OptionsDialog::markDirty);
+    connect(m_cryptPaddingSpin, &QSpinBox::valueChanged, this, &OptionsDialog::markDirty);
+    for (const auto& [id, check] : std::as_const(m_searchMethodChecks))
+        connect(check, &QCheckBox::toggled, this, &OptionsDialog::markDirty);
     connect(m_useCreditSystemCheck, &QCheckBox::toggled, this, &OptionsDialog::markDirty);
     connect(m_rememberUploadQueueCheck, &QCheckBox::toggled, this, &OptionsDialog::markDirty);
     connect(m_disableEd2kCheck, &QCheckBox::toggled, this, &OptionsDialog::markDirty);
@@ -672,6 +676,20 @@ void OptionsDialog::checkAndSave(bool close)
 {
     if (m_checking)
         return;
+    if (m_folderTreeModel->walking()) {
+        // "with subdirectories" still reads the disk: saving now would share the top folder only
+        m_checking = true;
+        m_okBtn->setEnabled(false);
+        m_applyBtn->setEnabled(false);
+        connect(m_folderTreeModel, &FolderTreeModel::walksDone, this, [this, close] {
+            m_checking = false;
+            m_okBtn->setEnabled(true);
+            m_applyBtn->setEnabled(true);
+            if (isVisible())
+                checkAndSave(close);
+        }, Qt::ConnectionType(Qt::QueuedConnection | Qt::SingleShotConnection));
+        return;
+    }
     validateDirectories([this, close] {
         if (!isVisible() || !m_ed3kPages->validate())
             return;   // cancelled while the disk was asked
@@ -2200,7 +2218,7 @@ namespace {
 /// the whole subtree follows, as MFC OnLButtonDown / OnKeyDown (DirectoryTreeCtrl.cpp:136)
 class SharedDirsDelegate : public QStyledItemDelegate {
 public:
-    using Subtree = std::function<void(const QString& path, bool checked)>;
+    using Subtree = std::function<void(const QModelIndex& index, bool checked)>;
 
     SharedDirsDelegate(Subtree subtree, QObject* parent)
         : QStyledItemDelegate(parent), m_subtree(std::move(subtree)) {}
@@ -2216,7 +2234,7 @@ public:
             return false;
         const QVariant after = index.data(Qt::CheckStateRole);
         if (recurse && after != before)   // the walk runs on a worker
-            m_subtree(index.data(FolderTreeModel::PathRole).toString(), after.toInt() == Qt::Checked);
+            m_subtree(index, after.toInt() == Qt::Checked);
         return true;
     }
 
@@ -2296,7 +2314,13 @@ QWidget* OptionsDialog::createDirectoriesPage()
     });
 
     // --- Shared Directories group ---
-    auto* sharedGroup = new QGroupBox(tr("Shared Directories (Ctrl+Click includes subdirectories)"), page);
+    // macOS: Ctrl+click is the right click there, it opens the menu
+#ifdef Q_OS_MACOS
+    const QString sharedTitle = tr("Shared Directories (Cmd+Click includes subdirectories)");
+#else
+    const QString sharedTitle = tr("Shared Directories (Ctrl+Click includes subdirectories)");
+#endif
+    auto* sharedGroup = new QGroupBox(sharedTitle, page);
     auto* sharedLayout = new QVBoxLayout(sharedGroup);
 
     m_sharedDirsTree = new QTreeView(sharedGroup);
@@ -2306,7 +2330,9 @@ QWidget* OptionsDialog::createDirectoriesPage()
     m_folderTreeModel = new FolderTreeModel(m_ipc, true, this);
     m_sharedDirsTree->setModel(m_folderTreeModel);
     m_sharedDirsTree->setItemDelegate(new SharedDirsDelegate(
-        [model = m_folderTreeModel](const QString& path, bool checked) { model->setSubtreeChecked(path, checked); },
+        [this](const QModelIndex& idx, bool checked) {
+            m_folderTreeModel->setSubtreeChecked(idx, checked, unshareableDirs());
+        },
         m_sharedDirsTree));
     connect(m_folderTreeModel, &FolderTreeModel::homeKnown, this, [this](const QString& home) {
         m_folderTreeModel->reveal(home);
@@ -2318,18 +2344,14 @@ QWidget* OptionsDialog::createDirectoriesPage()
     connect(m_folderTreeModel, &FolderTreeModel::checksChanged, this, &OptionsDialog::markDirty);
     connect(m_folderTreeModel, &FolderTreeModel::loading, new TreeLoadSpinner(m_sharedDirsTree),
             &TreeLoadSpinner::setLoading);
-    // MFC MP_REMOVESHARE: an added UNC root goes with every share below it
+    connect(m_folderTreeModel, &FolderTreeModel::treeCut, this, [this](const QString& path) {
+        QMessageBox::information(this, tr("Shared Directories"),
+            tr("\"%1\" holds more than %2 folders. Only the first %2 were selected.")
+                .arg(QDir::toNativeSeparators(path), QLocale().toString(kFolderTreeCap)));
+    });
     m_sharedDirsTree->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(m_sharedDirsTree, &QWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
-        const QModelIndex idx = m_sharedDirsTree->indexAt(pos);
-        if (!m_folderTreeModel->isAddedRoot(idx))
-            return;
-        const QString root = m_folderTreeModel->filePath(idx);
-        QMenu menu(this);
-        menu.addAction(tr("Remove %1").arg(uncLabel(root)), this, [this, root] {
-            m_folderTreeModel->removeRoot(root);
-        });
-        menu.exec(m_sharedDirsTree->viewport()->mapToGlobal(pos));
+        showSharedDirsMenu(m_sharedDirsTree->indexAt(pos), m_sharedDirsTree->viewport()->mapToGlobal(pos));
     });
 
     giveListRoom(m_sharedDirsTree, 8);
@@ -6741,7 +6763,43 @@ QWidget* OptionsDialog::createExtendedPage()
     tcpRow4->addStretch();
     tcpLayout->addLayout(tcpRow4);
 
+    // MorphXT IDS_CRYPTTCPPADDINGLENGTH (PPgTweaks.cpp:550)
+    auto* tcpRow5 = new QHBoxLayout;
+    tcpRow5->addWidget(new QLabel(tr("Max. obfuscation handshake padding [bytes]:"), tcpGroup));
+    m_cryptPaddingSpin = new QSpinBox(tcpGroup);
+    m_cryptPaddingSpin->setObjectName(QStringLiteral("cryptPadding"));
+    m_cryptPaddingSpin->setRange(0, Preferences::kMaxCryptTCPPadding);
+    m_cryptPaddingSpin->setToolTip(
+        tr("Each obfuscated TCP connection to a client starts with a random number of filler "
+           "bytes, up to this many. More filler varies the size of the first packets. It does "
+           "not make the encryption stronger. Applies to new connections. Default: 128."));
+    tcpRow5->addWidget(m_cryptPaddingSpin);
+    tcpRow5->addStretch();
+    tcpLayout->addLayout(tcpRow5);
+
     scrollLayout->addWidget(tcpGroup);
+
+    // --- Search methods offered on the Search page ---
+    auto* searchGroup = new QGroupBox(tr("Methods shown on the Search page"), scrollWidget);
+    searchGroup->setToolTip(tr("Methods of a network that is switched off stay hidden."));
+    auto* searchLayout = new QGridLayout(searchGroup);
+    searchLayout->setContentsMargins(20, 4, 4, 4);
+    for (const SearchMethodEntry& e : searchMethodEntries()) {
+        auto* check = new QCheckBox(e.text, searchGroup);
+        const int id = static_cast<int>(e.type);
+        check->setObjectName(QStringLiteral("searchMethod%1").arg(id));
+        check->setChecked(true);
+        const int n = static_cast<int>(m_searchMethodChecks.size());
+        searchLayout->addWidget(check, n / 2, n % 2);
+        m_searchMethodChecks.append({id, check});
+        // one has to stay
+        connect(check, &QCheckBox::clicked, this, [this, check] {
+            if (std::ranges::none_of(m_searchMethodChecks, [](const auto& c) { return c.second->isChecked(); }))
+                check->setChecked(true);
+        });
+    }
+    searchLayout->setColumnStretch(1, 1);
+    scrollLayout->addWidget(searchGroup);
 
     // --- Ungrouped checkboxes ---
     m_useCreditSystemCheck = new QCheckBox(tr("Use credit system (reward uploaders)"), scrollWidget);
@@ -7788,6 +7846,8 @@ void OptionsDialog::loadSettings()
     m_downloadSortHistoryCheck->setChecked(theUiState.downloadSortHistory());
     m_torrentStatusFilterCheck->setChecked(theUiState.showTorrentStatusFilter());
     m_hosterStatusFilterCheck->setChecked(theUiState.showHosterStatusFilter());
+    for (const auto& [id, check] : std::as_const(m_searchMethodChecks))   // Extended page
+        check->setChecked(!theUiState.hiddenSearchMethods().contains(id));
     m_showSpeedGraphCheck->setChecked(thePrefs.showSpeedGraph());
     m_speedGraphTimeSpin->setValue(static_cast<int>(thePrefs.speedGraphTimeRangeMin()));
     m_storeSearchesCheck->setChecked(thePrefs.storeSearches());
@@ -8043,6 +8103,13 @@ void OptionsDialog::saveSettings()
         theUiState.setShowTorrentStatusFilter(m_torrentStatusFilterCheck->isChecked());
     if (m_hosterStatusFilterCheck->isChecked() != theUiState.showHosterStatusFilter())
         theUiState.setShowHosterStatusFilter(m_hosterStatusFilterCheck->isChecked());
+    {
+        QList<int> hidden;   // Extended page, GUI-only
+        for (const auto& [id, check] : std::as_const(m_searchMethodChecks))
+            if (!check->isChecked())
+                hidden.append(id);
+        theUiState.setHiddenSearchMethods(hidden);
+    }
     thePrefs.setShowSpeedGraph(m_showSpeedGraphCheck->isChecked());
     thePrefs.setSpeedGraphTimeRangeMin(static_cast<uint32_t>(m_speedGraphTimeSpin->value()));
     thePrefs.setStoreSearches(m_storeSearchesCheck->isChecked());
@@ -8619,6 +8686,8 @@ void OptionsDialog::saveSettings()
         req.append(static_cast<qint64>(m_maxServedBuddiesSpin->value()));
         req.append(QStringLiteral("serverKeepAliveTimeout"));
         req.append(static_cast<qint64>(m_serverKeepAliveSpin->value()) * 60000); // min to ms
+        req.append(QStringLiteral("cryptTCPPaddingLength"));
+        req.append(static_cast<qint64>(m_cryptPaddingSpin->value()));
         req.append(QStringLiteral("filterLANIPs"));
         req.append(m_filterLANIPsCheck->isChecked());
         req.append(QStringLiteral("checkDiskspace"));
@@ -9065,6 +9134,7 @@ void OptionsDialog::saveSettings()
         thePrefs.setMaxHalfConnections(static_cast<uint16>(m_maxHalfOpenSpin->value()));
         thePrefs.setMaxServedBuddies(static_cast<uint16>(m_maxServedBuddiesSpin->value()));
         thePrefs.setServerKeepAliveTimeout(static_cast<uint32>(m_serverKeepAliveSpin->value()) * 60000);
+        thePrefs.setCryptTCPPaddingLength(static_cast<uint8>(m_cryptPaddingSpin->value()));
         thePrefs.setFilterLANIPs(m_filterLANIPsCheck->isChecked());
         thePrefs.setCheckDiskspace(m_checkDiskspaceCheck->isChecked());
         thePrefs.setMinFreeDiskSpace(static_cast<uint64>(m_minFreeDiskSpaceSpin->value()) * 1024 * 1024);
@@ -9643,6 +9713,7 @@ void OptionsDialog::fillDaemonSettings(const QCborMap& prefs)
     m_maxHalfOpenSpin->setValue(static_cast<int>(prefs.value(QStringLiteral("maxHalfConnections")).toInteger(50)));
     m_maxServedBuddiesSpin->setValue(static_cast<int>(prefs.value(QStringLiteral("maxServedBuddies")).toInteger(0)));
     m_serverKeepAliveSpin->setValue(static_cast<int>(prefs.value(QStringLiteral("serverKeepAliveTimeout")).toInteger(0)) / 60000);
+    m_cryptPaddingSpin->setValue(static_cast<int>(prefs.value(QStringLiteral("cryptTCPPaddingLength")).toInteger(128)));
     m_useCreditSystemCheck->setChecked(prefs.value(QStringLiteral("useCreditSystem")).toBool(true));
     // toBool(true), not bare toBool(): the default is on, and an older daemon that does not
     // send the key at all must not read back as "user turned it off".
@@ -10832,6 +10903,55 @@ void OptionsDialog::setSharedDirsChecked(const QStringList& dirs)
     m_folderTreeModel->setCheckedPaths(dirs);
     for (const QString& root : uncShareRoots(dirs))
         m_folderTreeModel->addRoot(root, uncLabel(root));
+}
+
+QStringList OptionsDialog::unshareableDirs() const
+{
+    // the folders as edited here, not as last saved
+    QStringList dirs = tempDirsFromEdit();
+    dirs << m_incomingDirEdit->text().trimmed() << thePrefs.configDir();
+    return dirs;
+}
+
+void OptionsDialog::showSharedDirsMenu(const QModelIndex& index, const QPoint& globalPos)
+{
+    // MFC CDirectoryTreeCtrl::OnContextMenu (DirectoryTreeCtrl.cpp:459), laid out like
+    // the Shared Files tree's menu. Checks only: Apply shares them.
+    const QString path = m_folderTreeModel->filePath(index);
+    if (path.isEmpty())
+        return;   // beside the rows, or a NAS node
+    m_sharedDirsTree->setCurrentIndex(index);
+    const QPersistentModelIndex row(index);
+    const bool checked = m_folderTreeModel->isChecked(index);
+    const bool shareable = !SharedDirState::isSharedDir(unshareableDirs(), path);
+    const auto check = [this, row](bool on) {
+        m_folderTreeModel->setData(row, on ? Qt::Checked : Qt::Unchecked, Qt::CheckStateRole);
+    };
+
+    QMenu menu(this);
+    menu.addAction(skinIcon(QStringLiteral(":/icons/FolderOpen.ico")), tr("Open Folder"), this, [path] {
+        QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+    })->setEnabled(!FolderLister::remote(m_ipc));
+    menu.addSeparator();
+    menu.addAction(tr("Share Directory"), this, [check] { check(true); })->setEnabled(!checked && shareable);
+    menu.addAction(tr("Share with Subdirectories"), this, [this, row, check, shareable] {
+        if (shareable)
+            check(true);   // at once, the folders below follow
+        m_folderTreeModel->setSubtreeChecked(row, true, unshareableDirs());
+    })->setEnabled(m_folderTreeModel->hasChildren(index));
+    menu.addSeparator();
+    menu.addAction(tr("Unshare Directory"), this, [check] { check(false); })->setEnabled(checked);
+    menu.addAction(tr("Unshare with Subdirectories"), this, [this, row] {
+        m_folderTreeModel->setSubtreeChecked(row, false);
+    })->setEnabled(checked || m_folderTreeModel->hasCheckedBelow(index));
+    if (m_folderTreeModel->isAddedRoot(index)) {
+        // MFC MP_REMOVESHARE: an added UNC root goes with every share below it
+        menu.addSeparator();
+        menu.addAction(tr("Remove %1").arg(uncLabel(path)), this, [this, path] {
+            m_folderTreeModel->removeRoot(path);
+        });
+    }
+    menu.exec(globalPos);
 }
 
 void OptionsDialog::updateSingleTransferChecks()

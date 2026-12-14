@@ -234,6 +234,9 @@ private:
     /// The shared-folder tree's checks, local or remote model
     [[nodiscard]] QStringList sharedDirsChecked() const;
     void setSharedDirsChecked(const QStringList& dirs);
+    /// Folders never shared: config, incoming and temp (MFC IsShareableDirectory)
+    [[nodiscard]] QStringList unshareableDirs() const;
+    void showSharedDirsMenu(const QModelIndex& index, const QPoint& globalPos);
     void fillDaemonSettings(const QCborMap& prefs);
     void fillDaemonSettingsFromPrefs();
     /// Value text for the slot-rate slider and the slot count it yields.
@@ -837,6 +840,8 @@ private:
     QSpinBox*     m_maxHalfOpenSpin = nullptr;
     QSpinBox*     m_maxServedBuddiesSpin = nullptr;
     QSpinBox*     m_serverKeepAliveSpin = nullptr;
+    QSpinBox*     m_cryptPaddingSpin = nullptr;
+    QList<std::pair<int, QCheckBox*>> m_searchMethodChecks;   ///< SearchType value → box
     QSpinBox*     m_minFreeDiskSpaceSpin = nullptr;
     QCheckBox*    m_useCreditSystemCheck = nullptr;
     QCheckBox*    m_rememberUploadQueueCheck = nullptr;

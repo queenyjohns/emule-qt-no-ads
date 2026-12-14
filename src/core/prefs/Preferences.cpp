@@ -961,6 +961,8 @@ struct Preferences::Data {
     int btMaxConnectionsPerTorrent = Preferences::kDefaultBtMaxConnectionsPerTorrent;
     int btMaxUploads = Preferences::kDefaultBtMaxUploads;                         // 0 = no limit
     int btMaxUploadsPerTorrent = Preferences::kDefaultBtMaxUploadsPerTorrent;     // 0 = no limit
+    int btSeedChokingAlgorithm = 1;    // YAML only: 0 round robin, 1 fastest upload, 2 anti-leech
+    int btMixedModeAlgorithm = 0;      // YAML only: 0 prefer TCP, 1 peer proportional
     bool btPortMapping = true;
     QStringList btPublicTrackers = Preferences::defaultBtPublicTrackers();   // Torrent Creator drop-down
     // added to new public torrents (#302) and candidates; was: empty. One so a torrent without
@@ -1429,7 +1431,7 @@ void Preferences::setNatTraversalStrictObfuscation(bool val) { set(&Data::natTra
 
 uint8 Preferences::cryptTCPPaddingLength() const { return get(&Data::cryptTCPPaddingLength); }
 
-void Preferences::setCryptTCPPaddingLength(uint8 val) { set(&Data::cryptTCPPaddingLength, val); }
+void Preferences::setCryptTCPPaddingLength(uint8 val) { set(&Data::cryptTCPPaddingLength, std::min(val, kMaxCryptTCPPadding)); }
 
 // ---------------------------------------------------------------------------
 // Getters / setters — Proxy
@@ -2912,6 +2914,9 @@ void Preferences::setBtMaxUploadsPerTorrent(int val)
 {
     set(&Data::btMaxUploadsPerTorrent, std::clamp(val, 0, kMaxBtConnections));
 }
+
+int Preferences::btSeedChokingAlgorithm() const { return get(&Data::btSeedChokingAlgorithm); }
+int Preferences::btMixedModeAlgorithm() const { return get(&Data::btMixedModeAlgorithm); }
 
 bool Preferences::btPortMapping() const { return get(&Data::btPortMapping); }
 void Preferences::setBtPortMapping(bool val) { set(&Data::btPortMapping, val); }
@@ -5014,6 +5019,7 @@ QCborMap Preferences::toIpcMap() const
     prefs.insert(QStringLiteral("cryptLayerRequested"), cryptLayerRequested());
     prefs.insert(QStringLiteral("cryptLayerRequired"), cryptLayerRequired());
     prefs.insert(QStringLiteral("cryptLayerRequiredStrict"), cryptLayerRequiredStrict());
+    prefs.insert(QStringLiteral("cryptTCPPaddingLength"), static_cast<qint64>(cryptTCPPaddingLength()));
     prefs.insert(QStringLiteral("natTraversalStrictObfuscation"), natTraversalStrictObfuscation());
     prefs.insert(QStringLiteral("useSafeKad"), useSafeKad());
     prefs.insert(QStringLiteral("useFastKad"), useFastKad());
@@ -5526,6 +5532,8 @@ void Preferences::updateFromCbor(const QCborMap& p)
     m_data->cryptLayerRequested       = p.value(QStringLiteral("cryptLayerRequested")).toBool();
     m_data->cryptLayerRequired        = p.value(QStringLiteral("cryptLayerRequired")).toBool();
     m_data->cryptLayerRequiredStrict  = p.value(QStringLiteral("cryptLayerRequiredStrict")).toBool();
+    m_data->cryptTCPPaddingLength     = static_cast<uint8>(
+        std::clamp<qint64>(p.value(QStringLiteral("cryptTCPPaddingLength")).toInteger(128), 0, kMaxCryptTCPPadding));
     m_data->natTraversalStrictObfuscation = p.value(QStringLiteral("natTraversalStrictObfuscation")).toBool();
     m_data->useSecureIdent            = p.value(QStringLiteral("useSecureIdent")).toBool();
     m_data->antiLeecher               = p.value(QStringLiteral("antiLeecher")).toBool(true);
@@ -5907,8 +5915,8 @@ void Preferences::validate()
     m_data->maxServedBuddies = std::min<uint16>(m_data->maxServedBuddies, kMaxServedBuddiesLimit);
 
     // cryptTCPPaddingLength: clamp 0–254
-    if (m_data->cryptTCPPaddingLength > 254)
-        m_data->cryptTCPPaddingLength = 254;
+    if (m_data->cryptTCPPaddingLength > kMaxCryptTCPPadding)
+        m_data->cryptTCPPaddingLength = kMaxCryptTCPPadding;
 
     // proxyType: clamp 0–5
     if (m_data->proxyType < 0 || m_data->proxyType > 5)
@@ -6246,7 +6254,8 @@ bool Preferences::load(const QString& filePath)
             m_data->cryptLayerRequiredStrict = e["cryptLayerRequiredStrict"].as<bool>(m_data->cryptLayerRequiredStrict);
             m_data->natTraversalStrictObfuscation =
                 e["natTraversalStrictObfuscation"].as<bool>(m_data->natTraversalStrictObfuscation);
-            m_data->cryptTCPPaddingLength = static_cast<uint8>(e["cryptTCPPaddingLength"].as<int>(m_data->cryptTCPPaddingLength));
+            m_data->cryptTCPPaddingLength = static_cast<uint8>(
+                std::clamp<int>(e["cryptTCPPaddingLength"].as<int>(m_data->cryptTCPPaddingLength), 0, kMaxCryptTCPPadding));
         }
 
         // Proxy
@@ -7146,6 +7155,10 @@ bool Preferences::load(const QString& filePath)
                 bt["maxUploads"].as<int>(m_data->btMaxUploads), 0, kMaxBtConnections);
             m_data->btMaxUploadsPerTorrent = std::clamp(
                 bt["maxUploadsPerTorrent"].as<int>(m_data->btMaxUploadsPerTorrent), 0, kMaxBtConnections);
+            m_data->btSeedChokingAlgorithm = std::clamp(
+                bt["seedChokingAlgorithm"].as<int>(m_data->btSeedChokingAlgorithm), 0, 2);
+            m_data->btMixedModeAlgorithm = std::clamp(
+                bt["mixedModeAlgorithm"].as<int>(m_data->btMixedModeAlgorithm), 0, 1);
             m_data->btPortMapping = bt["portMapping"].as<bool>(m_data->btPortMapping);
             if (auto list = bt["publicTrackers"]; list && list.IsSequence()) {
                 QStringList urls;
@@ -8883,6 +8896,8 @@ QByteArray Preferences::encode(const QString& filePath) const
     out << YAML::Key << "maxConnectionsPerTorrent" << YAML::Value << m_data->btMaxConnectionsPerTorrent;
     out << YAML::Key << "maxUploads" << YAML::Value << m_data->btMaxUploads;
     out << YAML::Key << "maxUploadsPerTorrent" << YAML::Value << m_data->btMaxUploadsPerTorrent;
+    out << YAML::Key << "seedChokingAlgorithm" << YAML::Value << m_data->btSeedChokingAlgorithm;
+    out << YAML::Key << "mixedModeAlgorithm" << YAML::Value << m_data->btMixedModeAlgorithm;
     out << YAML::Key << "portMapping" << YAML::Value << m_data->btPortMapping;
     out << YAML::Key << "publicTrackers" << YAML::Value << YAML::BeginSeq;
     for (const QString& u : m_data->btPublicTrackers)
