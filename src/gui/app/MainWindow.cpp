@@ -57,6 +57,7 @@
 #include "utils/Log.h"
 #include "protocol/ED2KLink.h"
 #include "utils/Clipboard.h"
+#include "utils/WebShareLink.h"
 #include "utils/Appearance.h"
 #include "utils/Ed2kLinkImporter.h"
 #include "utils/IpcFeedback.h"
@@ -212,6 +213,12 @@ MainWindow::MainWindow(QWidget* parent)
         [self = QPointer<MainWindow>(this)] {
             return self && self->m_hosterPanel && self->m_hosterPanel->hostersEnabled();
         });
+    // links window of a web row without Download: Options where hoster downloads go on
+    Ed2kLinkImporter::setHosterSetupHandler([self = QPointer<MainWindow>(this)](QWidget*) {
+        if (self)
+            self->showOptionsDialog(thePrefs.ed3kEnabled() ? OptionsDialog::PageEd3kHoster
+                                                           : OptionsDialog::PageEd3k);
+    });
     // container search rows: the fetched .dlc opens in the Hoster tab
     Ed2kLinkImporter::setHosterContainerHandler(
         [self = QPointer<MainWindow>(this)](const QString& name, const QByteArray& containerData, QWidget*) {
@@ -1582,6 +1589,10 @@ bool MainWindow::eventFilter(QObject* obj, QEvent* event)
             showNetworkInfo();
             return true;
         }
+        if (obj == m_statusFreeSpaceWidget) {
+            openFreeSpaceDisk();
+            return true;
+        }
         if (obj == m_statusUpDownWidget) {
             switchToTab(TabStatistics);
             return true;
@@ -1710,6 +1721,9 @@ void MainWindow::checkHosterClipboard(const QString& text)
     static const QRegularExpression http(QStringLiteral(R"(https?://)"), QRegularExpression::CaseInsensitiveOption);
     if (!text.contains(http))
         return;
+    // an emule-qt.org/open/# web link carries its link in the fragment: no page to fetch
+    if (WebShareLink::openUrlPattern().match(text).hasMatch())
+        return;
     // the core crawls only links a plugin takes; the rest (any web page) is dropped quietly
     m_hosterPanel->grabLinks(text, tr("Clipboard"), true);
 #endif
@@ -1760,7 +1774,7 @@ void MainWindow::buildToolsMenu()
 
     m_toolsMenu->addAction(
         skinIcon(QStringLiteral(":/icons/eD2kLinkPaste.ico")),
-        tr("Paste eD2K Links..."),
+        TransferPanel::pasteLinksText() + QStringLiteral("..."),
         this, &MainWindow::onPasteLinks);
 
     // The panel's own action, not a copy: both menus then show one text, one
@@ -2004,7 +2018,8 @@ void MainWindow::onBackupConfig()
 
 void MainWindow::onPasteLinks()
 {
-    PasteLinksDialog dlg(m_ipc, m_transferPanel ? m_transferPanel->categoryNames() : QStringList(), this);
+    PasteLinksDialog dlg(m_ipc, m_transferPanel ? m_transferPanel->categoryNames() : QStringList(),
+                         m_transferPanel ? m_transferPanel->newCategoryFn() : nullptr, this);
     dlg.exec();
 }
 
@@ -2658,6 +2673,7 @@ void MainWindow::setupStatusBar()
     // Free space of the current window's save folder (#165, as qBittorrent's)
     m_statusFreeSpaceWidget = addStatusPane(QStringLiteral(":/icons/HardDisk.ico"), m_statusFreeSpace);
     m_statusFreeSpaceWidget->hide();
+    m_statusFreeSpaceWidget->installEventFilter(this);
     connect(m_pages, &QStackedWidget::currentChanged, this, &MainWindow::updateFreeSpaceLabel);
 
     // Session totals of all networks (#223, as qBittorrent's status bar)
@@ -3452,6 +3468,7 @@ AddEd3kFolderDialog::Context MainWindow::ed3kFolderContext()
     ctx.parent = this;
     ctx.ipc = m_ipc;
     ctx.categories = m_transferPanel ? m_transferPanel->categoryNames() : QStringList();
+    ctx.newCategory = m_transferPanel ? m_transferPanel->newCategoryFn() : nullptr;
     ctx.category = m_searchPanel ? m_searchPanel->downloadCategory() : 0;
     ctx.taken = [self = QPointer(this)] {
         if (self)
@@ -3810,8 +3827,17 @@ void MainWindow::updateFreeSpaceLabel()
     const QCborValue free = folder.value(QStringLiteral("free"));
     m_statusFreeSpace->setText(tr("Free space: %1")
                                    .arg(free.isInteger() ? formatByteSize(free.toInteger()) : tr("N/A")));
-    m_statusFreeSpaceWidget->setToolTip(QDir::toNativeSeparators(folder.value(QStringLiteral("path")).toString()));
+    m_statusFreeSpacePath = folder.value(QStringLiteral("path")).toString();
+    m_statusFreeSpaceWidget->setToolTip(QDir::toNativeSeparators(m_statusFreeSpacePath));
     m_statusFreeSpaceWidget->show();
+}
+
+void MainWindow::openFreeSpaceDisk()
+{
+    // a remote core's path names a disk of another machine
+    if (m_statusFreeSpacePath.isEmpty() || !m_ipc || !m_ipc->isLocalConnection())
+        return;
+    QDesktopServices::openUrl(QUrl::fromLocalFile(m_statusFreeSpacePath));
 }
 
 void MainWindow::updateSessionTotalsLabel()

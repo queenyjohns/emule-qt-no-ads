@@ -11,6 +11,7 @@
 #include "utils/OtherFunctions.h"
 #include "utils/StatusBarNotifier.h"
 #include "utils/TorrentLinks.h"
+#include "utils/WebShareLink.h"
 #include "utils/ScrollMessageBox.h"
 
 #include <QApplication>
@@ -53,6 +54,7 @@ Ed2kLinkImporter::TorrentFileHandler s_torrentFileHandler;
 std::function<bool()> s_torrentsReady;
 Ed2kLinkImporter::HosterLinkHandler s_hosterLinkHandler;
 std::function<bool()> s_hosterReady;
+std::function<void(QWidget*)> s_hosterSetupHandler;
 Ed2kLinkImporter::HosterContainerHandler s_hosterContainerHandler;
 Ed2kLinkImporter::Ed3kPassLinkHandler s_ed3kPassLinkHandler;
 Ed2kLinkImporter::Ed3kLinkHandler s_ed3kLinkHandler;
@@ -76,7 +78,8 @@ bool collectOther(const ED2KLink& link, Ed2kLinkImporter::OtherLinks& others)
 std::vector<ParsedLink> parseLines(const QString& text, QStringList& invalid,
                                    std::vector<ED2KHttpCacheLink>& configs,
                                    Ed2kLinkImporter::OtherLinks& others, QStringList& torrents,
-                                   QStringList& passLinks, QStringList& ed3kLinks)
+                                   QStringList& passLinks, QStringList& ed3kLinks,
+                                   QList<QByteArray>& containers)
 {
     std::vector<ParsedLink> links;
 
@@ -89,6 +92,11 @@ std::vector<ParsedLink> parseLines(const QString& text, QStringList& invalid,
         // the other ed3k links (batch 15): to the link handler; may be credentials too
         if (candidate.startsWith(QStringLiteral("ed3k:"), Qt::CaseInsensitive)) {
             ed3kLinks << candidate;
+            continue;
+        }
+        // a DLC shared as a web link (/open/#dlc:): to the Hoster tab
+        if (QByteArray dlc = WebShareLink::dlcOf(candidate); !dlc.isEmpty()) {
+            containers << std::move(dlc);
             continue;
         }
         // A BitTorrent magnet is not an eD2K link, but not an invalid line either
@@ -259,7 +267,7 @@ QStringList Ed2kLinkImporter::splitLinks(const QString& text)
     const QString scheme = QStringLiteral("ed2k://");
 
     QStringList candidates;
-    for (const QString& line : text.split(QLatin1Char('\n'), Qt::SkipEmptyParts)) {
+    for (const QString& line : WebShareLink::unwrap(text).split(QLatin1Char('\n'), Qt::SkipEmptyParts)) {
         qsizetype start = line.indexOf(scheme, 0, Qt::CaseInsensitive);
 
         // Nothing that looks like an eD2K link: keep the line whole, so magnet links still
@@ -287,7 +295,7 @@ QStringList Ed2kLinkImporter::splitLinks(const QString& text)
 
 Ed2kLinkImporter::LinkKinds Ed2kLinkImporter::linkKindsIn(const QString& rawText)
 {
-    const QString text = normalizeEd2kLink(rawText);
+    const QString text = normalizeEd2kLink(WebShareLink::unwrap(rawText));
     LinkKinds kinds;
     if (text.contains(QStringLiteral("ed2k://|file|"), Qt::CaseInsensitive))
         kinds |= LinkKind::File;
@@ -358,6 +366,24 @@ void Ed2kLinkImporter::setHosterLinkHandler(HosterLinkHandler handler, std::func
 bool Ed2kLinkImporter::hosterReady()
 {
     return s_hosterLinkHandler && (!s_hosterReady || s_hosterReady());
+}
+
+bool Ed2kLinkImporter::hosterBuilt()
+{
+    return bool(s_hosterLinkHandler);
+}
+
+void Ed2kLinkImporter::setHosterSetupHandler(std::function<void(QWidget*)> handler)
+{
+    s_hosterSetupHandler = std::move(handler);
+}
+
+bool Ed2kLinkImporter::showHosterSetup(QWidget* parent)
+{
+    if (!s_hosterSetupHandler)
+        return false;
+    s_hosterSetupHandler(parent);
+    return true;
 }
 
 bool Ed2kLinkImporter::sendHosterLinks(const QList<QStringList>& files, QWidget* parent,
@@ -439,7 +465,9 @@ void Ed2kLinkImporter::importLinks(const QString& text, IpcClient* ipc, QWidget*
     QStringList torrents;
     QStringList passLinks;
     QStringList ed3kLinks;
-    std::vector<ParsedLink> links = parseLines(text, result.invalid, configs, others, torrents, passLinks, ed3kLinks);
+    QList<QByteArray> containers;
+    std::vector<ParsedLink> links = parseLines(text, result.invalid, configs, others, torrents, passLinks, ed3kLinks,
+                                               containers);
 
     // ed3k:pass links: manual only (a voucher on the clipboard may be meant for someone else)
     if (!passLinks.isEmpty() && source == Source::Manual && s_ed3kPassLinkHandler) {
@@ -473,6 +501,18 @@ void Ed2kLinkImporter::importLinks(const QString& text, IpcClient* ipc, QWidget*
             s_torrentLinkHandler(torrents, parent);
         } else {
             result.invalid << torrents;
+        }
+    }
+
+    // Web-shared DLC containers: to the Hoster tab, manual only. Hosters off or not built: invalid
+    if (!containers.isEmpty() && source == Source::Manual) {
+        if (beforePrompt && hosterReady())
+            beforePrompt();
+        for (const QByteArray& dlc : std::as_const(containers)) {
+            if (sendHosterContainer(QStringLiteral("links.dlc"), dlc, parent))
+                ++result.hosterContainers;
+            else
+                result.invalid << QString(kWebsiteUrl) + WebShareLink::kOpenPath + WebShareLink::kDlcPrefix + u'\u2026';
         }
     }
 

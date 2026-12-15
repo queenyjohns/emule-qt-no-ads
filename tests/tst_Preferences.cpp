@@ -2059,7 +2059,8 @@ private slots:
     void updateUrls_defaults()
     {
         Preferences prefs;
-        QCOMPARE(prefs.serverListURL(), QString(Preferences::kDefaultServerListURL));
+        QCOMPARE(prefs.serverListURLs(), Preferences::defaultServerListURLs());
+        QCOMPARE(prefs.serverListURLs().size(), 2);
         QCOMPARE(prefs.nodesDatURL(), QString(Preferences::kDefaultNodesDatURL));
         QCOMPARE(prefs.ipFilterUpdateUrl(), QString(Preferences::kDefaultIpFilterUpdateUrl));
     }
@@ -2067,17 +2068,18 @@ private slots:
     void updateUrls_emptyFallsBackToDefault()
     {
         Preferences prefs;
-        prefs.setServerListURL(QStringLiteral("  https://example.org/server.met "));
+        prefs.setServerListURLs({QStringLiteral("  https://example.org/server.met "), QString(),
+                                 QStringLiteral("https://example.org/server.met")});
         prefs.setNodesDatURL(QStringLiteral("https://example.org/nodes.dat"));
         prefs.setIpFilterUpdateUrl(QStringLiteral(" https://example.org/ipfilter.zip "));
-        QCOMPARE(prefs.serverListURL(), QStringLiteral("https://example.org/server.met"));
+        QCOMPARE(prefs.serverListURLs(), QStringList{QStringLiteral("https://example.org/server.met")});
         QCOMPARE(prefs.nodesDatURL(), QStringLiteral("https://example.org/nodes.dat"));
         QCOMPARE(prefs.ipFilterUpdateUrl(), QStringLiteral("https://example.org/ipfilter.zip"));
 
-        prefs.setServerListURL(QString());
+        prefs.setServerListURLs({QStringLiteral("  ")});
         prefs.setNodesDatURL(QStringLiteral("   "));
         prefs.setIpFilterUpdateUrl(QString());
-        QCOMPARE(prefs.serverListURL(), QString(Preferences::kDefaultServerListURL));
+        QCOMPARE(prefs.serverListURLs(), Preferences::defaultServerListURLs());
         QCOMPARE(prefs.nodesDatURL(), QString(Preferences::kDefaultNodesDatURL));
         QCOMPARE(prefs.ipFilterUpdateUrl(), QString(Preferences::kDefaultIpFilterUpdateUrl));
     }
@@ -2117,13 +2119,15 @@ private slots:
         {
             Preferences prefs;
             QVERIFY(prefs.load(file));
-            prefs.setServerListURL(QStringLiteral("https://example.org/server.met"));
+            prefs.setServerListURLs({QStringLiteral("https://example.org/server.met"),
+                                     QStringLiteral("http://example.net/server.met")});
             prefs.setNodesDatURL(QStringLiteral("https://example.org/nodes.dat"));
             QVERIFY(prefs.save());
         }
         Preferences prefs;
         QVERIFY(prefs.load(file));
-        QCOMPARE(prefs.serverListURL(), QStringLiteral("https://example.org/server.met"));
+        QCOMPARE(prefs.serverListURLs(), (QStringList{QStringLiteral("https://example.org/server.met"),
+                                                      QStringLiteral("http://example.net/server.met")}));
         QCOMPARE(prefs.nodesDatURL(), QStringLiteral("https://example.org/nodes.dat"));
     }
 
@@ -2139,27 +2143,52 @@ private slots:
         }
         Preferences prefs;
         QVERIFY(prefs.load(file));
-        QCOMPARE(prefs.serverListURL(), QString(Preferences::kDefaultServerListURL));
+        QCOMPARE(prefs.serverListURLs(), Preferences::defaultServerListURLs());
         QCOMPARE(prefs.nodesDatURL(), QString(Preferences::kDefaultNodesDatURL));
+    }
+
+    void serverListURLs_oldSingleKeyMigrates()
+    {
+        TempDir tmp;
+        const auto file = tmp.filePath(QStringLiteral("old_url.yaml"));
+        const auto write = [&](const QByteArray& url) {
+            QFile f(file);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("serverConnection:\n  serverListURL: \"" + url + "\"\n");
+        };
+        // the old default was saved in every profile: follows the new list
+        write("https://upd.emule-security.org/server.met");
+        {
+            Preferences prefs;
+            QVERIFY(prefs.load(file));
+            QCOMPARE(prefs.serverListURLs(), Preferences::defaultServerListURLs());
+        }
+        // a custom one stays the only URL
+        write("https://example.org/server.met");
+        Preferences prefs;
+        QVERIFY(prefs.load(file));
+        QCOMPARE(prefs.serverListURLs(), QStringList{QStringLiteral("https://example.org/server.met")});
     }
 
     void updateUrls_ipcMapRoundTrip()
     {
         Preferences daemon;
-        daemon.setServerListURL(QStringLiteral("https://example.org/server.met"));
+        daemon.setServerListURLs({QStringLiteral("https://example.org/server.met"),
+                                  QStringLiteral("http://example.net/server.met")});
         daemon.setNodesDatURL(QStringLiteral("https://example.org/nodes.dat"));
         QCborMap map = daemon.toIpcMap();
 
         Preferences gui;
         gui.updateFromCbor(map);
-        QCOMPARE(gui.serverListURL(), QStringLiteral("https://example.org/server.met"));
+        QCOMPARE(gui.serverListURLs(), (QStringList{QStringLiteral("https://example.org/server.met"),
+                                                    QStringLiteral("http://example.net/server.met")}));
         QCOMPARE(gui.nodesDatURL(), QStringLiteral("https://example.org/nodes.dat"));
 
         // An older daemon's map has no nodes.dat key; an empty one must not stick either.
         map.remove(QStringLiteral("nodesDatURL"));
-        map.insert(QStringLiteral("serverListURL"), QString());
+        map.insert(QStringLiteral("serverListURLs"), QString());
         gui.updateFromCbor(map);
-        QCOMPARE(gui.serverListURL(), QString(Preferences::kDefaultServerListURL));
+        QCOMPARE(gui.serverListURLs(), Preferences::defaultServerListURLs());
         QCOMPARE(gui.nodesDatURL(), QString(Preferences::kDefaultNodesDatURL));
     }
 
@@ -2770,15 +2799,22 @@ private slots:
             Preferences p1;
             p1.load(tmp.filePath(QStringLiteral("nonexistent_skip.yaml")));
             QVERIFY(p1.skippedShareExtensions().contains(QStringLiteral(".dctmp")));
-            // dot added, lowered, blanks and repeats dropped
+            QVERIFY(p1.skippedShareExtensions().contains(QStringLiteral("@eadir/")));
+            // lowered, no dot added (#335), folders end in '/', blanks and repeats dropped
             p1.setSkippedShareExtensions({QStringLiteral(" DcTmp "), QStringLiteral(".dctmp"), {},
-                                          QStringLiteral("."), QStringLiteral(".!ut")});
-            QCOMPARE(p1.skippedShareExtensions(), QStringList({QStringLiteral(".dctmp"), QStringLiteral(".!ut")}));
+                                          QStringLiteral("."), QStringLiteral(".!ut"),
+                                          QStringLiteral("@eaDir//"), QStringLiteral("@eadir\\"),
+                                          QStringLiteral("/"), QStringLiteral("a/b/")});
+            const QStringList want{QStringLiteral("dctmp"), QStringLiteral(".dctmp"),
+                                   QStringLiteral(".!ut"), QStringLiteral("@eadir/")};
+            QCOMPARE(p1.skippedShareExtensions(), want);
             QVERIFY(p1.saveTo(file));
         }
         Preferences p2;
         QVERIFY(p2.load(file));
-        QCOMPARE(p2.skippedShareExtensions(), QStringList({QStringLiteral(".dctmp"), QStringLiteral(".!ut")}));
+        const QStringList want{QStringLiteral("dctmp"), QStringLiteral(".dctmp"),
+                               QStringLiteral(".!ut"), QStringLiteral("@eadir/")};
+        QCOMPARE(p2.skippedShareExtensions(), want);
 
         // an emptied list stays empty, no defaults back
         p2.setSkippedShareExtensions({});
@@ -2799,6 +2835,38 @@ private slots:
         QVERIFY(!Preferences::hasSkippedExtension(QStringLiteral("mythumbs.db"), names));
         QVERIFY(!Preferences::hasSkippedExtension(QStringLiteral("music.db"), names));
         QVERIFY(Preferences::defaultSkippedShareExtensions().contains(QStringLiteral(".desktop.ini")));
+
+        // no-dot entry: any name ending so, the whole name too (#335)
+        const QStringList bare{QStringLiteral("synoindex_media_info"), QStringLiteral("@eadir/")};
+        QVERIFY(Preferences::hasSkippedExtension(QStringLiteral("SYNOINDEX_MEDIA_INFO"), bare));
+        QVERIFY(Preferences::hasSkippedExtension(QStringLiteral("x.synoindex_media_info"), bare));
+        QVERIFY(!Preferences::hasSkippedExtension(QStringLiteral("@eaDir"), bare));   // folder entry
+        QVERIFY(Preferences::isSkippedFolder(u"@EADIR", bare));
+        QVERIFY(!Preferences::isSkippedFolder(u"synoindex_media_info", bare));
+        QVERIFY(Preferences::inSkippedFolder(QStringLiteral("/vol1/share/@eaDir/movie.mkv"), bare));
+        QVERIFY(!Preferences::inSkippedFolder(QStringLiteral("/vol1/share/eaDir"), bare));
+        QVERIFY(!Preferences::inSkippedFolder(QStringLiteral("/vol1/@eaDir"), {QStringLiteral(".dctmp")}));
+    }
+
+    void skippedShareExtensions_oldListGetsFolderDefaultsOnce()
+    {
+        TempDir tmp;
+        const auto file = tmp.filePath(QStringLiteral("skip_old.yaml"));
+        {
+            QFile f(file);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("files:\n  skippedShareExtensions: [.dctmp]\n");
+        }
+        Preferences p1;
+        QVERIFY(p1.load(file));
+        QCOMPARE(p1.skippedShareExtensions(),
+                 QStringList{QStringLiteral(".dctmp")} + Preferences::defaultSkippedShareFolders());
+        // removed by the user: stays removed
+        p1.setSkippedShareExtensions({QStringLiteral(".dctmp")});
+        QVERIFY(p1.saveTo(file));
+        Preferences p2;
+        QVERIFY(p2.load(file));
+        QCOMPARE(p2.skippedShareExtensions(), QStringList{QStringLiteral(".dctmp")});
     }
 
     // -- Validation for new settings ------------------------------------------

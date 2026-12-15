@@ -256,6 +256,10 @@ struct Ed3kHosterPrefs {
     bool clipboard = false;        ///< ed3kHosterClipboard: the GUI watches the clipboard for hoster links
     bool linkGrabber = false;      ///< ed3kHosterLinkGrabber: links collect in the Link Grabber before downloading
     bool grabAll = false;          ///< ed3kHosterGrabAll: Click'n'Load, Add Links and DLC go there too (needs linkGrabber)
+    /// YAML only: Add Links "Download to" of the Hoster tab, last given; links added without that
+    /// dialog (paste, search rows, Click'n'Load, web) land there too. Empty: incoming
+    QString addDir;
+    QString grabberAddDir;         ///< YAML only: the same for the Link Grabber (its packages)
     int checkMaxParallel = 30;     ///< YAML only: those link checks at once
     int checkMaxPerHost = 5;       ///< YAML only: of them at one hoster (its domains count as one)
     int recheckHours = 72;         ///< YAML only: a published link is checked again after this; 0: never
@@ -889,16 +893,23 @@ public:
     [[nodiscard]] QStringList archivePasswords() const;
     void setArchivePasswords(const QStringList& val);
 
-    /// Name endings never shared or hashed in shared/incoming dirs (".dctmp" ...).
-    /// Lower case, leading dot, no repeats.
+    /// Names never shared or hashed in shared/incoming dirs. Lower case, no repeats.
+    /// ".dctmp" = extension, "synoindex_media_info" = name ending, "@eadir/" = folder
+    /// (and all below it).
     [[nodiscard]] QStringList skippedShareExtensions() const;
     void setSkippedShareExtensions(const QStringList& val);
-    /// Default list: unfinished downloads of other apps, sync placeholders.
+    /// Default list: unfinished downloads of other apps, sync placeholders, NAS/cache folders.
     [[nodiscard]] static QStringList defaultSkippedShareExtensions();
-    /// Trims, lowers, adds the dot; drops blanks and repeats.
+    /// Folder entries of the default list (added once to lists saved before them).
+    [[nodiscard]] static QStringList defaultSkippedShareFolders();
+    /// Trims, lowers; folder entries end in '/'; drops blanks and repeats.
     [[nodiscard]] static QStringList normalizedExtensions(const QStringList& val);
-    /// Whether @p fileName ends in one of @p exts (as normalizedExtensions gives them).
+    /// Whether @p fileName ends in one of the file entries of @p exts.
     [[nodiscard]] static bool hasSkippedExtension(const QString& fileName, const QStringList& exts);
+    /// Whether @p dirName is one of the folder entries of @p exts.
+    [[nodiscard]] static bool isSkippedFolder(QStringView dirName, const QStringList& exts);
+    /// Whether any folder of @p dirPath is one of the folder entries of @p exts.
+    [[nodiscard]] static bool inSkippedFolder(const QString& dirPath, const QStringList& exts);
 
     /// Archives that come out of an archive are unpacked too (a few levels deep).
     [[nodiscard]] bool archiveRecursiveExtract() const;
@@ -953,6 +964,16 @@ public:
     void setQueueSize(uint32 val);
 
     /// Target rate per upload slot in KiB/s; 0 = automatic (grows with the slot count).
+    /// User range for core and YAML. MFC has no such pref (auto max 25 KiB/s).
+    /// Max is no policy, only the overflow guard: rate * 1024 * 3 fits in uint32.
+    static constexpr uint32 kMinUploadSlotTargetRate = 12;
+    static constexpr uint32 kMaxUploadSlotTargetRate = 1'000'000;
+    /// Options slider max; above it only via preferences.yml. A line of 500 Mbit/s
+    /// (kFastUploadLineKB, limit or capacity when unlimited) gets the Fast max.
+    static constexpr uint32 kMaxUploadSlotTargetRateGui = 256;
+    static constexpr uint32 kMaxUploadSlotTargetRateGuiFast = 512;
+    static constexpr uint32 kFastUploadLineKB = (500'000'000 / 8 + 1023) / 1024;
+    static_assert(uint64{kMaxUploadSlotTargetRate} * 1024 * 3 <= UINT32_MAX);
     [[nodiscard]] uint32 uploadSlotTargetRate() const;
     void setUploadSlotTargetRate(uint32 val);
 
@@ -1835,6 +1856,8 @@ public:
     [[nodiscard]] static QStringList defaultBtPublicTrackers();
     /// First URL of @p urls that is no http/https/udp announce URL with a host; empty = all fine.
     [[nodiscard]] static QString badAnnounceUrl(const QStringList& urls);
+    /// First URL of @p urls that is no http/https URL with a host; empty = all fine.
+    [[nodiscard]] static QString badWebUrl(const QStringList& urls);
 
     static constexpr int kBtI2pOff = 0;
     static constexpr int kBtI2pBundled = 1;
@@ -2474,6 +2497,9 @@ public:
     [[nodiscard]] uint32 deadServerBlockDays() const;
     /// files.staleRecordDays (YAML-only): known.met / sharedfiles.dat cleanup age, 0 = off
     [[nodiscard]] uint32 staleRecordDays() const;
+    /// files.ownVolumeFolders (YAML-only): folders that count as their own drive for hashing
+    /// and upload reads, polled like network shares (cloud drive mounted into a folder)
+    [[nodiscard]] QStringList ownVolumeFolders() const;
     void setDeadServerBlockDays(uint32 val);
 
     /// Servers that must send catalogue rows before a global UDP search declines them
@@ -2490,12 +2516,14 @@ public:
     [[nodiscard]] bool autoUpdateServerList() const;
     void setAutoUpdateServerList(bool val);
 
-    /// server.met source for the Servers panel and the startup auto-update.
-    /// Never empty: an empty value falls back to kDefaultServerListURL.
-    [[nodiscard]] QString serverListURL() const;
-    void setServerListURL(const QString& val);
-
-    static constexpr QLatin1StringView kDefaultServerListURL{
+    /// server.met sources (MFC addresses.dat): the Servers panel drop-down and the
+    /// startup auto-update, which tries them in order until one works.
+    /// Never empty: an empty list falls back to defaultServerListURLs().
+    [[nodiscard]] QStringList serverListURLs() const;
+    void setServerListURLs(const QStringList& val);
+    [[nodiscard]] static QStringList defaultServerListURLs();
+    /// The only default before the list (v0.8.19 and older), saved in every profile.
+    static constexpr QLatin1StringView kOldDefaultServerListURL{
         "https://upd.emule-security.org/server.met"};
 
     [[nodiscard]] bool smartLowIdCheck() const;

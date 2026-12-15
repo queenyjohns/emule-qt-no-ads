@@ -6,6 +6,7 @@
 #include "controls/TreeLoadSpinner.h"
 #include "utils/DiskWaitWatch.h"
 #include "utils/FolderLister.h"
+#include "utils/PathUtils.h"
 #include "dialogs/OptionsDialog.h"
 #include "dialogs/BtI2pPage.h"
 #include "dialogs/TrackerListDialog.h"
@@ -1677,7 +1678,8 @@ QWidget* OptionsDialog::createConnectionPage()
     limLayout->addWidget(m_slotRateLabel, 4, 1);
     m_slotRateSlider = new QSlider(Qt::Horizontal, limGroup);
     // KiB/s, the core's range
-    m_slotRateSlider->setRange(12, 256);
+    m_slotRateSlider->setRange(static_cast<int>(Preferences::kMinUploadSlotTargetRate),
+                              static_cast<int>(Preferences::kMaxUploadSlotTargetRateGui));
     m_slotRateSlider->setValue(20);
     m_slotRateSlider->setEnabled(false);
     limLayout->addWidget(m_slotRateSlider, 5, 0, 1, 2);
@@ -1916,6 +1918,10 @@ QWidget* OptionsDialog::createConnectionPage()
         updateSlotRateLabel();
     });
     connect(m_slotRateSlider, &QSlider::valueChanged, this, &OptionsDialog::updateSlotRateLabel);
+    // The slider max follows the line: limit, capacity when unlimited
+    connect(m_uploadLimitSlider, &QSlider::valueChanged, this, &OptionsDialog::updateSlotRateRange);
+    connect(m_uploadLimitCheck, &QCheckBox::toggled, this, &OptionsDialog::updateSlotRateRange);
+    connect(m_capacityUploadSpin, &QSpinBox::valueChanged, this, &OptionsDialog::updateSlotRateRange);
     // The slot estimate follows the upload limit
     connect(m_uploadLimitSlider, &QSlider::valueChanged, this, &OptionsDialog::updateSlotRateLabel);
     connect(m_uploadLimitCheck, &QCheckBox::toggled, this, &OptionsDialog::updateSlotRateLabel);
@@ -2107,14 +2113,23 @@ QWidget* OptionsDialog::createServerPage()
     updateLayout->addLayout(autoUpdateRow);
 
     connect(m_listUrlBtn, &QPushButton::clicked, this, [this]() {
-        bool ok = false;
-        QString url = QInputDialog::getText(this, tr("Server List URL"),
-                                            tr("Enter the URL for server.met download:"),
-                                            QLineEdit::Normal, m_serverListURLValue, &ok);
-        if (ok) {
-            // empty = back to the shipped default
-            m_serverListURLValue = url.trimmed().isEmpty()
-                ? QString(Preferences::kDefaultServerListURL) : url.trimmed();
+        TrackerListDialog dlg({tr("Server List URLs"),
+                               tr("server.met downloads, tried in this order at startup until one "
+                                  "works. One per line:"),
+                               QStringLiteral("https://example.org/server.met"),
+                               QStringLiteral("ServerListUrlsDialog"),
+                               Preferences::defaultServerListURLs(),
+                               tr("The server list URLs this version ships with"),
+                               true},
+                              menuIcon("Server.ico"), m_serverListURLs, this);
+        if (dlg.exec() != QDialog::Accepted)
+            return;
+        // empty = back to the shipped defaults
+        QStringList list = dlg.trackers();
+        if (list.isEmpty())
+            list = Preferences::defaultServerListURLs();
+        if (list != m_serverListURLs) {
+            m_serverListURLs = list;
             markDirty();
         }
     });
@@ -2528,12 +2543,15 @@ QWidget* OptionsDialog::createFilesPage()
         auto* skipRowWidget = new QWidget(miscGroup);
         auto* skipRow = new QHBoxLayout(skipRowWidget);
         skipRow->setContentsMargins(0, 0, 0, 0);
-        skipRow->addWidget(new QLabel(tr("Never share files ending in:"), skipRowWidget));
+        skipRow->addWidget(new QLabel(tr("Never share files or folders:"), skipRowWidget));
         m_skippedShareExtsEdit = new QLineEdit(skipRowWidget);
-        m_skippedShareExtsEdit->setPlaceholderText(QStringLiteral(".dctmp .crdownload"));
+        m_skippedShareExtsEdit->setPlaceholderText(QStringLiteral(".dctmp .crdownload @eaDir/"));
         m_skippedShareExtsEdit->setToolTip(
-            tr("Files in shared and incoming folders with one of these endings are neither "
-               "hashed nor shared, e.g. downloads other programs have not finished yet. "
+            tr("Files in shared and incoming folders whose names end in one of these are neither "
+               "hashed nor shared, e.g. downloads other programs have not finished yet "
+               "(\".crdownload\") or names without an extension (\"SYNOINDEX_MEDIA_INFO\"). "
+               "An entry ending in / is a folder name: that folder and everything in it are "
+               "never shared, e.g. NAS thumbnail and recycle folders (\"@eaDir/\", \"#recycle/\"). "
                "Separate them with spaces or commas."));
         skipRow->addWidget(m_skippedShareExtsEdit, 1);
         auto* resetBtn = new QPushButton(tr("Default"), skipRowWidget);
@@ -4387,8 +4405,8 @@ QWidget* OptionsDialog::createUsenetPage()
         m_associateNzbCheck->setToolTip(
             tr("Claim .nzb files for this copy of eMule Qt, so double-clicking "
                "one queues it. The setting is for you alone and needs no "
-               "administrator; it is re-applied at every start, so another "
-               "program taking the association does not keep it."));
+               "administrator. Shown off when another program took them since: "
+               "ticking it takes them back."));
 #endif
         desktopLayout->addWidget(m_associateNzbCheck);
         advancedLayout->addWidget(desktopGroup);
@@ -6452,8 +6470,8 @@ QWidget* OptionsDialog::createBitTorrentPage()
 #else
         m_associateTorrentCheck->setToolTip(
             tr("Claim .torrent files and magnet: links for this copy of eMule Qt. The setting "
-               "is for you alone and needs no administrator; it is re-applied at every "
-               "start, so another program taking the association does not keep it."));
+               "is for you alone and needs no administrator. Shown off when another program "
+               "took them since: ticking it takes them back."));
 #endif
         desktopLayout->addWidget(m_associateTorrentCheck);
         mainLayout->addWidget(desktopGroup);
@@ -8295,9 +8313,9 @@ void OptionsDialog::saveSettings()
         req.append(static_cast<qint64>(m_globalSearchMaxFilesSpin->value()));
         req.append(QStringLiteral("autoUpdateServerList"));
         req.append(m_autoUpdateServerListCheck->isChecked());
-        req.append(QStringLiteral("serverListURL"));
-        req.append(m_serverListURLValue);
-        thePrefs.setServerListURL(m_serverListURLValue);   // the Servers panel field shows it
+        req.append(QStringLiteral("serverListURLs"));
+        req.append(QCborArray::fromStringList(m_serverListURLs));
+        thePrefs.setServerListURLs(m_serverListURLs);   // the Servers panel drop-down shows it
         req.append(QStringLiteral("smartLowIdCheck"));
         req.append(m_smartLowIdCheck->isChecked());
         req.append(QStringLiteral("serverPreferIPv6"));
@@ -8798,7 +8816,7 @@ void OptionsDialog::saveSettings()
         req.append(QStringLiteral("queueSize"));
         req.append(static_cast<qint64>(m_queueSizeSlider->value()) * 100); // slider to count
         req.append(QStringLiteral("uploadSlotTargetRate"));
-        req.append(static_cast<qint64>(m_slotRateCheck->isChecked() ? m_slotRateSlider->value() : 0));
+        req.append(static_cast<qint64>(slotRateValue()));
         req.append(QStringLiteral("uploadUnderfillSlots"));
         req.append(m_underfillSlotsCheck->isChecked());
 
@@ -9026,7 +9044,7 @@ void OptionsDialog::saveSettings()
         thePrefs.setRemoveDeadServers(m_removeDeadServersCheck->isChecked());
         thePrefs.setGlobalSearchMaxFiles(static_cast<uint32>(m_globalSearchMaxFilesSpin->value()));
         thePrefs.setAutoUpdateServerList(m_autoUpdateServerListCheck->isChecked());
-        thePrefs.setServerListURL(m_serverListURLValue);
+        thePrefs.setServerListURLs(m_serverListURLs);
         thePrefs.setSmartLowIdCheck(m_smartLowIdCheck->isChecked());
         thePrefs.setServerPreferIPv6(m_serverPreferIPv6Check->isChecked());
         thePrefs.setReachabilityWatch(m_reachabilityWatchCheck->isChecked());
@@ -9186,8 +9204,7 @@ void OptionsDialog::saveSettings()
         thePrefs.setDynUpGoingDownDivider(m_dynUpGoingDownSpin->value());
         thePrefs.setDynUpNumberOfPings(m_dynUpNumPingsSpin->value());
         thePrefs.setQueueSize(static_cast<uint32>(m_queueSizeSlider->value()) * 100);
-        thePrefs.setUploadSlotTargetRate(
-            m_slotRateCheck->isChecked() ? static_cast<uint32>(m_slotRateSlider->value()) : 0);
+        thePrefs.setUploadSlotTargetRate(slotRateValue());
         thePrefs.setUploadUnderfillSlots(m_underfillSlotsCheck->isChecked());
 
         thePrefs.setAllocFullFile(m_allocFullFileCheck->isChecked());
@@ -9220,7 +9237,8 @@ void OptionsDialog::saveSettings()
             .torrent = m_associateTorrentCheck ? m_associateTorrentCheck->isChecked() : m_claimedTypes.torrent,
             .ed2k = m_associateEd2kCheck ? m_associateEd2kCheck->isChecked() : m_claimedTypes.ed2k,
             .dlc = m_ed3kPages->associateDlcCheck() ? m_ed3kPages->associateDlcCheck()->isChecked() : m_claimedTypes.dlc};
-        if (wanted != m_claimedTypes) {
+        // the live default, not the one loaded: another app may have taken a type since
+        if (wanted != gui::FileAssociation::claimedTypes()) {
             QString assocError;
             if (!gui::FileAssociation::applyFileTypes(wanted, assocError)) {
                 QMessageBox::warning(this, tr("File types"),
@@ -9230,21 +9248,30 @@ void OptionsDialog::saveSettings()
         }
     }
 #else
-    const bool nzbChanged = m_associateNzbCheck
-                            && m_associateNzbCheck->isChecked() != theUiState.associateNzbFiles();
-    const bool torrentChanged = m_associateTorrentCheck
-                                && m_associateTorrentCheck->isChecked() != theUiState.associateTorrentFiles();
-    if (QCheckBox* dlc = m_ed3kPages->associateDlcCheck(); dlc && dlc->isChecked() != theUiState.associateDlcFiles())
-        theUiState.setAssociateDlcFiles(dlc->isChecked());
-    if (nzbChanged || torrentChanged) {
-        if (nzbChanged)
-            theUiState.setAssociateNzbFiles(m_associateNzbCheck->isChecked());
-        if (torrentChanged)
-            theUiState.setAssociateTorrentFiles(m_associateTorrentCheck->isChecked());
-    }
-    // only what changed, of the enabled networks (#121); again once the core's prefs are mirrored
-    if (theUiState.firstStartWizardDone())
+    // against what the boxes showed: a type another program took shows off, and ticking
+    // it takes it back; an untouched box changes nothing
+    QCheckBox* const dlcCheck = m_ed3kPages->associateDlcCheck();
+    const bool nzbChanged = m_associateNzbCheck && m_associateNzbCheck->isChecked() != m_claimedTypes.nzb;
+    const bool torrentChanged = m_associateTorrentCheck && m_associateTorrentCheck->isChecked() != m_claimedTypes.torrent;
+    const bool dlcChanged = dlcCheck && dlcCheck->isChecked() != m_claimedTypes.dlc;
+    if (nzbChanged)
+        theUiState.setAssociateNzbFiles(m_associateNzbCheck->isChecked());
+    if (torrentChanged)
+        theUiState.setAssociateTorrentFiles(m_associateTorrentCheck->isChecked());
+    if (dlcChanged)
+        theUiState.setAssociateDlcFiles(dlcCheck->isChecked());
+    const bool reclaim = (nzbChanged && m_associateNzbCheck->isChecked())
+                         || (torrentChanged && m_associateTorrentCheck->isChecked())
+                         || (dlcChanged && dlcCheck->isChecked());
+    if (theUiState.firstStartWizardDone()) {
+        // only what changed, of the enabled networks (#121); again once the core's prefs are mirrored
         applyDesktopIntegration();
+        // ticked again: the default too, even when the stored switch was on all along
+        if (reclaim)
+            applyFileTypesNow(/*setDefault*/ true);
+    }
+    if (nzbChanged || torrentChanged || dlcChanged)
+        m_claimedTypes = shownFileTypes();
 #endif
     theUiState.setAddLinksWithoutConfirm(m_addLinksDirectCheck->isChecked());
     theUiState.setKnownLinkPopup(m_knownLinkPopupCheck->isChecked());
@@ -9340,7 +9367,9 @@ void OptionsDialog::fillDaemonSettings(const QCborMap& prefs)
     m_removeDeadServersCheck->setChecked(prefs.value(QStringLiteral("removeDeadServers")).toBool(true));
     m_globalSearchMaxFilesSpin->setValue(static_cast<int>(prefs.value(QStringLiteral("globalSearchMaxFiles")).toInteger(2000)));
     m_autoUpdateServerListCheck->setChecked(prefs.value(QStringLiteral("autoUpdateServerList")).toBool());
-    m_serverListURLValue = prefs.value(QStringLiteral("serverListURL")).toString();
+    m_serverListURLs = Preferences::rpcUrlList(prefs.value(QStringLiteral("serverListURLs")));
+    if (m_serverListURLs.isEmpty())
+        m_serverListURLs = Preferences::defaultServerListURLs();
     m_smartLowIdCheck->setChecked(prefs.value(QStringLiteral("smartLowIdCheck")).toBool(true));
     m_serverPreferIPv6Check->setChecked(prefs.value(QStringLiteral("serverPreferIPv6")).toBool(true));
     m_reachabilityWatchCheck->setChecked(prefs.value(QStringLiteral("reachabilityWatch")).toBool(false));
@@ -9581,13 +9610,15 @@ void OptionsDialog::fillDaemonSettings(const QCborMap& prefs)
     }
     m_addLinksDirectCheck->setEnabled(m_claimedTypes.ed2k || m_claimedTypes.torrent);
 #else
+    // the switch, unless another program took the type since (it shows off then)
+    m_claimedTypes = shownFileTypes();
     if (m_associateNzbCheck)
-        m_associateNzbCheck->setChecked(theUiState.associateNzbFiles());
+        m_associateNzbCheck->setChecked(m_claimedTypes.nzb);
     if (m_associateTorrentCheck)
-        m_associateTorrentCheck->setChecked(theUiState.associateTorrentFiles());
+        m_associateTorrentCheck->setChecked(m_claimedTypes.torrent);
     if (QCheckBox* dlc = m_ed3kPages->associateDlcCheck()) {
         const QSignalBlocker block(dlc);
-        dlc->setChecked(theUiState.associateDlcFiles());
+        dlc->setChecked(m_claimedTypes.dlc);
     }
 #endif
     m_addLinksDirectCheck->setChecked(theUiState.addLinksWithoutConfirm());
@@ -9805,6 +9836,10 @@ void OptionsDialog::fillDaemonSettings(const QCborMap& prefs)
     m_fileBufferSlider->setValue(static_cast<int>(prefs.value(QStringLiteral("fileBufferSize")).toInteger(245760)) / 16384);
     m_queueSizeSlider->setValue(static_cast<int>(prefs.value(QStringLiteral("queueSize")).toInteger(5000)) / 100);
     const auto slotRate = static_cast<int>(prefs.value(QStringLiteral("uploadSlotTargetRate")).toInteger(0));
+    // above the slider: kept while the slider stays at its max
+    m_slotRateAboveGui = slotRate > static_cast<int>(Preferences::kMaxUploadSlotTargetRateGui)
+        ? static_cast<quint32>(slotRate) : 0;
+    updateSlotRateRange();
     m_slotRateCheck->setChecked(slotRate > 0);
     if (slotRate > 0)
         m_slotRateSlider->setValue(slotRate);
@@ -10387,7 +10422,7 @@ void OptionsDialog::rehashAllSharedFiles()
 void OptionsDialog::updateSlotRateLabel()
 {
     const bool on = m_slotRateCheck->isChecked();
-    const int rate = m_slotRateSlider->value();
+    const int rate = on ? static_cast<int>(slotRateValue()) : m_slotRateSlider->value();
     m_slotRateLabel->setText(on ? limitText(rate) : tr("Automatic"));
 
     // Same division as UploadQueue::slotLadderAllows, two slots at least.
@@ -10533,6 +10568,12 @@ void OptionsDialog::validateDirectories(std::function<void()> onValid)
                 }
                 if (states.at(i) == PathState::Folder || create.contains(path))
                     continue;
+                // Drive unplugged: no prompt, mkpath would make /Volumes/X on the boot disk.
+                // Core skips offline temp dirs itself.
+                if (volumeMissing(path)) {
+                    logDebug(QStringLiteral("Options: folder on an offline drive kept: %1").arg(path));
+                    continue;
+                }
                 if (QMessageBox::question(this, tr("Directories"), missingText(edit).arg(path))
                     != QMessageBox::Yes) {
                     m_applyBtn->setEnabled(true);
@@ -11132,6 +11173,34 @@ void OptionsDialog::updateTempDirRemoveButtons()
             for (int j = 0; j < l->count(); ++j)
                 if (QWidget* w = l->itemAt(j)->widget(); w && w->objectName() == u"tempDirRemove")
                     w->setVisible(several);
+}
+
+quint32 OptionsDialog::slotRateValue() const
+{
+    if (!m_slotRateCheck->isChecked())
+        return 0;
+    const auto rate = static_cast<quint32>(m_slotRateSlider->value());
+    return m_slotRateAboveGui > rate && m_slotRateSlider->value() == m_slotRateSlider->maximum()
+        ? m_slotRateAboveGui : rate;
+}
+
+void OptionsDialog::updateSlotRateRange()
+{
+    const int lineKB = m_uploadLimitCheck->isChecked() ? m_uploadLimitSlider->value()
+                                                       : m_capacityUploadSpin->value();
+    const auto max = static_cast<int>(lineKB >= static_cast<int>(Preferences::kFastUploadLineKB)
+                                          ? Preferences::kMaxUploadSlotTargetRateGuiFast
+                                          : Preferences::kMaxUploadSlotTargetRateGui);
+    const int oldMax = m_slotRateSlider->maximum();
+    if (max == oldMax)
+        return;
+    // a YAML rate parked at the old max moves up with it; lowering clamps by itself
+    const bool parked = m_slotRateSlider->value() == oldMax
+        && m_slotRateAboveGui > static_cast<quint32>(oldMax);
+    m_slotRateSlider->setMaximum(max);
+    if (parked)
+        m_slotRateSlider->setValue(static_cast<int>(std::min<quint32>(m_slotRateAboveGui, max)));
+    updateSlotRateLabel();
 }
 
 } // namespace eMule

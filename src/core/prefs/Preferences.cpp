@@ -138,6 +138,16 @@ QString urlOrDefault(const QString& value, QLatin1StringView fallback)
     return trimmed.isEmpty() ? QString(fallback) : trimmed;
 }
 
+/// @p values trimmed, empty and duplicate ones dropped; @p fallback when nothing is left.
+QStringList urlListOrDefault(const QStringList& values, const QStringList& fallback)
+{
+    QStringList out;
+    for (const QString& v : values)
+        if (const QString t = v.trimmed(); !t.isEmpty() && !out.contains(t))
+            out << t;
+    return out.isEmpty() ? fallback : out;
+}
+
 /// The YAML map in @p path, its bytes in @p raw; else what is wrong with the file.
 /// AtomicFile does not sync: after a crash or power loss the rename can be on disk without
 /// the data (an empty or zero-filled file). Via QFile: YAML::LoadFile opens the ANSI code
@@ -447,6 +457,7 @@ struct Preferences::Data {
     bool rememberCancelledFiles = true;
     // Once per start: known.met / sharedfiles.dat records not seen this long go. YAML-only, 0 = keep all
     uint32 staleRecordDays = 365;
+    QStringList ownVolumeFolders;   // own drive + polled (folder-mounted cloud drives). YAML-only
     bool autoRenameToMajorityName = false;
     bool watchSharedDirs = true;   // OS file watcher on shared folders
     int sharedDirsPollMinutes = 5;   // network shares the watcher cannot see; 0 = never
@@ -472,7 +483,7 @@ struct Preferences::Data {
     int hashingDiskLoad = 80;        // % of the time hashing may keep a disk busy (10-100, 100 = no limit)
     int extractMetaData = 1;         // 0=never, 1=MediaInfo library
     uint32 queueSize = 5000;         // Upload queue size (2000-50000)
-    uint32 uploadSlotTargetRate = 0; // KiB/s per upload slot (12-256), 0 = automatic
+    uint32 uploadSlotTargetRate = 0; // KiB/s per upload slot (12+, slider 12-256/512), 0 = automatic
     uint32 powerShareMode = 0;        // PowerShareMode of files without their own: off
     uint32 powerShareOnSources = 2;   // automatic: on at this many complete sources or fewer
     uint32 powerShareOffSources = 5;  // automatic: off at this many or more
@@ -728,7 +739,7 @@ struct Preferences::Data {
     // Global UDP search stops asking servers once this many files are in; 0 = ask all (#92, #203)
     uint32 globalSearchMaxFiles = 2000;
     bool autoUpdateServerList = false;  // Auto-update server list from URL at startup
-    QString serverListURL = Preferences::kDefaultServerListURL;  // URL for server.met download
+    QStringList serverListURLs = Preferences::defaultServerListURLs();  // server.met sources, tried in order
     bool smartLowIdCheck = true;        // Try another server if we get a LowID
     bool reachabilityWatch = false;     // #156: recheck LowID / Kad firewalled after 2, 10, 30, 60 min
     int64 lastHighIdAt = 0;             // epoch s of the last HighID / Kad open; gates the website port test
@@ -1836,7 +1847,7 @@ uint32 Preferences::uploadSlotTargetRate() const { return get(&Data::uploadSlotT
 
 void Preferences::setUploadSlotTargetRate(uint32 val)
 {
-    set(&Data::uploadSlotTargetRate, val ? std::clamp<uint32>(val, 12, 256) : 0);
+    set(&Data::uploadSlotTargetRate, val ? std::clamp(val, kMinUploadSlotTargetRate, kMaxUploadSlotTargetRate) : 0);
 }
 
 uint32 Preferences::powerShareMode() const { return get(&Data::powerShareMode); }
@@ -2981,6 +2992,18 @@ QString Preferences::badAnnounceUrl(const QStringList& urls)
     for (const QString& url : urls) {
         const QUrl u(url.trimmed());
         if (!u.isValid() || u.host().isEmpty() || !schemes.contains(u.scheme().toLower()))
+            return url;
+    }
+    return {};
+}
+
+QString Preferences::badWebUrl(const QStringList& urls)
+{
+    for (const QString& url : urls) {
+        const QUrl u(url.trimmed());
+        const QString scheme = u.scheme().toLower();
+        if (!u.isValid() || u.host().isEmpty()
+            || (scheme != QLatin1StringView("http") && scheme != QLatin1StringView("https")))
             return url;
     }
     return {};
@@ -4264,6 +4287,8 @@ void Preferences::setDeadServerBlockDays(uint32 val) { set(&Data::deadServerBloc
 
 uint32 Preferences::staleRecordDays() const { return get(&Data::staleRecordDays); }
 
+QStringList Preferences::ownVolumeFolders() const { return get(&Data::ownVolumeFolders); }
+
 uint32 Preferences::globalSearchCatalogueServers() const { return get(&Data::globalSearchCatalogueServers); }
 
 void Preferences::setGlobalSearchCatalogueServers(uint32 val)
@@ -4282,11 +4307,17 @@ bool Preferences::autoUpdateServerList() const { return get(&Data::autoUpdateSer
 
 void Preferences::setAutoUpdateServerList(bool val) { set(&Data::autoUpdateServerList, val); }
 
-QString Preferences::serverListURL() const { return get(&Data::serverListURL); }
+QStringList Preferences::serverListURLs() const { return get(&Data::serverListURLs); }
 
-void Preferences::setServerListURL(const QString& val)
+void Preferences::setServerListURLs(const QStringList& val)
 {
-    set(&Data::serverListURL, urlOrDefault(val, kDefaultServerListURL));
+    set(&Data::serverListURLs, urlListOrDefault(val, defaultServerListURLs()));
+}
+
+QStringList Preferences::defaultServerListURLs()
+{
+    return {QString(kOldDefaultServerListURL),
+            QStringLiteral("http://ed2k.sharing-devils.to/server.met")};
 }
 
 bool Preferences::smartLowIdCheck() const { return get(&Data::smartLowIdCheck); }
@@ -4507,7 +4538,7 @@ void Preferences::setSkippedShareExtensions(const QStringList& val)
 
 QStringList Preferences::defaultSkippedShareExtensions()
 {
-    return {
+    return QStringList{
         QStringLiteral(".dctmp"),        // DC++ / AirDC++
         QStringLiteral(".crdownload"),   // Chrome, Edge
         QStringLiteral(".opdownload"),   // Opera
@@ -4532,6 +4563,37 @@ QStringList Preferences::defaultSkippedShareExtensions()
         QStringLiteral(".thumbs.db"),    // Windows thumbnail cache (whole name Thumbs.db)
         QStringLiteral(".ehthumbs.db"),  // Windows Media Center thumbnails
         QStringLiteral(".desktop.ini"),  // Windows folder settings
+    } + defaultSkippedShareFolders();
+}
+
+QStringList Preferences::defaultSkippedShareFolders()
+{
+    // no spaces: the Options field splits on them
+    return {
+        QStringLiteral("@eadir/"),             // Synology thumbnails, media index
+        QStringLiteral("#recycle/"),           // Synology recycle bin
+        QStringLiteral("#snapshot/"),          // Synology snapshots
+        QStringLiteral("@recycle/"),           // QNAP recycle bin
+        QStringLiteral("@recently-snapshot/"), // QNAP snapshots
+        QStringLiteral(".@__thumb/"),          // QNAP / Asustor thumbnails
+        QStringLiteral(".streams/"),           // QNAP media streams
+        QStringLiteral(".wdmc/"),              // WD My Cloud thumbnails
+        QStringLiteral(".snapshot/"),          // NetApp / NAS snapshots
+        QStringLiteral(".zfs/"),               // ZFS snapshots (TrueNAS)
+        QStringLiteral(".dav/"),               // Mountain Duck cache
+        QStringLiteral(".appledouble/"),       // AFP/SMB resource forks
+        QStringLiteral(".appledb/"),
+        QStringLiteral(".appledesktop/"),
+        QStringLiteral(".temporaryitems/"),    // macOS
+        QStringLiteral(".trashes/"),
+        QStringLiteral(".spotlight-v100/"),
+        QStringLiteral(".fseventsd/"),
+        QStringLiteral(".documentrevisions-v100/"),
+        QStringLiteral("$recycle.bin/"),       // Windows recycle bin
+        QStringLiteral("lost+found/"),         // Linux fsck
+        QStringLiteral(".thumbnails/"),        // Linux thumbnail cache
+        QStringLiteral(".stversions/"),        // Syncthing old versions
+        QStringLiteral(".sync/"),              // Resilio Sync archive
     };
 }
 
@@ -4540,10 +4602,17 @@ QStringList Preferences::normalizedExtensions(const QStringList& val)
     QStringList clean;
     for (QString ext : val) {
         ext = ext.trimmed().toLower();
+        ext.replace(u'\\', u'/');
+        const bool folder = ext.endsWith(u'/');
+        while (ext.endsWith(u'/'))
+            ext.chop(1);
         if (ext.isEmpty() || ext == QLatin1String("."))
             continue;
-        if (!ext.startsWith(u'.'))
-            ext.prepend(u'.');
+        if (folder) {
+            if (ext.contains(u'/'))
+                continue;   // a folder name, not a path
+            ext.append(u'/');
+        }
         if (!clean.contains(ext))
             clean.append(ext);
     }
@@ -4552,13 +4621,35 @@ QStringList Preferences::normalizedExtensions(const QStringList& val)
 
 bool Preferences::hasSkippedExtension(const QString& fileName, const QStringList& exts)
 {
-    // entry with an inner dot (".thumbs.db") also matches the whole name "Thumbs.db"
+    // ".thumbs.db" (inner dot) also matches the whole name "Thumbs.db";
+    // "synoindex_media_info" (no dot) matches any name ending so, the whole name too
     return std::ranges::any_of(exts, [&](const QString& e) {
+        if (e.endsWith(u'/'))
+            return false;
         if (fileName.endsWith(e, Qt::CaseInsensitive))
             return true;
         const QStringView name = QStringView(e).mid(1);
-        return name.contains(u'.') && fileName.compare(name, Qt::CaseInsensitive) == 0;
+        return e.startsWith(u'.') && name.contains(u'.')
+            && fileName.compare(name, Qt::CaseInsensitive) == 0;
     });
+}
+
+bool Preferences::isSkippedFolder(QStringView dirName, const QStringList& exts)
+{
+    return std::ranges::any_of(exts, [&](const QString& e) {
+        return e.endsWith(u'/') && QStringView(e).chopped(1).compare(dirName, Qt::CaseInsensitive) == 0;
+    });
+}
+
+bool Preferences::inSkippedFolder(const QString& dirPath, const QStringList& exts)
+{
+    if (!std::ranges::any_of(exts, [](const QString& e) { return e.endsWith(u'/'); }))
+        return false;
+    const QString path = QDir::fromNativeSeparators(dirPath);
+    for (const QStringView part : QStringView(path).split(u'/', Qt::SkipEmptyParts))
+        if (isSkippedFolder(part, exts))
+            return true;
+    return false;
 }
 
 bool Preferences::archiveRecursiveExtract() const { return get(&Data::archiveRecursiveExtract); }
@@ -4958,7 +5049,7 @@ QCborMap Preferences::toIpcMap() const
     prefs.insert(QStringLiteral("removeDeadServers"), removeDeadServers());
     prefs.insert(QStringLiteral("globalSearchMaxFiles"), static_cast<qint64>(globalSearchMaxFiles()));
     prefs.insert(QStringLiteral("autoUpdateServerList"), autoUpdateServerList());
-    prefs.insert(QStringLiteral("serverListURL"), serverListURL());
+    prefs.insert(QStringLiteral("serverListURLs"), serverListURLs().join(QLatin1Char(' ')));
     prefs.insert(QStringLiteral("nodesDatURL"), nodesDatURL());
     prefs.insert(QStringLiteral("smartLowIdCheck"), smartLowIdCheck());
     prefs.insert(QStringLiteral("reachabilityWatch"), reachabilityWatch());
@@ -5446,8 +5537,8 @@ void Preferences::updateFromCbor(const QCborMap& p)
     m_data->removeDeadServers       = p.value(QStringLiteral("removeDeadServers")).toBool(true);
     m_data->globalSearchMaxFiles    = static_cast<uint32>(p.value(QStringLiteral("globalSearchMaxFiles")).toInteger(2000));
     m_data->autoUpdateServerList    = p.value(QStringLiteral("autoUpdateServerList")).toBool();
-    m_data->serverListURL           = urlOrDefault(p.value(QStringLiteral("serverListURL")).toString(),
-                                                   kDefaultServerListURL);
+    m_data->serverListURLs          = urlListOrDefault(rpcUrlList(p.value(QStringLiteral("serverListURLs"))),
+                                                       defaultServerListURLs());
     m_data->nodesDatURL             = urlOrDefault(p.value(QStringLiteral("nodesDatURL")).toString(),
                                                    kDefaultNodesDatURL);
     m_data->smartLowIdCheck         = p.value(QStringLiteral("smartLowIdCheck")).toBool();
@@ -5946,9 +6037,10 @@ void Preferences::validate()
     // queueSize: clamp 2000–50000 (the Options slider)
     m_data->queueSize = std::clamp<uint32>(m_data->queueSize, 2000, 50000);
 
-    // uploadSlotTargetRate: 0 = automatic, else 12–256 KiB/s (the Options slider)
+    // uploadSlotTargetRate: 0 = automatic, else kMin..kMaxUploadSlotTargetRate KiB/s
     if (m_data->uploadSlotTargetRate != 0)
-        m_data->uploadSlotTargetRate = std::clamp<uint32>(m_data->uploadSlotTargetRate, 12, 256);
+        m_data->uploadSlotTargetRate = std::clamp(m_data->uploadSlotTargetRate, kMinUploadSlotTargetRate,
+                                                   kMaxUploadSlotTargetRate);
 
     // PowerShare: as the setters
     if (m_data->powerShareMode > 2)
@@ -6183,10 +6275,17 @@ bool Preferences::load(const QString& filePath)
             m_data->globalSearchCatalogueServers = s["globalSearchCatalogueServers"].as<uint32>(m_data->globalSearchCatalogueServers);
             m_data->globalSearchMaxFiles = s["globalSearchMaxFiles"].as<uint32>(m_data->globalSearchMaxFiles);
             m_data->autoUpdateServerList = s["autoUpdateServerList"].as<bool>(m_data->autoUpdateServerList);
-            if (s["serverListURL"])
-                m_data->serverListURL = urlOrDefault(
-                    QString::fromStdString(s["serverListURL"].as<std::string>("")),
-                    kDefaultServerListURL);
+            if (auto list = s["serverListURLs"]; list && list.IsSequence()) {
+                QStringList urls;
+                for (const auto& item : list)
+                    urls << QString::fromStdString(item.as<std::string>(""));
+                m_data->serverListURLs = urlListOrDefault(urls, defaultServerListURLs());
+            } else if (s["serverListURL"]) {
+                // single URL up to v0.8.19: the old default was saved everywhere, follow the new list
+                const QString old = QString::fromStdString(s["serverListURL"].as<std::string>("")).trimmed();
+                m_data->serverListURLs = old.isEmpty() || old == kOldDefaultServerListURL
+                    ? defaultServerListURLs() : QStringList{old};
+            }
             m_data->smartLowIdCheck = s["smartLowIdCheck"].as<bool>(m_data->smartLowIdCheck);
             m_data->reachabilityWatch = s["reachabilityWatch"].as<bool>(m_data->reachabilityWatch);
             m_data->lastHighIdAt = s["lastHighIdAt"].as<int64>(m_data->lastHighIdAt);
@@ -6416,6 +6515,14 @@ bool Preferences::load(const QString& filePath)
             m_data->rememberDownloadedFiles = f["rememberDownloadedFiles"].as<bool>(m_data->rememberDownloadedFiles);
             m_data->rememberCancelledFiles = f["rememberCancelledFiles"].as<bool>(m_data->rememberCancelledFiles);
             m_data->staleRecordDays = f["staleRecordDays"].as<uint32>(m_data->staleRecordDays);
+            if (const auto own = f["ownVolumeFolders"]; own && own.IsSequence()) {
+                m_data->ownVolumeFolders.clear();
+                for (const auto& item : own) {
+                    const QString dir = QString::fromStdString(item.as<std::string>("")).trimmed();
+                    if (!dir.isEmpty() && !m_data->ownVolumeFolders.contains(dir))
+                        m_data->ownVolumeFolders.append(dir);
+                }
+            }
             m_data->autoRenameToMajorityName = f["autoRenameToMajorityName"].as<bool>(m_data->autoRenameToMajorityName);
             m_data->watchSharedDirs = f["watchSharedDirs"].as<bool>(m_data->watchSharedDirs);
             m_data->sharedDirsPollMinutes = std::clamp(
@@ -6433,6 +6540,9 @@ bool Preferences::load(const QString& filePath)
                 QStringList list;
                 for (const auto& item : exts)
                     list.append(QString::fromStdString(item.as<std::string>("")));
+                // folder entries came later (#335): added once to a list saved before
+                if (f["skippedShareDefaultsRev"].as<int>(1) < 2)
+                    list += defaultSkippedShareFolders();
                 m_data->skippedShareExtensions = normalizedExtensions(list);
             }
             m_data->archiveRecursiveExtract =
@@ -7380,6 +7490,8 @@ bool Preferences::load(const QString& filePath)
                 h.clipboard = ho["clipboard"].as<bool>(h.clipboard);
                 h.linkGrabber = ho["linkGrabber"].as<bool>(h.linkGrabber);
                 h.grabAll = ho["grabAll"].as<bool>(h.grabAll);
+                h.addDir = QString::fromStdString(ho["addDir"].as<std::string>(h.addDir.toStdString())).trimmed();
+                h.grabberAddDir = QString::fromStdString(ho["grabberAddDir"].as<std::string>(h.grabberAddDir.toStdString())).trimmed();
                 h.checkMaxParallel = std::clamp(ho["checkMaxParallel"].as<int>(h.checkMaxParallel), 1, 256);
                 h.checkMaxPerHost = std::clamp(ho["checkMaxPerHost"].as<int>(h.checkMaxPerHost), 1, 64);
                 h.recheckHours = std::clamp(ho["recheckHours"].as<int>(h.recheckHours), 0, 8760);
@@ -8074,7 +8186,13 @@ QByteArray Preferences::encode(const QString& filePath) const
     out << YAML::Key << "globalSearchCatalogueServers" << YAML::Value << m_data->globalSearchCatalogueServers;
     out << YAML::Key << "globalSearchMaxFiles" << YAML::Value << m_data->globalSearchMaxFiles;
     out << YAML::Key << "autoUpdateServerList" << YAML::Value << m_data->autoUpdateServerList;
-    out << YAML::Key << "serverListURL" << YAML::Value << m_data->serverListURL.toStdString();
+    // defaults stay unsaved so unedited profiles get the next version's list
+    if (m_data->serverListURLs != defaultServerListURLs()) {
+        out << YAML::Key << "serverListURLs" << YAML::Value << YAML::BeginSeq;
+        for (const QString& u : m_data->serverListURLs)
+            out << u.toStdString();
+        out << YAML::EndSeq;
+    }
     out << YAML::Key << "smartLowIdCheck" << YAML::Value << m_data->smartLowIdCheck;
     out << YAML::Key << "reachabilityWatch" << YAML::Value << m_data->reachabilityWatch;
     out << YAML::Key << "lastHighIdAt" << YAML::Value << m_data->lastHighIdAt;
@@ -8272,6 +8390,10 @@ QByteArray Preferences::encode(const QString& filePath) const
     out << YAML::Key << "rememberDownloadedFiles" << YAML::Value << m_data->rememberDownloadedFiles;
     out << YAML::Key << "rememberCancelledFiles" << YAML::Value << m_data->rememberCancelledFiles;
     out << YAML::Key << "staleRecordDays" << YAML::Value << m_data->staleRecordDays;
+    out << YAML::Key << "ownVolumeFolders" << YAML::Value << YAML::BeginSeq;
+    for (const auto& dir : m_data->ownVolumeFolders)
+        out << dir.toStdString();
+    out << YAML::EndSeq;
     out << YAML::Key << "autoRenameToMajorityName" << YAML::Value << m_data->autoRenameToMajorityName;
     out << YAML::Key << "watchSharedDirs" << YAML::Value << m_data->watchSharedDirs;
     out << YAML::Key << "sharedDirsPollMinutes" << YAML::Value << m_data->sharedDirsPollMinutes;
@@ -8284,6 +8406,7 @@ QByteArray Preferences::encode(const QString& filePath) const
     for (const auto& ext : m_data->skippedShareExtensions)
         out << ext.toStdString();
     out << YAML::EndSeq;
+    out << YAML::Key << "skippedShareDefaultsRev" << YAML::Value << 2;
     out << YAML::Key << "archiveRecursiveExtract" << YAML::Value << m_data->archiveRecursiveExtract;
     out << YAML::EndMap;
 
@@ -9079,6 +9202,8 @@ QByteArray Preferences::encode(const QString& filePath) const
         out << YAML::Key << "clipboard" << YAML::Value << h.clipboard;
         out << YAML::Key << "linkGrabber" << YAML::Value << h.linkGrabber;
         out << YAML::Key << "grabAll" << YAML::Value << h.grabAll;
+        out << YAML::Key << "addDir" << YAML::Value << h.addDir.toStdString();
+        out << YAML::Key << "grabberAddDir" << YAML::Value << h.grabberAddDir.toStdString();
         out << YAML::Key << "checkMaxParallel" << YAML::Value << h.checkMaxParallel;
         out << YAML::Key << "checkMaxPerHost" << YAML::Value << h.checkMaxPerHost;
         out << YAML::Key << "recheckHours" << YAML::Value << h.recheckHours;

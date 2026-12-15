@@ -1497,6 +1497,39 @@ private slots:
         thePrefs.setRememberDownloadedFiles(keepDownloaded);
     }
 
+    /// #308: links of an enodemeta release (web set, container) carry it: the release reads
+    /// downloading, then complete, then remembered once removed, over a restart
+    void metaRelease_marksSearchRows()
+    {
+        const bool keepCancelled = thePrefs.rememberCancelledFiles();
+        thePrefs.setRememberCancelledFiles(true);
+        Rig r;
+        QVERIFY(r.start(true));
+        const QString release = QStringLiteral("0123456789ABCDEF0123");
+        const QString done = QStringLiteral("https://fake.example/f/release-done");
+        const QString other = QStringLiteral("https://fake.example/f/release-other");
+        r.join->noteMetaRelease({done}, release);
+        QVERIFY(r.join->metaReleaseKnownTypes().isEmpty());   // noted, not added
+        const auto a = r.join->addLinks(done);
+        const auto b = r.join->addLinks(other);   // no release
+        QCOMPARE(r.join->metaReleaseKnownTypes().value(release), 2);
+        QTRY_COMPARE_WITH_TIMEOUT(r.state(a[0]), Ed3kHosterJoin::State::Complete, 60000);
+        QCOMPARE(r.join->metaReleaseKnownTypes().value(release), 3);
+        QCOMPARE(r.join->metaReleaseKnownTypes().size(), 1);
+
+        QVERIFY(r.restart());   // saved with the item
+        QCOMPARE(r.join->metaReleaseKnownTypes().value(release), 3);
+        QCOMPARE(r.join->removedMetaReleaseKnownType(release), 0);
+        r.join->remove(a[0], true);
+        r.join->remove(b[0], false);
+        QVERIFY(r.join->metaReleaseKnownTypes().isEmpty());
+        QCOMPARE(r.join->removedMetaReleaseKnownType(release), 3);
+        QVERIFY(r.restart());
+        QCOMPARE(r.join->removedMetaReleaseKnownType(release), 3);
+        QCOMPARE(r.join->removedMetaReleaseKnownType(QStringLiteral("FFFFFFFFFFFFFFFFFFFF")), 0);
+        thePrefs.setRememberCancelledFiles(keepCancelled);
+    }
+
     /// Add paused: the item waits as Paused, Resume downloads it
     void addPaused_waitsForResume()
     {
@@ -1637,6 +1670,44 @@ private slots:
         // a restart keeps the verdict
         QVERIFY(r.restart());
         QCOMPARE(r.join->item(ids[0])->reason, Ed3kHosterJoin::Reason::Unpacked);
+    }
+
+    /// "Move to" of an archive waiting for its set: no refusal, it unpacks into the new folder
+    /// (same disk: the archive stays where it waits)
+    void extract_waitingArchiveMoveTo()
+    {
+        Rig r;
+        const QString zip = r.tmp.filePath(QStringLiteral("src.zip"));
+        QVERIFY(writeZip(zip, {{QStringLiteral("w.txt"), QByteArray("waited")}}));
+        QFile zf(zip);
+        QVERIFY(zf.open(QIODevice::ReadOnly));
+        r.resolver.data = zf.readAll();
+        r.resolver.fileName = QStringLiteral("set.zip");
+        const QString stuck = QStringLiteral("https://fake.example/z/w2");
+        r.resolver.quotaUrls = {stuck};   // the other volume of the set: an hour's wait
+        QVERIFY(r.start(true));
+        const auto a = r.join->addLinks(QStringLiteral("https://fake.example/z/w1"), QStringLiteral("WPack"));
+        QCOMPARE(a.size(), 1);
+        const auto b = r.join->addLinks(stuck, {}, r.join->item(a[0])->packageId);
+        QCOMPARE(b.size(), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(r.join->item(a[0])->reason, Ed3kHosterJoin::Reason::UnpackWaiting, 60000);
+        const QString kept = r.join->item(a[0])->file;
+
+        const QString dest = r.tmp.filePath(QStringLiteral("disk2"));
+        QString folder = QStringLiteral("unset");
+        QCOMPARE(r.join->moveTo(a[0], r.tmp.filePath(QStringLiteral("temp")), &folder, dest), QString());
+        QVERIFY(folder.isEmpty());   // same disk: no temp dir adopted
+        QCOMPARE(r.join->item(a[0])->destDir, QDir::cleanPath(dest));
+        QCOMPARE(r.join->item(a[0])->file, kept);
+        QCOMPARE(r.join->item(a[0])->reason, Ed3kHosterJoin::Reason::UnpackWaiting);
+
+        // the set whole: unpacked into the chosen folder
+        r.join->remove(b[0], true);
+        QTRY_COMPARE_WITH_TIMEOUT(r.join->item(a[0])->reason, Ed3kHosterJoin::Reason::Unpacked, 60000);
+        const QString out = QDir(dest).filePath(QStringLiteral("WPack/w.txt"));
+        QFile f(out);
+        QVERIFY2(f.open(QIODevice::ReadOnly), qPrintable(out));
+        QCOMPARE(f.readAll(), QByteArray("waited"));
     }
 
     void extract_deleteArchivesAfterwards()
@@ -2491,6 +2562,12 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(r.join->accountTier(QStringLiteral("fake.example")), 2, 10000);
         QCOMPARE(r.join->streamsAt(QStringLiteral("fake.example")), 2);   // the multi-hoster's limit
         QCOMPARE(r.join->accountTier(QStringLiteral("other.example")), 0);
+        // links window: premium via the multi-hoster, named
+        const auto use = r.join->accountUse(QStringLiteral("https://fake.example/d/1"));
+        QCOMPARE(use.tier, 2);
+        QCOMPARE(use.via, QStringLiteral("deb.example"));
+        QVERIFY(!use.proxy);
+        QCOMPARE(r.join->accountUse(QStringLiteral("https://other.example/d/1")).tier, 0);
         const auto ids = r.join->addLinks(QStringLiteral("https://fake.example/d/1"));
         QCOMPARE(ids.size(), 1);
         QTRY_COMPARE_WITH_TIMEOUT(r.state(ids[0]), Ed3kHosterJoin::State::Complete, 60000);

@@ -65,6 +65,8 @@ public:
             record(u.trimmed().toUtf8(), complete ? State::Downloaded : State::Cancelled);
     }
     [[nodiscard]] bool contains(const QString& url) const { return stateOf(url.trimmed().toUtf8()).has_value(); }
+    /// A url's or release key's state; nullopt: not remembered.
+    [[nodiscard]] std::optional<State> of(const QString& key) const { return stateOf(key.trimmed().toUtf8()); }
     /// True: any was there.
     bool remove(const QStringList& urls)
     {
@@ -202,6 +204,9 @@ public:
         /// Complete, got through proxies and not proven to be the hoster's file: never shared,
         /// published or served (proxy.md §6.3)
         bool unverified = false;
+        /// enodemeta release it came from (web link set or container): fold10 digest, 20 hex;
+        /// empty: none. Marks the search rows of that release (#308)
+        QString metaRelease;
         /// Move to folder: the copy so far, 0-1000; -1 when not moving. Not saved
         int movePermille = -1;
     };
@@ -355,6 +360,14 @@ public:
     /// rememberCancelledFiles (DownloadHistory).
     /// The clipboard watcher skips such links; an explicit add takes them back.
     [[nodiscard]] bool wasRemoved(const QString& url) const;
+    /// @p urls belong to enodemeta release @p release (20 hex): items added from them
+    /// later carry it. A fetched web link set; containers note their own links.
+    void noteMetaRelease(const QStringList& urls, const QString& release);
+    /// Releases of the list's items in SearchFile::KnownType numbering: 3 all complete,
+    /// else 2 (downloading).
+    [[nodiscard]] QHash<QString, int> metaReleaseKnownTypes() const;
+    /// A release whose items left the list: 3 downloaded, 4 cancelled, 0 not remembered.
+    [[nodiscard]] int removedMetaReleaseKnownType(const QString& release) const;
     /// Empty @p text skips; @p skipHoster also skips every later puzzle of that hoster until
     /// retry() of an item with a link there.
     void answerPuzzle(quint64 puzzle, const QString& text, bool skipHoster = false);
@@ -381,6 +394,14 @@ public:
     /// 2: an account at @p host that is premium with traffic left, or a multi-hoster that
     /// downloads it now; 1: any other account; 0: none.
     [[nodiscard]] int accountTier(const QString& host) const;
+    /// What a download of @p url would use: accountTier(), the multi-hoster's domain (via), or
+    /// ed3k proxies in Kad when no premium login of the user's takes it (proxy).
+    struct AccountUse {
+        int tier = 0;
+        QString via;
+        bool proxy = false;
+    };
+    [[nodiscard]] AccountUse accountUse(const QString& url) const;
     /// The hoster's own stored login (no multi-hoster) and what its last check found: the
     /// hoster proxy's view of premium and traffic (proxy.md §2, §3).
     struct OwnAccount {
@@ -774,6 +795,9 @@ private:
     /// @p then once Complete.
     void finish(Entry& e, std::function<void(Entry&)> then = {});
     QString moveComplete(Entry& e, const QString& dir);
+    /// "Move to" of an archive waiting for its set: unpacks into @p dest; moved to the
+    /// hoster-archives folder of dest's disk (@p tempDir adopted if it has none), else stays.
+    QString moveWaitingArchive(Entry& e, const QString& tempDir, const QString& dest, QString* folder);
     /// Its folder; joins the package of its name already there
     void setDestDir(Entry& e, const QString& dir);
     void finishMoved(Entry& e, const QString& to, bool archive, bool vouched, const QStringList& mirrors);
@@ -1001,8 +1025,11 @@ private:
         quint64 token = 0;
         QString path;
         QString fileName;
+        QString release;   ///< enodemeta release of the container's bytes (noteMetaRelease)
     };
     std::map<Ed3kResolver::TaskId, ContainerAsk> m_containerAsks;
+    /// noteMetaRelease(): link → release, until added (cleared past a cap)
+    QHash<QString, QString> m_releaseOfUrl;
     /// openClickNLoad() expands → token, the post's source and its plain links
     struct CnlAsk {
         quint64 token = 0;
