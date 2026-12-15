@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(eMuleQt
-    VERSION 0.8.18
+    VERSION 0.8.19
     DESCRIPTION "eMule P2P file sharing client — Qt 6 port"
     LANGUAGES CXX
 )
@@ -581,6 +581,10 @@ vcpkg, or set BOOST_ROOT) or pass -DEMULE_BITTORRENT=OFF")
             # SAM bridge retries back off instead of 1 s forever (docs/torrent/libtorrent-i2p-stream-uaf.md)
             COMMAND ${CMAKE_COMMAND}
                 -DPATCH=${CMAKE_SOURCE_DIR}/src/vcpkg-ports/libtorrent/fix-i2p-reconnect-backoff.patch
+                -P ${CMAKE_SOURCE_DIR}/cmake/ApplyPatch.cmake
+            # upload slots per torrent: a lowered limit closes open slots (docs/BitTorrentModule.md)
+            COMMAND ${CMAKE_COMMAND}
+                -DPATCH=${CMAKE_SOURCE_DIR}/src/vcpkg-ports/libtorrent/fix-upload-slot-limits.patch
                 -P ${CMAKE_SOURCE_DIR}/cmake/ApplyPatch.cmake
         )
         FetchContent_MakeAvailable(libtorrent)

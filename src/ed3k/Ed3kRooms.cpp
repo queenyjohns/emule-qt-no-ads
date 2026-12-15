@@ -152,6 +152,11 @@ bool Ed3kRooms::Room::isModerator(const ffi::Key32& member) const
     return std::ranges::find(mods, member) != mods.end();
 }
 
+bool Ed3kRooms::Room::mayRetract(const ffi::Key32& member, const ffi::Key32& author) const
+{
+    return isModerator(member) && (member == author || !isModerator(author));
+}
+
 Ed3kRooms::Ed3kRooms(Ed3kSession& session, QObject* parent)
     : QObject(parent)
     , m_session(session)
@@ -308,10 +313,11 @@ ffi::Result<ffi::PostId> Ed3kRooms::changePost(const ffi::Room& room, const ffi:
     if (!key)
         return std::unexpected(key.error());
     const QByteArray t = text ? text->toUtf8() : QByteArray();
-    // an own post of an earlier run, that the core may not hold (§2.8: the target's member key only)
+    // a post of an earlier run, that the core may not hold (§2.8: an own one, or a moderator takes it back)
     const Room* r = find(room);
     const auto p = r ? std::ranges::find(r->posts, target, &Post::id) : decltype(r->posts.end()){};
-    const std::uint64_t sent = r && p != r->posts.end() && p->author == r->memberKey && !p->edits ? p->sent : 0;
+    const std::uint64_t sent = r && p != r->posts.end() && !p->edits
+            && (p->author == r->memberKey || (!text && r->mayRetract(r->memberKey, p->author))) ? p->sent : 0;
     auto id = e->roomChange(*key, m_session.now(), room, target, text ? std::optional(viewOf(t)) : std::nullopt, sent);
     m_session.pump();
     return id;
@@ -932,13 +938,23 @@ void Ed3kRooms::onEventPolled(const ffi::Event& ev, ffi::KeyKind key, bool* hand
         *handled = true;
         QList<QByteArray> ids;
         if (Room* r = roomOf(x->room)) {
+            std::set<ffi::PostId> targets;   // a banned moderator's retractions end (§2.8)
             for (const auto& id : x->ids) {
-                std::erase_if(r->posts, [&](const Post& q) { return q.id == id; });
+                std::erase_if(r->posts, [&](const Post& q) {
+                    if (q.id != id)
+                        return false;
+                    if (q.counted && q.edits)
+                        targets.insert(*q.edits);
+                    return true;
+                });
                 r->postIds.erase(id);
                 ids.append(bytesOf(id));
             }
             postsChanged(x->room);
             emit postsRemoved(bytesOf(x->room.bytes), ids);
+            for (const auto& id : targets)
+                if (shownPost(*r, id))
+                    emit postShown(bytesOf(x->room.bytes), bytesOf(id));
         }
     } else if (const auto* pr = std::get_if<e::RoomPresence>(&ev)) {
         *handled = true;
@@ -969,7 +985,8 @@ void Ed3kRooms::onEventPolled(const ffi::Event& ev, ffi::KeyKind key, bool* hand
             r->moderated = in->moderated;
             r->mods = in->mods;
             readLimits(*r);
-            countChanges(*r);   // a window may be longer now (§2.8)
+            dropRetractions(*r);
+            countChanges(*r);   // a window may be longer now, a moderator new (§2.8)
             save();
             emit roomsChanged();
             if (r->reModSelf)   // not from inside the poll: setInfo pumps
@@ -986,9 +1003,12 @@ void Ed3kRooms::onEventPolled(const ffi::Event& ev, ffi::KeyKind key, bool* hand
             // was: the core's own ban gives no RoomPostsRemoved (take_own drops its notes),
             // so the history is cleared here too
             QList<QByteArray> ids;
+            std::set<ffi::PostId> targets;
             std::erase_if(r->posts, [&](const Post& q) {
                 if (q.author != b->member)
                     return false;
+                if (q.counted && q.edits)
+                    targets.insert(*q.edits);
                 r->postIds.erase(q.id);
                 ids.append(bytesOf(q.id));
                 return true;
@@ -996,6 +1016,9 @@ void Ed3kRooms::onEventPolled(const ffi::Event& ev, ffi::KeyKind key, bool* hand
             if (!ids.isEmpty()) {
                 postsChanged(b->room);
                 emit postsRemoved(bytesOf(b->room.bytes), ids);
+                for (const auto& id : targets)
+                    if (shownPost(*r, id))
+                        emit postShown(bytesOf(b->room.bytes), bytesOf(id));
             }
             noticeOf(b->room, Notice::Banned, 0, false, bytesOf(b->member));
             emit roomsChanged();   // present and bans of the row
@@ -1400,6 +1423,7 @@ void Ed3kRooms::onPost(const ffi::event::RoomPost& p)
     post.nick = fromStd(p.nick);
     post.moderator = p.moderator;
     post.sent = p.sent;
+    post.at = p.at != 0 ? p.at : p.sent;
     post.text = fromStd(p.text);
     post.replyTo = p.replyTo;
     post.edits = p.edits;
@@ -1477,10 +1501,36 @@ bool Ed3kRooms::hiddenChange(const Room& r, const Post& p)
 
 bool Ed3kRooms::changeCounts(const Room& r, const Post& change, const Post& target)
 {
-    if (change.edits != target.id || change.author != target.author || target.edits || change.sent < target.sent)
+    if (change.edits != target.id || target.edits || change.sent < target.sent)
+        return false;
+    // a moderator's retraction: any time
+    if (change.retract && r.mayRetract(change.author, target.author))
+        return true;
+    if (change.author != target.author)
         return false;
     const std::uint32_t window = change.retract ? r.editLimits.retractSecs : r.editLimits.editSecs;
     return window > 0 && change.sent - target.sent <= window;
+}
+
+void Ed3kRooms::dropRetractions(Room& r)
+{
+    std::set<ffi::PostId> back;
+    for (Post& q : r.posts) {
+        if (!q.counted || !q.retract || !q.edits)
+            continue;
+        const auto target = std::ranges::find(r.posts, *q.edits, &Post::id);
+        if (target == r.posts.end() || target->author == q.author || changeCounts(r, q, *target))
+            continue;
+        q.counted = false;
+        back.insert(q.id);
+        back.insert(target->id);
+    }
+    if (back.empty())
+        return;
+    postsChanged(r.room);
+    for (const auto& id : back)
+        if (shownPost(r, id))
+            emit postShown(bytesOf(r.room.bytes), bytesOf(id));
 }
 
 void Ed3kRooms::countChanges(Room& r, std::optional<ffi::PostId> only)
@@ -1603,6 +1653,7 @@ void Ed3kRooms::loadPosts(Room& r)
         post.nick = m.value(QStringLiteral("nick")).toString();
         post.moderator = m.value(QStringLiteral("moderator")).toBool();
         post.sent = std::uint64_t(m.value(QStringLiteral("sent")).toInteger());
+        post.at = std::uint64_t(m.value(QStringLiteral("at")).toInteger(qint64(post.sent)));
         post.text = m.value(QStringLiteral("text")).toString();
         post.replyTo = arrayFrom<16>(m.value(QStringLiteral("replyTo")).toByteArray());
         post.edits = arrayFrom<16>(m.value(QStringLiteral("edits")).toByteArray());
@@ -1713,6 +1764,8 @@ void Ed3kRooms::writePosts(const Room& r) const
         };
         if (p.moderator)
             m.insert(QStringLiteral("moderator"), true);
+        if (p.at != p.sent)
+            m.insert(QStringLiteral("at"), qint64(p.at));
         if (p.replyTo)
             m.insert(QStringLiteral("replyTo"), bytesOf(*p.replyTo));
         if (p.edits) {

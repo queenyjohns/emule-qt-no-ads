@@ -44,7 +44,7 @@ public:
         QString author;     ///< member key, base32
         QString nick;
         bool moderator = false;
-        qint64 sent = 0;
+        qint64 sent = 0;    ///< when the core took it (its "at"), by its clock: shown and ordered by
         QString text;
         QString replyTo;    ///< post id, empty none
         QString authorId;   ///< member ID hex (§1.1)
@@ -120,7 +120,7 @@ public:
     [[nodiscard]] QString nickOf(const QString& key) const { return m_members.value(key, QStringLiteral("?")); }
     /// The post drawn at @p pos of the log's viewport; empty: none there.
     [[nodiscard]] QString postIdAt(const QPoint& pos) const;
-    /// Own post @p p may be changed (@p retract: taken back) now (§2.8).
+    /// Own post @p p may be changed (@p retract: taken back) now, a member's taken back by a moderator (§2.8).
     [[nodiscard]] bool canChange(const Post& p, bool retract) const;
     /// The post the next one answers (§2.5); empty: none.
     void setReplyTo(const QString& id) { m_replyTo = id; }

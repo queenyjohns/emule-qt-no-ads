@@ -281,7 +281,9 @@ Ed3kRoomTab::Post Ed3kRoomTab::postFrom(const QCborMap& map)
     rememberMemberId(p.author, p.authorId);
     p.nick = map.value(QStringLiteral("nick")).toString();
     p.moderator = map.value(QStringLiteral("moderator")).toBool();
-    p.sent = map.value(QStringLiteral("sent")).toInteger();
+    // shown and ordered by when the core took it: `sent` of a member key is rounded (room.md §1.1)
+    // was: p.sent = map.value(QStringLiteral("sent")).toInteger();
+    p.sent = map.value(QStringLiteral("at")).toInteger(map.value(QStringLiteral("sent")).toInteger());
     p.text = map.value(QStringLiteral("text")).toString();
     p.replyTo = map.value(QStringLiteral("replyTo")).toString();
     p.edited = map.value(QStringLiteral("edited")).toBool();
@@ -312,7 +314,12 @@ const Ed3kRoomTab::Post* Ed3kRoomTab::lastPostOf(const QString& key) const
 
 bool Ed3kRoomTab::canChange(const Post& p, bool retract) const
 {
-    if (p.retracted || p.author.isEmpty() || p.author != memberKey())
+    if (p.retracted || p.author.isEmpty())
+        return false;
+    // a moderator at any time, but not another moderator's. Not canModerate(): an owner out of the mods can't
+    if (retract && isModerator(memberKey()) && (p.author == memberKey() || !isModerator(p.author)))
+        return true;
+    if (p.author != memberKey())
         return false;
     const qint64 window = m_row.value(retract ? QStringLiteral("retractSecs") : QStringLiteral("editSecs")).toInteger();
     return window > 0 && QDateTime::currentSecsSinceEpoch() - p.sent <= window;
