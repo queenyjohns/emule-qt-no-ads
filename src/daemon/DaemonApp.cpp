@@ -155,6 +155,7 @@
 #include "utils/OtherFunctions.h"
 #include "utils/Log.h"
 #include "utils/SafeRemove.h"
+#include "utils/SystemMemory.h"
 #include "utils/ArgStr.h"
 
 #include <QCoreApplication>
@@ -537,6 +538,9 @@ bool DaemonApp::start()
             if (!f)
                 return;
             m_usenetLanded.rename(oldPath, f->filePath());
+            // moved outside eMule: the Usenet history follows
+            if (auto* queue = m_usenetSession ? m_usenetSession->queue() : nullptr)
+                queue->relocatePublished(oldPath, f->filePath());
 #ifdef EMULE_HAVE_ED3K
             m_hosterLanded.rename(oldPath, f->filePath());
 #endif
@@ -557,6 +561,17 @@ bool DaemonApp::start()
                 theApp.sharedFileList->dropNeverShared();
             if (m_usenetLanded.blocking())
                 syncEd3kAliasOnly();
+        });
+        // Move to of a complete release: its share follows (same name, size and date: no rehash)
+        connect(queue, &usenet::UsenetQueue::fileRelocated, this, [this](const QString& from, const QString& to) {
+            if (theApp.uploadQueue)
+                theApp.uploadQueue->releaseUploadFile(from);
+            m_usenetLanded.rename(from, to);
+            noteSharedOriginsOf(pathKeysOf({to}));
+            if (!theApp.sharedFileList || m_usenetLanded.blocking())
+                return;
+            if (!theApp.sharedFileList->shareCompletedFile(to))
+                logDebug([&]() -> QString { return QStringLiteral("Usenet: %1 is not shared").arg(to); });
         });
     }
     if (thePrefs.usenetEnabled() && !m_enginesHeld)
@@ -993,8 +1008,9 @@ bool DaemonApp::start()
             std::memcpy(h.data(), hash, h.size());
             hint = ::ed3k::userHashHint(h);
         }
+        // a place in either direction: the peer here, or this client there
         if (hint)
-            return u->hasNodeStarting(*hint);
+            return u->hasNodeStarting(*hint) || u->hasPlaceAtNodeStarting(*hint);
         // no derived hash: same public IP queued on ed3k for the same file
         return root && std::ranges::any_of(addrs, [&](const Address& a) { return u->hasPeerAt(a.toQHostAddress(), *root); });
     };
@@ -1500,6 +1516,11 @@ bool DaemonApp::start()
     // libtorrent drops the connected peers the new filter blocks (TCP and uTP alike)
     if (theApp.ipFilter)
         connect(theApp.ipFilter, &IPFilter::filterChanged, this, [] { BtBridge::applyIpFilter(); });
+    m_btUploadFilter = std::make_unique<BtUploadFilter>(thePrefs.btStateDir(), [this](const auto& v4, const auto& v6) {
+        if (m_btSession)
+            m_btSession->setUploadBlockList(v4, v6);
+    });
+    m_btUploadFilter->applyPreferences();
     steps.mark("hoster resolver and link grabber");
     if (thePrefs.btEnabled() && !m_enginesHeld)
         m_btSession->start(BtBridge::settingsFromPrefs());
@@ -1880,6 +1901,7 @@ void DaemonApp::stop()
     BtBridge::setSession(nullptr);
 #ifdef EMULE_HAVE_BITTORRENT
     m_btWatchFolder.reset();
+    m_btUploadFilter.reset();
     if (m_btSession)
         m_btSession->stop();
     if (theApp.sharedFileList)
@@ -2030,7 +2052,11 @@ void DaemonApp::startWebServer()
     m_webServer->setEventHub(m_eventHub);
 
     m_webServer->setLogProvider([] {
+        // One flat page: the newest lines of all channels together
+        constexpr size_t kMaxLines = 500;
         auto entries = DaemonApp::logsSince(0);
+        if (entries.size() > kMaxLines)
+            entries.erase(entries.begin(), entries.end() - kMaxLines);
         QString text;
         for (const auto& e : entries) {
             text += QDateTime::fromSecsSinceEpoch(e.timestamp).toString(QStringLiteral("HH:mm:ss"));
@@ -2208,6 +2234,8 @@ void DaemonApp::applyBtConfig()
     }
 #endif
     BtBridge::applyIpFilter(true);
+    if (m_btUploadFilter)
+        m_btUploadFilter->applyPreferences();
     // btShareMode: narrower drops the shared torrent files now, wider scans them in again
     const auto oldShareMode = m_btShareGuard.shareMode();
     if (m_btShareGuard.setShareMode(static_cast<BtShareMode>(thePrefs.btShareMode())) && theApp.sharedFileList) {
@@ -2384,6 +2412,12 @@ void DaemonApp::applyEd3kConfig()
         settings.lan = thePrefs.ed3kLan();
         settings.forceOpen = thePrefs.ed3kForceOpen();
         settings.network = network;
+        if (thePrefs.ed3kKadStoreMiB() == 0) {   // first start (or reset to 0): by this machine's RAM
+            const auto mem = systemMemory();
+            thePrefs.setEd3kKadStoreMiB(ed3k::Ed3kSettings::storeMiBFor(mem ? mem->total : 0));
+            thePrefs.saveInBackground();
+            logInfo(QStringLiteral("ed3k: Kad record store set to %1 MiB").arg(thePrefs.ed3kKadStoreMiB()));
+        }
         settings.storeMiB = static_cast<std::uint32_t>(thePrefs.ed3kKadStoreMiB());
         if (bind) {
             settings.bindAddress = *bind;
@@ -3256,9 +3290,9 @@ void DaemonApp::installLogForwarder()
     // First touch, so the relay is created here on the main thread -- it forwards
     // from the thread it lives on. Lines logged before the IPC server exists reach
     // nobody and stay buffered for SyncLogs.
-    connect(s_logRelay(), &Ipc::LogRelay::ready, this, [this](const IpcMessage& msg) {
+    connect(s_logRelay(), &Ipc::LogRelay::ready, this, [this](const std::vector<Ipc::LogEntry>& entries) {
         if (m_ipcServer)
-            m_ipcServer->broadcast(msg);
+            m_ipcServer->sendLogs(entries);
     });
     s_previousHandler = qInstallMessageHandler(logMessageHandler);
 }
@@ -3275,10 +3309,16 @@ void DaemonApp::removeLogForwarder()
     }
 }
 
-std::vector<Ipc::LogEntry> DaemonApp::logsSince(int64_t lastLogId)
+std::vector<Ipc::LogEntry> DaemonApp::logsSince(int64_t lastLogId, int channels)
 {
     auto* relay = s_logRelay();
-    return relay ? relay->since(lastLogId) : std::vector<Ipc::LogEntry>{};
+    return relay ? relay->since(lastLogId, channels) : std::vector<Ipc::LogEntry>{};
+}
+
+std::array<int64_t, Ipc::kLogChannelCount> DaemonApp::newestLogIds()
+{
+    auto* relay = s_logRelay();
+    return relay ? relay->newestIds() : std::array<int64_t, Ipc::kLogChannelCount>{};
 }
 
 QString DaemonApp::sessionToken()
@@ -3434,7 +3474,10 @@ void DaemonApp::noteSharedOriginsOf(const QSet<QString>& pathKeys)
         return;
     // told after the list's lock (re-entry)
     std::vector<MD4Key> hashes;
-    theApp.sharedFileList->forEachFile([&](KnownFile* f) {
+    QSet<QString> dirs;
+    for (const QString& key : pathKeys)
+        dirs.insert(key.left(std::max<qsizetype>(key.lastIndexOf(u'/'), 0)));
+    theApp.sharedFileList->forEachFileIn(dirs, [&](KnownFile* f) {
         if (!pathKeys.contains(SharedFileList::pathKey(f->filePath())))
             return;
         noteSharedOrigin(f);

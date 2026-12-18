@@ -462,8 +462,11 @@ bool UpDownClient::canCallBackForSlot() const
     if (isReachableForSlot())
         return false;
     // same order and tests as tryToConnect()'s callback prechecks
-    if (directUdpCallbackAvailable())
-        return true;
+    return directUdpCallbackAvailable() || relayedCallbackAvailable();
+}
+
+bool UpDownClient::relayedCallbackAvailable() const
+{
     if (kadCallbackAvailable())
         return true;
     if (ipv6CallbackAvailable())
@@ -478,7 +481,7 @@ bool UpDownClient::canCallBackForSlot() const
 
 bool UpDownClient::directUdpCallbackAvailable() const
 {
-    return supportsDirectUDPCallback() && theApp.listeningUdpPort() != 0 && !m_connectAddress.isNull();
+    return !m_skipDirectCallback && supportsDirectUDPCallback() && theApp.listeningUdpPort() != 0 && !m_connectAddress.isNull();
 }
 
 bool UpDownClient::isIPv6Connection() const
@@ -582,6 +585,8 @@ void UpDownClient::setReqUpFileId(const uint8* id)
 
 void UpDownClient::setUploadState(UploadState state)
 {
+    if (state != UploadState::Connecting)
+        m_callbackSlotSince = 0;
     if (state != m_uploadState) {
         // Clear rate data when leaving Uploading
         if (m_uploadState == UploadState::Uploading) {
@@ -2601,6 +2606,23 @@ bool UpDownClient::fallBackToKadCallback()
     return true;
 }
 
+bool UpDownClient::fallBackFromDirectCallback()
+{
+    if (m_connectingState != ConnectingState::DirectCallback || m_callbackSlotSince == 0
+        || !relayedCallbackAvailable())
+        return false;
+
+    logDebug([&]() -> QString { return QStringLiteral("Direct UDP callback for %1 not answered, trying the next route")
+                 .arg(userName()); });
+    if (theApp.clientList)
+        theApp.clientList->removeConnectingClient(this);   // fresh timeout for the next one
+    m_connectingState = ConnectingState::None;
+    m_skipDirectCallback = true;
+    tryToConnect(true);   // a refused dial ends in disconnected(), which frees the slot
+    m_skipDirectCallback = false;
+    return true;
+}
+
 // ===========================================================================
 // connect — MFC BaseClient.cpp:1480-1497
 // ===========================================================================
@@ -3621,17 +3643,23 @@ bool UpDownClient::isObfuscatedConnectionEstablished() const
 
 bool UpDownClient::isCryptLayerIncompatible(bool requireHash) const
 {
+    const uint8 options = (m_supportsCryptLayer ? 0x01 : 0) | (m_requestsCryptLayer ? 0x02 : 0)
+                        | (m_requiresCryptLayer ? 0x04 : 0);
+    return cryptOptionsIncompatible(options, requireHash && !hasValidHash());
+}
+
+bool UpDownClient::cryptOptionsIncompatible(uint8 connectOptions, bool hashMissing)
+{
     // MFC's accessors chain the flags (UpdownClient.h:208-210, Preferences.h:1388-1391).
-    // Ours are raw members and setConnectOptions() does not chain them, so do it here.
-    const bool peerRequires =
-        m_supportsCryptLayer && m_requestsCryptLayer && m_requiresCryptLayer;
+    // Ours are raw bits and setConnectOptions() does not chain them, so do it here.
+    const bool peerSupports = (connectOptions & 0x01) != 0;
+    const bool peerRequires = (connectOptions & 0x07) == 0x07;
     const bool weRequire = thePrefs.cryptLayerSupported() && thePrefs.cryptLayerRequested()
                         && thePrefs.cryptLayerRequired();
-    const bool hashMissing = requireHash && !hasValidHash();
 
     if (peerRequires && (!thePrefs.cryptLayerSupported() || hashMissing))
         return true;
-    if (weRequire && (!m_supportsCryptLayer || hashMissing))
+    if (weRequire && (!peerSupports || hashMissing))
         return true;
     return false;
 }

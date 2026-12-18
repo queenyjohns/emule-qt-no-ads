@@ -111,6 +111,8 @@ private slots:
     void chooseIndexFilePrefersTheNonVolumeMember();
     void verifiesAnIntactSet();
     void repairsADamagedFile();
+    void aRepairReadsTheSourceDataOnce();
+    void aStopRequestCancelsTheScan();
     void reportsBlocksNeededWhenRecoveryIsShort();
     void renameOnlyRestoresAnObfuscatedName();
     void listsTheRecoverySetWithoutScanningAnyData();
@@ -250,6 +252,64 @@ void TestUsenetPar2::repairsADamagedFile()
     QCOMPARE(QFileInfo(fixed.backupFiles.first()).fileName(),
              QStringLiteral("payload.bin.1"));
     QVERIFY(QFileInfo::exists(fixed.backupFiles.first()));
+#endif
+}
+
+void TestUsenetPar2::aRepairReadsTheSourceDataOnce()
+{
+#ifndef EMULE_HAVE_PAR2
+    QSKIP("built without libpar2-turbo");
+#else
+    // The library's memory limit is in bytes. Given as megabytes it cut each
+    // block into 8-byte chunks, one read of the whole release per chunk: a
+    // 3.8 GB download sat in "Verifying" for hours.
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+
+    const QString target = QDir(dir.path()).filePath(QStringLiteral("payload.bin"));
+    const QByteArray original = patternData(60000, 'x');
+    QVERIFY(writeFile(target, original));
+    QVERIFY(createPar2Set(dir.path(), QStringLiteral("rel"), {QStringLiteral("payload.bin")},
+                          /*blockSize*/ 4000, /*recoveryBlocks*/ 2));
+
+    QByteArray damaged = original;
+    damaged.replace(20000, 4000, QByteArray(4000, '\0'));
+    QVERIFY(writeFile(target, damaged));
+
+    Par2Verifier v;
+    const QString index = QDir(dir.path()).filePath(QStringLiteral("rel.par2"));
+    QCOMPARE(v.verify(index, dir.path()).repairPasses, qint64(0));   // no repair ran
+
+    const Par2Result fixed = v.repair(index, dir.path());
+    QCOMPARE(fixed.outcome, Par2Outcome::Repaired);
+    QCOMPARE(fixed.repairPasses, qint64(1));
+    QCOMPARE(readFile(target), original);
+#endif
+}
+
+void TestUsenetPar2::aStopRequestCancelsTheScan()
+{
+#ifndef EMULE_HAVE_PAR2
+    QSKIP("built without libpar2-turbo");
+#else
+    // At nlQuiet par2 never called SigProgress, so a stop was never seen and a
+    // core shutdown waited out a whole scan of a release on a slow mount.
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QVERIFY(writeFile(QDir(dir.path()).filePath(QStringLiteral("payload.bin")),
+                      patternData(60000, 'x')));
+    QVERIFY(createPar2Set(dir.path(), QStringLiteral("rel"),
+                          {QStringLiteral("payload.bin")},
+                          /*blockSize*/ 4000, /*recoveryBlocks*/ 6));
+
+    Par2Verifier v;
+    int asked = 0;
+    v.setCancelCheck([&] { ++asked; return true; });
+
+    const Par2Result check = v.verify(QDir(dir.path()).filePath(QStringLiteral("rel.par2")),
+                                      dir.path());
+    QVERIFY(asked > 0);
+    QCOMPARE(check.outcome, Par2Outcome::Cancelled);
 #endif
 }
 

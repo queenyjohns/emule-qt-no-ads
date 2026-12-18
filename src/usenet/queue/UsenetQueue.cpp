@@ -29,6 +29,7 @@
 #include <QElapsedTimer>
 #include <QDir>
 #include <QPointer>
+#include <QRandomGenerator>
 #include <QFile>
 #include <QFileInfo>
 #include <QThread>
@@ -68,6 +69,9 @@ constexpr int kMaxWriteFailures = 3;
 constexpr int kDiskCheckIntervalMs = 2000;
 /// A work folder on its way out (releaseWorkDir)
 constexpr QLatin1StringView kRemovingSuffix{".removing"};
+/// The sweep of part files without an item waits this long after the start, at random
+constexpr int kPartSweepMinSecs = 2 * 60;
+constexpr int kPartSweepMaxSecs = 10 * 60;
 /// Marks the work folders this run put aside: start()'s sweep leaves them to deleteWorkDir(),
 /// an extraction may still read them.
 const QString& runTag()
@@ -171,6 +175,34 @@ const QString kArticleCheckPrefix = QStringLiteral("\x01check:");
     return type == ED2KFileType::Archive || type == ED2KFileType::CDImage;
 }
 
+/// Bytes landed for @p st, but its file (published or scratch) is not on disk: moved or deleted
+bool scratchGone(const UsenetFileState& st)
+{
+    if (st.written.isEmpty() && !st.finalized)
+        return false;
+    const QString& path = !st.finalPath.isEmpty() ? st.finalPath : st.tempPath;
+    return !path.isEmpty() && !QFileInfo::exists(path);
+}
+
+/// Wait a bounded time for a quitting @p t, then delete it. Still busy (a write or
+/// repair stuck on a network drive held shutdown 2 min): left to finish, deleted then;
+/// false.
+bool abandonOrDelete(QThread* t)
+{
+    static constexpr int kStopWaitMs = 5000;
+    if (t->wait(QDeadlineTimer(kStopWaitMs))) {
+        delete t;
+        return true;
+    }
+    logUsenetWarning(QStringLiteral("Usenet: thread %1 still busy after %2 s, not waited for")
+                         .arg(t->objectName())
+                         .arg(kStopWaitMs / 1000));
+    QObject::connect(t, &QThread::finished, t, &QObject::deleteLater);
+    if (t->isFinished())   // ended between the wait and the connect
+        delete t;
+    return false;
+}
+
 } // namespace
 
 UsenetQueue::UsenetQueue(QObject* parent)
@@ -235,6 +267,13 @@ void UsenetQueue::start()
                 removeDirTree(dir.filePath(name));
     });
 
+    // part files without an item: not while the app opens
+    if (!m_partsSwept) {
+        m_partsSwept = true;
+        QTimer::singleShot(std::chrono::seconds(QRandomGenerator::global()->bounded(kPartSweepMinSecs, kPartSweepMaxSecs)),
+                           this, [this, started = QDateTime::currentDateTime()] { sweepOrphanedParts(started); });
+    }
+
     // The counter is process-wide and monotonic, so the first tick's delta must
     // not include everything read before this start.
     m_lastWireBytes = NntpSocket::totalWireBytesRead();
@@ -248,6 +287,44 @@ void UsenetQueue::start()
     m_tickTimer->start();
 
     dispatch();
+}
+
+void UsenetQueue::sweepOrphanedParts(const QDateTime& before)
+{
+    if (!m_running)
+        return;
+    QSet<QString> landing;
+    for (int i = 0; i < std::max(1, thePrefs.categoryCount()); ++i)
+        landing.insert(QDir::cleanPath(thePrefs.usenetDirForCategory(i)));
+    QStringList work;
+    for (const QString& temp : thePrefs.tempDirs())
+        if (!temp.isEmpty())
+            work << QDir(temp).filePath(QStringLiteral("Usenet"));
+    landing.remove(QDir::cleanPath(QString()));
+
+    // the folders and one level below: package folders, an item's work folder
+    QThreadPool::globalInstance()->start([self = QPointer(this), before, dirs = QStringList(landing.values()) + work] {
+        QSet<QString> stateIds;
+        for (const QString& path : UsenetQueueStore::listStateFiles())
+            stateIds.insert(QFileInfo(path).completeBaseName());
+        std::vector<PartLeftover> found;
+        const QStringList mask{u'*' + QString(Preferences::kUsenetPartSuffix)};
+        const auto list = [&](const QString& dir) {
+            for (const QFileInfo& fi : QDir(dir).entryInfoList(mask, QDir::Files | QDir::Hidden | QDir::NoSymLinks))
+                if (fi.lastModified() < before)
+                    found.push_back({fi.absoluteFilePath(), fi.size(), fi.lastModified()});
+        };
+        for (const QString& dir : dirs) {
+            list(dir);
+            for (const QString& sub : QDir(dir).entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks))
+                list(QDir(dir).filePath(sub));
+        }
+        if (!found.empty() && self)
+            QMetaObject::invokeMethod(self, [self, found = std::move(found), stateIds, before]() mutable {
+                if (self)
+                    self->removeOrphanedParts(std::move(found), stateIds, before);
+            }, Qt::QueuedConnection);
+    });
 }
 
 void UsenetQueue::waitForRestore()
@@ -277,6 +354,7 @@ void UsenetQueue::stop()
 
     stopWorkers();
     stopPostProcessor();
+    finishPublishes();
 
     for (auto& rt : m_items) {
         cancelDirectUnpack(*rt);
@@ -519,7 +597,7 @@ QString UsenetQueue::addNzb(const QByteArray& data, const QString& name, QString
         item->stalledReason = episodeWhy;
     // work dir on the disk of its incoming folder: the finished files land without a copy
     if (const QStringList temps = thePrefs.tempDirs(); temps.size() > 1) {
-        const QString temp = tempDirForDest(temps, thePrefs.incomingDirForCategory(item->category));
+        const QString temp = tempDirForDest(temps, thePrefs.usenetDirForCategory(item->category));
         if (!samePath(temp, temps.first()))
             item->workRoot = QDir(temp).filePath(QStringLiteral("Usenet"));
     }
@@ -665,8 +743,12 @@ bool UsenetQueue::removeItem(const QString& id, bool deleteFiles)
         // directory about to be deleted, and it can hold the thread for minutes
         // inside one repair. Ask it to stop at its next checkpoint. The
         // processor is serial, so the running job is necessarily this item's.
-        if (m_items.at(size_t(i))->postRunning && m_postProcessor)
+        if (m_items.at(size_t(i))->postRunning && !m_items.at(size_t(i))->publishing
+            && m_postProcessor)
             m_postProcessor->requestStop();
+        // Being published: the worker takes back what it put into incoming
+        if (deleteFiles && m_items.at(size_t(i))->publishJob)
+            m_items.at(size_t(i))->publishJob->cancel = true;
 
         // Same reasoning for an extraction still following this item's volumes,
         // except it is ours to join: it blocks in a read of a directory that is
@@ -1025,6 +1107,8 @@ QString UsenetQueue::moveItem(const QString& id, const QString& dir)
     if (rt->moving)
         return QStringLiteral("already moving");
     const UsenetItemStatus st = rt->item->status;
+    if (st == UsenetItemStatus::Complete && !rt->postRunning)
+        return moveCompleted(*rt, root);
     if (rt->postRunning || st == UsenetItemStatus::Complete || st == UsenetItemStatus::Verifying
         || st == UsenetItemStatus::Repairing || st == UsenetItemStatus::Unpacking
         || st == UsenetItemStatus::Checking)
@@ -1337,7 +1421,10 @@ UsenetQueue::PreviewInfo UsenetQueue::previewability(const QString& itemId, int 
     // packs an .nfo ahead of the feature is previewable rather than reported as
     // holding nothing playable. The index answers that; whether any member
     // qualifies is its judgement, not a second test here.
+    // passive: a header not read yet is read on the pool, the next push sees it
+    rt->streamIndex.setPassive(true);
     const StreamResolve resolved = rt->streamIndex.resolve(item, fileIndex, -1, 0);
+    rt->streamIndex.setPassive(false);
     if (resolved.plan == StreamPlan::NotSeekable) {
         // Unmappable, but perhaps being unpacked anyway. Read-only on purpose:
         // this runs once per file on every queue push and must not move the
@@ -1376,6 +1463,9 @@ UsenetQueue::StreamInfo UsenetQueue::requestStream(const QString& itemId, int fi
         return info;
     // Not found rather than waited on: a skipped file's bytes are not coming.
     if (item.files.at(fileIndex).isSkipped())
+        return info;
+    // had bytes, file moved or deleted: not found, the GUI tells it
+    if (scratchGone(item.files.at(fileIndex)))
         return info;
 
     info.found = true;
@@ -1454,6 +1544,18 @@ UsenetQueue::StreamInfo UsenetQueue::requestStream(const QString& itemId, int fi
     }
     info.complete = everyPieceFinal;
 
+    // the volume the read starts in went away: not found either
+    for (const StreamExtent& e : resolved.extents) {
+        if (wantOffset < e.virtualOffset || wantOffset >= e.virtualOffset + e.length)
+            continue;
+        if (e.fileIndex != fileIndex && e.fileIndex >= 0 && e.fileIndex < item.files.size()
+            && scratchGone(item.files.at(e.fileIndex))) {
+            info = {};
+            return info;
+        }
+        break;
+    }
+
     if (active && fetch) {
         // Ask for what was requested, mapped back through the extents onto the
         // volumes that hold it. A seek to 80% therefore promotes the articles of
@@ -1489,6 +1591,9 @@ UsenetQueue::ArchiveListing UsenetQueue::listArchiveEntries(const QString& itemI
 
     const UsenetQueueItem& item = *rt->item;
     if (fileIndex < 0 || fileIndex >= item.files.size())
+        return listing;
+    // moved or deleted: Unknown, the preview's stream then says why
+    if (scratchGone(item.files.at(fileIndex)))
         return listing;
 
     const StreamListing found = rt->streamIndex.list(item, fileIndex);
@@ -2001,6 +2106,7 @@ void UsenetQueue::adoptRestored(std::vector<std::unique_ptr<UsenetQueueItem>> it
             noteWaitReason(*rt);
         ids << rt->item->id;
         m_items.push_back(std::move(rt));
+        resumePublish(*m_items.back());
     }
 
     if (!ids.isEmpty()) {
@@ -2020,6 +2126,69 @@ void UsenetQueue::finishRestore(quint64 gen)
         return;   // stopped, or an add took it up first
     m_restoreThread.join();
     adoptRestored(std::exchange(m_restored, {}), true);
+}
+
+void UsenetQueue::removeOrphanedParts(std::vector<PartLeftover> found, const QSet<QString>& stateIds,
+                                      const QDateTime& before)
+{
+    if (!m_running)
+        return;
+    // an item being finished has part files in the Usenet folder that it has not named yet
+    if (!m_itemsRestored || std::ranges::any_of(m_items, [](const auto& rt) { return rt->postRunning; })) {
+        QTimer::singleShot(std::chrono::seconds(kPartSweepMaxSecs), this, [this, before] { sweepOrphanedParts(before); });
+        return;
+    }
+    // listed names come composed on macOS; Windows/macOS paths are case-insensitive
+    const auto nfc = [](const QString& path) {
+        QString key = QDir::cleanPath(path).normalized(QString::NormalizationForm_C);
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+        key = key.toCaseFolded();
+#endif
+        return key;
+    };
+    QSet<QString> ids;
+    QSet<QString> keep;
+    QStringList workDirs;
+    for (const auto& rt : m_items) {
+        const UsenetQueueItem& item = *rt->item;
+        ids.insert(item.id);
+        workDirs << nfc(item.workDir(thePrefs.usenetTempDir())) + u'/';
+        for (const auto& st : item.files)
+            keep.insert(nfc(st.tempPath));
+        for (const auto& pending : item.pendingPublish)
+            keep.insert(nfc(pending.staged));
+    }
+    // a sidecar that could not be read: its parts cannot be told from leftovers
+    if (!std::ranges::all_of(stateIds, [&](const QString& id) { return ids.contains(id); })) {
+        logUsenetDebug(QStringLiteral("Usenet: part files not cleaned up, a stored item is not in the queue"));
+        return;
+    }
+    std::erase_if(found, [&](const PartLeftover& f) {
+        return keep.contains(nfc(f.path))
+               || std::ranges::any_of(workDirs, [&](const QString& dir) { return nfc(f.path).startsWith(dir); });
+    });
+    if (found.empty())
+        return;
+    QThreadPool::globalInstance()->start([found = std::move(found)] {
+        int removed = 0;
+        qint64 bytes = 0;
+        for (const PartLeftover& f : found) {
+            const QFileInfo now(f.path);
+            if (!now.exists() || now.size() != f.size || now.lastModified() != f.modified)
+                continue;   // in use again
+            if (!QFile::remove(f.path))
+                continue;
+            ++removed;
+            bytes += f.size;
+            // an item's own work folder goes with its last part; a folder with more in it stays
+            const QDir dir = now.dir();
+            if (QFileInfo(dir.absolutePath()).dir().dirName() == QLatin1StringView("Usenet"))
+                (void)QDir().rmdir(dir.absolutePath());
+        }
+        if (removed > 0)
+            logUsenet(QStringLiteral("Usenet: removed %1 part file(s) of downloads no longer in the queue (%2)")
+                          .arg(argStr(removed), argStr(formatByteSize(static_cast<uint64>(bytes)))));
+    });
 }
 
 void UsenetQueue::startWorkers()
@@ -2178,8 +2347,7 @@ void UsenetQueue::stopWorkers()
     }
     for (QThread* t : m_threads) {
         t->quit();
-        t->wait();
-        delete t;
+        (void)abandonOrDelete(t);   // stale posts: m_workerGeneration
     }
 
     m_threads.clear();
@@ -2233,12 +2401,14 @@ void UsenetQueue::stopPostProcessor()
     // thread for minutes inside one Process() call, so a queued message would
     // not be looked at until it finished. requestStop() is atomic for exactly
     // this — it is the one piece of state the module shares across threads.
-    if (m_postProcessor)
+    if (m_postProcessor) {
         m_postProcessor->requestStop();
+        // its late answer is not ours. Before quit(): the thread deletes it on its way out
+        disconnect(m_postProcessor, nullptr, this, nullptr);
+    }
 
     m_postThread->quit();
-    m_postThread->wait();
-    delete m_postThread;
+    (void)abandonOrDelete(m_postThread);
 
     m_postThread = nullptr;
     m_postProcessor = nullptr;   // deleted by the finished -> deleteLater above
@@ -3164,6 +3334,9 @@ void UsenetQueue::checkFileCompletion(ItemRuntime& rt, int fileIndex)
 {
     if (fileIndex < 0 || fileIndex >= rt.item->files.size())
         return;
+    // sealing renames it under the move; finishMove() comes back to it
+    if (rt.moving)
+        return;
 
     UsenetFileState& st = rt.item->files[fileIndex];
     // Never sealed: an article that outlived the skip must not publish the file.
@@ -3302,6 +3475,9 @@ void UsenetQueue::sealFile(ItemRuntime& rt, int fileIndex)
 void UsenetQueue::checkItemCompletion(ItemRuntime& rt)
 {
     if (rt.postRunning)
+        return;
+    // the last look below prices the repair in the index's block size; onTick() comes back
+    if (rt.par2NamesState == ItemRuntime::Par2NamesState::Reading)
         return;
 
     // A paused engine starts no post-processing either — a repair is minutes
@@ -3623,7 +3799,7 @@ bool UsenetQueue::streamFromExtraction(ItemRuntime& rt, int fileIndex, int entry
         // Staging renamed it into the incoming directory, flattened to its base
         // name. Following it there is what keeps playback alive across the
         // moment the download finishes.
-        const QFileInfo published(QDir(thePrefs.incomingDirForCategory(rt.item->category))
+        const QFileInfo published(QDir(thePrefs.usenetDirForCategory(rt.item->category))
                                       .filePath(QFileInfo(entry->path).fileName()));
         if (!published.exists())
             return true;
@@ -4082,8 +4258,11 @@ void UsenetQueue::beginPostProcessing(ItemRuntime& rt)
     //
     // Left where it is rather than failed: checkItemCompletion() runs again on
     // the next tick, so this is a wait, like every other floor in this module.
-    const QString incoming = thePrefs.incomingDirForCategory(rt.item->category);
-    if (!volumeHasRoom(incoming)) {
+    const QString incoming = thePrefs.usenetDirForCategory(rt.item->category);
+    const std::optional<bool> room = volumeHasRoom(incoming);
+    if (!room)
+        return;   // being measured on the pool: the next tick asks again
+    if (!*room) {
         if (rt.item->stalledReason.isEmpty()) {
             rt.item->stalledReason = tr("waiting for disk space to publish");
             logUsenetWarning(QStringLiteral("Usenet: \"%1\" is downloaded but \"%2\" has no "
@@ -4133,7 +4312,7 @@ void UsenetQueue::beginPostProcessing(ItemRuntime& rt)
             // getED2KFileTypeID() reads it as Any.
             const QString name = QFileInfo(st.tempPath).fileName();
             const QString finalPath = uniqueDestination(
-                thePrefs.incomingDirForCategory(rt.item->category), name);
+                thePrefs.usenetDirForCategory(rt.item->category), name);
             const QString stagedPath = finalPath + QString(Preferences::kUsenetPartSuffix);
 
             // uniqueDestination() checked the final name; the rename target is the
@@ -4162,10 +4341,10 @@ void UsenetQueue::beginPostProcessing(ItemRuntime& rt)
     job.workDir = rt.item->workDir(thePrefs.usenetTempDir());
     // The index is stored on the item; the folder is asked for here, at the last
     // moment. A category repointed, renamed or deleted while the release was
-    // downloading resolves now — and incomingDirForCategory() re-tests the
+    // downloading resolves now — and usenetDirForCategory() re-tests the
     // directory on every call, so an unmounted volume falls back rather than
     // stranding a finished release.
-    job.destDir = thePrefs.incomingDirForCategory(rt.item->category);
+    job.destDir = thePrefs.usenetDirForCategory(rt.item->category);
     job.password = rt.item->nzb.password;
     job.extraPasswords = thePrefs.archivePasswords();
     for (auto k = rt.item->keptEntries.cbegin(); k != rt.item->keptEntries.cend(); ++k)
@@ -4403,28 +4582,161 @@ void UsenetQueue::onPostFinished(const UsenetPostResult& result)
     // left to the item's removal, which may be days away.
     cancelEncryptedPreview(*rt);
 
-    publishStaged(*rt, result);
+    // What the ed3k join check below asks about, read on the pool with the renames
+    QStringList probe;
+    if (result.repaired || result.par2Outcome == Par2Outcome::Repaired) {
+        for (const UsenetFileState& st : std::as_const(rt->item->files)) {
+            if (st.isSkipped() || st.done.isEmpty() || st.missingSegments < st.done.size())
+                continue;
+            probe << st.finalPath << st.tempPath;
+            for (const UsenetStagedFile& staged : result.staged) {
+                if (!st.tempPath.isEmpty() && staged.source == st.tempPath)
+                    probe << staged.finalPath;
+            }
+        }
+        probe.removeAll(QString());
+    }
 
-    // ed3k join: files PAR2 rebuilt with no article of them fetched; before the
-    // consumed volumes go
+    // Renames and deletes on the disk pool: on a slow mount one rename held the
+    // main thread for seconds. postRunning keeps the item still meanwhile.
+    startPublish(*rt, result, probe);
+}
+
+void UsenetQueue::startPublish(ItemRuntime& rt, const UsenetPostResult& result, const QStringList& probe)
+{
+    rt.postRunning = true;
+    rt.publishing = true;
+    // On record first: a stop in the middle goes on from here, the volumes may be gone by then
+    rt.item->pendingPublish.clear();
+    for (const auto& [source, stagedPath, finalPath] : result.staged)
+        rt.item->pendingPublish.append({source, stagedPath, finalPath});
+    rt.item->pendingConsumed = result.consumed;
+    persist(rt);
+
+    auto job = std::make_shared<PublishJob>();
+    job->result = result;
+    job->probe = probe;
+    rt.publishJob = job;
+    diskPool().start([self = QPointer(this), job] {
+        publishOnDisk(*job);
+        job->done.release();
+        postToMainThread([self, job] {
+            if (self)
+                self->onPublished(job);
+        });
+    });
+}
+
+void UsenetQueue::resumePublish(ItemRuntime& rt)
+{
+    if (rt.item->pendingPublish.isEmpty())
+        return;
+    logUsenet(QStringLiteral("Usenet: \"%1\" was being published at the last stop, finishing that").arg(rt.item->name));
+    UsenetPostResult result;
+    result.itemId = rt.item->id;
+    result.success = true;
+    result.resumed = true;
+    for (const auto& [source, stagedPath, finalPath] : std::as_const(rt.item->pendingPublish))
+        result.staged.append({source, stagedPath, finalPath});
+    result.consumed = rt.item->pendingConsumed;
+    rt.item->status = UsenetItemStatus::Verifying;
+    startPublish(rt, result, {});
+}
+
+void UsenetQueue::finishPublishes()
+{
+    std::vector<std::shared_ptr<PublishJob>> jobs;
+    for (const auto& rt : m_items)
+        if (rt->publishJob)
+            jobs.push_back(rt->publishJob);
+    // Renames, normally done in no time. A hung mount is not waited for: pendingPublish
+    // is on record, the next start goes on.
+    const QDeadlineTimer deadline(5000);
+    for (const auto& job : jobs)
+        if (job->done.tryAcquire(1, deadline))
+            onPublished(job);
+}
+
+void UsenetQueue::publishOnDisk(PublishJob& job)
+{
+    const UsenetPostResult& result = job.result;
+    PublishDisk& disk = job.disk;
+    disk.renamed.reserve(result.staged.size());
+    for (const auto& [source, stagedPath, finalPath] : result.staged) {
+        if (job.cancel)
+            break;
+        // The staged file already sits in the incoming directory carrying the
+        // .usenetpart suffix, which the share scan skips by name. This rename is
+        // in-place and therefore atomic: there is no instant at which a
+        // half-written file is visible under a shareable name.
+        // Cut off by a stop: named already then. Asked after the rename: the worker of the run
+        // before may still be at it.
+        const bool ok = QFile::rename(stagedPath, finalPath)
+                        || (result.resumed && !QFileInfo::exists(stagedPath) && QFileInfo::exists(finalPath));
+        if (!ok)
+            QFile::remove(stagedPath);
+        disk.renamed.append(ok);
+    }
+    if (job.cancel) {
+        undoPublish(job);
+        return;
+    }
+    // before the consumed volumes go
+    for (const QString& path : job.probe) {
+        if (QFileInfo::exists(path))
+            disk.existing.insert(path);
+    }
+    for (const QString& path : result.consumed)
+        QFile::remove(path);
+}
+
+void UsenetQueue::undoPublish(PublishJob& job)
+{
+    const auto& staged = job.result.staged;
+    for (qsizetype i = 0; i < staged.size(); ++i) {
+        // a resumed one not got to: the run before may have named it
+        const bool namedBefore = job.result.resumed && i >= job.disk.renamed.size() && !QFileInfo::exists(staged.at(i).stagedPath);
+        QFile::remove(job.disk.renamed.value(i) || namedBefore ? staged.at(i).finalPath : staged.at(i).stagedPath);
+    }
+    job.undone = true;
+}
+
+void UsenetQueue::onPublished(const std::shared_ptr<PublishJob>& job)
+{
+    const UsenetPostResult& result = job->result;
+    const PublishDisk& disk = job->disk;
+    ItemRuntime* const rt = runtimeFor(result.itemId);
+    if (!rt || rt->publishJob != job) {
+        // removed with its files after the worker was through: nobody owns them
+        if (job->cancel && !job->undone)
+            diskPool().start([job] { undoPublish(*job); });
+        return;
+    }
+    rt->publishJob.reset();
+    rt->publishing = false;
+    rt->postRunning = false;
+    rt->item->pendingPublish.clear();
+    rt->item->pendingConsumed.clear();
+
+    publishStaged(*rt, result, disk.renamed);
+
+    // ed3k join: files PAR2 rebuilt with no article of them fetched
     if (result.repaired || result.par2Outcome == Par2Outcome::Repaired) {
         QList<int> repaired;
         for (int f = 0; f < rt->item->files.size(); ++f) {
             const UsenetFileState& st = rt->item->files.at(f);
             if (st.isSkipped() || st.done.isEmpty() || st.missingSegments < st.done.size())
                 continue;
-            if (QFileInfo::exists(st.finalPath) || QFileInfo::exists(st.tempPath))
+            if (disk.existing.contains(st.finalPath) || disk.existing.contains(st.tempPath))
                 repaired.append(f);
         }
         if (!repaired.isEmpty())
             emit filesRepaired(rt->item->id, repaired);
     }
 
-    for (const QString& path : result.consumed)
-        QFile::remove(path);
-
     rt->item->status = UsenetItemStatus::Complete;
     rt->item->error.clear();
+    rt->item->stalledReason.clear();   // a resumed one may have got a wait text at start
     rt->item->failedLadder.clear();   // it succeeded; there is nothing to retry against
     rt->refetch = {};
     // Only the terminal round reaches here — needsMoreBlocks and a failed verify
@@ -4505,19 +4817,16 @@ bool UsenetQueue::requestPar2Volumes(ItemRuntime& rt, int blocks)
     return covered > 0;
 }
 
-void UsenetQueue::publishStaged(ItemRuntime& rt, const UsenetPostResult& result)
+void UsenetQueue::publishStaged(ItemRuntime& rt, const UsenetPostResult& result,
+                                const QList<bool>& renamed)
 {
     QStringList published;
 
-    for (const auto& [source, stagedPath, finalPath] : result.staged) {
-        // The staged file already sits in the incoming directory carrying the
-        // .usenetpart suffix, which the share scan skips by name. This rename is
-        // in-place and therefore atomic: there is no instant at which a
-        // half-written file is visible under a shareable name.
-        if (!QFile::rename(stagedPath, finalPath)) {
+    for (qsizetype i = 0; i < result.staged.size(); ++i) {
+        const auto& [source, stagedPath, finalPath] = result.staged.at(i);
+        if (!renamed.value(i)) {
             logUsenetError(QStringLiteral("Usenet: cannot name \"%1\"")
                          .arg(QFileInfo(finalPath).fileName()));
-            QFile::remove(stagedPath);
             continue;
         }
 
@@ -5689,66 +5998,102 @@ void UsenetQueue::learnPar2Names(ItemRuntime& rt)
         return;
     }
 
-    QString indexPath;
+    QStringList candidates;
     for (int i = 0; i < rt.item->nzb.files.size() && i < rt.item->files.size(); ++i) {
         const NzbFileInfo& info = rt.item->nzb.files.at(i);
         if (!info.isPar2() || info.isPar2Volume())
             continue;
 
         const UsenetFileState& st = rt.item->files.at(i);
-        if (!st.finalized || st.tempPath.isEmpty() || !QFileInfo::exists(st.tempPath))
-            continue;
-
-        indexPath = st.tempPath;
-        break;
+        if (st.finalized && !st.tempPath.isEmpty())
+            candidates.append(st.tempPath);
     }
 
     // Left Unread on purpose: the index may simply not have landed yet, and the
     // next sealed file asks again. Only a *failed read* is final.
-    if (indexPath.isEmpty())
+    if (candidates.isEmpty())
         return;
 
-    if (QFileInfo(indexPath).size() > kMaxPar2IndexBytes) {
+    // On the disk pool: on a slow mount the packet read held the main thread for seconds
+    rt.par2NamesState = ItemRuntime::Par2NamesState::Reading;
+    diskPool().start([self = QPointer(this), id = rt.item->id, candidates] {
+        const Par2NamesRead read = readPar2Names(candidates);
+        postToMainThread([self, id, read] {
+            if (self)
+                self->onPar2NamesRead(id, read);
+        });
+    });
+}
+
+UsenetQueue::Par2NamesRead UsenetQueue::readPar2Names(const QStringList& candidates)
+{
+    Par2NamesRead read;
+    for (const QString& path : candidates) {
+        const QFileInfo info(path);
+        if (!info.exists())
+            continue;
+        if (info.size() > kMaxPar2IndexBytes) {
+            read.outcome = Par2NamesRead::Outcome::TooLarge;
+            return read;
+        }
+        QElapsedTimer clock;
+        clock.start();
+        Par2Verifier verifier;
+        read.list = verifier.listFiles(path, info.absolutePath());
+        read.ms = clock.elapsed();
+        read.outcome = Par2NamesRead::Outcome::Read;
+        return read;
+    }
+    return read;   // NotLanded
+}
+
+void UsenetQueue::onPar2NamesRead(const QString& itemId, const Par2NamesRead& read)
+{
+    ItemRuntime* const rt = runtimeFor(itemId);
+    // gone, or re-added meanwhile: that one reads for itself
+    if (!rt || rt->par2NamesState != ItemRuntime::Par2NamesState::Reading)
+        return;
+
+    switch (read.outcome) {
+    case Par2NamesRead::Outcome::NotLanded:
+        rt->par2NamesState = ItemRuntime::Par2NamesState::Unread;
+        return;
+    case Par2NamesRead::Outcome::TooLarge:
         logUsenet(QStringLiteral("Usenet: PAR2 index for \"%1\" is too large to read for names")
-                    .arg(rt.item->name));
-        rt.par2NamesState = ItemRuntime::Par2NamesState::Unavailable;
+                    .arg(rt->item->name));
+        rt->par2NamesState = ItemRuntime::Par2NamesState::Unavailable;
+        return;
+    case Par2NamesRead::Outcome::Read:
+        break;
+    }
+
+    if (!read.list.ok()) {
+        rt->par2NamesState = ItemRuntime::Par2NamesState::Unavailable;
         return;
     }
 
-    QElapsedTimer clock;
-    clock.start();
-
-    Par2Verifier verifier;
-    const Par2FileList list =
-        verifier.listFiles(indexPath, QFileInfo(indexPath).absolutePath());
-
-    if (!list.ok()) {
-        rt.par2NamesState = ItemRuntime::Par2NamesState::Unavailable;
-        return;
-    }
-
-    rt.par2Names.setFiles(list.files);
-    rt.par2NamesState = ItemRuntime::Par2NamesState::Loaded;
-    rt.par2BlockSize = list.blockSize;
-    rt.par2SetFiles = list.files;
-    rt.repairEstimateStale = true;
+    rt->par2Names.setFiles(read.list.files);
+    rt->par2NamesState = ItemRuntime::Par2NamesState::Loaded;
+    rt->par2BlockSize = read.list.blockSize;
+    rt->par2SetFiles = read.list.files;
+    rt->repairEstimateStale = true;
 
     // A file that already sealed owns the name it sealed under, so nothing else
     // may be given it.
-    for (const UsenetFileState& st : rt.item->files) {
+    for (const UsenetFileState& st : rt->item->files) {
         if (st.finalized && !st.tempPath.isEmpty())
-            rt.par2Names.claim(QFileInfo(st.tempPath).fileName());
+            rt->par2Names.claim(QFileInfo(st.tempPath).fileName());
     }
 
     logUsenet(QStringLiteral("Usenet: PAR2 set names %1 file(s) of \"%2\" (%3 ms)")
-                .arg(argStr(rt.par2Names.size()),
-                     argStr(rt.item->name),
-                     argStr(clock.elapsed())));
+                .arg(argStr(rt->par2Names.size()),
+                     argStr(rt->item->name),
+                     argStr(read.ms)));
 
     // Whatever has already arrived far enough can be named right now, in file
     // order so the answer does not depend on what landed first.
-    for (int i = 0; i < rt.item->files.size(); ++i)
-        resolvePar2Name(rt, i);
+    for (int i = 0; i < rt->item->files.size(); ++i)
+        resolvePar2Name(*rt, i);
 }
 
 void UsenetQueue::resolvePar2Name(ItemRuntime& rt, int fileIndex)
@@ -5935,10 +6280,7 @@ void UsenetQueue::refreshDiskState(bool force)
         return;
     diskPool().start([self = QPointer(this), dir, gen = m_diskProbeGen] {
         const DiskProbe probe = probeDisk(dir);
-        QCoreApplication* const app = QCoreApplication::instance();
-        if (!app)
-            return;
-        QMetaObject::invokeMethod(app, [self, dir, gen, probe] {
+        postToMainThread([self, dir, gen, probe] {
             if (!self)
                 return;
             self->m_diskProbing = false;
@@ -6014,28 +6356,32 @@ bool UsenetQueue::itemDiskBlocked(const ItemRuntime& rt)
     if (root.isEmpty())
         return m_diskBlocked;
     RootRoom& room = m_rootRoom[root];
-    if (!room.clock.isValid() || room.clock.elapsed() >= kDiskCheckIntervalMs) {
-        const bool first = !room.clock.isValid();
-        room.clock.start();
-        if (first) {
-            room.blocked = rootBlocked(probeDisk(root));
-        } else if (!std::exchange(room.probing, true)) {
-            diskPool().start([self = QPointer(this), root] {
-                const DiskProbe probe = probeDisk(root);
-                QCoreApplication* const app = QCoreApplication::instance();
-                if (!app)
-                    return;
-                QMetaObject::invokeMethod(app, [self, root, probe] {
-                    if (!self)
-                        return;
-                    RootRoom& r = self->m_rootRoom[root];
-                    r.probing = false;
-                    r.blocked = rootBlocked(probe);
-                });
+    // was: the first measure ran here; a cloud mount that took 80 s to answer held the
+    // whole core start. Blocked until the pool answers.
+    if (!room.probing && (!room.clock.isValid() || room.clock.elapsed() >= kDiskCheckIntervalMs)) {
+        room.probing = true;
+        diskPool().start([self = QPointer(this), root] {
+            const DiskProbe probe = probeDisk(root);
+            postToMainThread([self, root, probe] {
+                if (self)
+                    self->applyRootProbe(root, probe);
             });
-        }
+        });
     }
     return room.blocked;
+}
+
+void UsenetQueue::applyRootProbe(const QString& root, const DiskProbe& probe)
+{
+    RootRoom& room = m_rootRoom[root];
+    const bool first = !room.clock.isValid();
+    const bool was = room.blocked;
+    room.probing = false;
+    room.clock.start();   // from the answer: a slow drive is not asked back to back
+    room.blocked = rootBlocked(probe);
+    // the next tick dispatches what this let go
+    if (m_running && (first || was != room.blocked))
+        noteWaitReasons();
 }
 
 bool UsenetQueue::rootBlocked(const DiskProbe& probe)
@@ -6108,6 +6454,16 @@ void UsenetQueue::continueMove(const QString& id, int attempt)
         QTimer::singleShot(250, this, [this, id, attempt] { continueMove(id, attempt + 1); });
         return;
     }
+    // Blocks of ed3k queued for its files: a copy would miss them while they count as there;
+    // files hashed or read for it: open (Windows: not moved)
+    constexpr int kHoldTicks = 4 * 1800;   // 30 min: a stuck disk, not a long hash
+    if (m_moveHold && m_moveHold(id)) {
+        if (attempt >= kHoldTicks)
+            finishMove(id, {}, {}, QStringLiteral("its files stay in use"));
+        else
+            QTimer::singleShot(250, this, [this, id, attempt] { continueMove(id, attempt + 1); });
+        return;
+    }
     const QString from = QDir::cleanPath(rt->item->workDir(thePrefs.usenetTempDir()));
     const QString to = QDir(rt->moveTarget).filePath(id);
     const qint64 floor = thePrefs.checkDiskspace() ? qint64(thePrefs.minFreeDiskSpace()) : 0;
@@ -6115,10 +6471,11 @@ void UsenetQueue::continueMove(const QString& id, int attempt)
     QPointer<UsenetQueue> self(this);
     QThread* worker = QThread::create([self, id, from, to, floor, progress = rt->moveProgress] {
         const QString error = relocateDir(from, to, std::uint64_t(floor), progress.get());
-        QMetaObject::invokeMethod(self.data(), [self, id, from, to, error] {
+        // by the app, not self: that may be going on the main thread
+        postToMainThread([self, id, from, to, error] {
             if (self)
                 self->finishMove(id, from, to, error);
-        }, Qt::QueuedConnection);
+        });
     });
     connect(worker, &QThread::finished, worker, &QObject::deleteLater);
     worker->start();
@@ -6167,18 +6524,152 @@ void UsenetQueue::finishMove(const QString& id, const QString& from, const QStri
         m_stateWriter.flush();   // the old folder is gone: the sidecar must name the new one now
     const bool resume = std::exchange(rt->resumeAfterMove, false);
     emit itemChanged(id);
+    emit itemMoved(id);
     if (resume)
         resumeItem(id, ResumeIntent::User);
+    // files whose last article landed meanwhile; sealing one may finish or drop the item
+    for (int f = 0;; ++f) {
+        ItemRuntime* now = runtimeFor(id);
+        if (!now || now->moving || now->postRunning || f >= now->item->files.size()
+            || now->item->status == UsenetItemStatus::Complete || now->item->status == UsenetItemStatus::Failed)
+            break;
+        checkFileCompletion(*now, f);
+    }
     dispatch();
 }
 
-bool UsenetQueue::volumeHasRoom(const QString& dir) const
+QString UsenetQueue::moveCompleted(ItemRuntime& rt, const QString& dir)
+{
+    const QString id = rt.item->id;
+    // an unpacked release's subfolder under its landing folder moves along
+    const QString landing = QDir::cleanPath(thePrefs.usenetDirForCategory(rt.item->category));
+    QList<QPair<QString, QString>> plan;
+    for (const QString& p : rt.item->publishedPaths) {
+        const QString src = QDir::cleanPath(p);
+        QString rel = pathUnder(landing, src);
+        if (rel.isEmpty())
+            rel = QFileInfo(src).fileName();
+        const QString dst = QDir(dir).filePath(rel);
+        if (!samePath(src, dst))
+            plan.append({src, dst});
+    }
+    if (plan.isEmpty())
+        return {};
+    if (!QDir().mkpath(dir))
+        return QStringLiteral("cannot create %1").arg(dir);
+
+    rt.moving = true;
+    rt.moveTarget = dir;
+    rt.item->movePermille = 0;
+    rt.item->stalledReason = tr("moving to %1").arg(dir);
+    rt.moveProgress = std::make_shared<std::atomic<int>>(0);
+    emit itemChanged(id);
+    logUsenet(QStringLiteral("Usenet: moving the files of \"%1\" to %2").arg(rt.item->name, dir));
+
+    const qint64 floor = thePrefs.checkDiskspace() ? qint64(thePrefs.minFreeDiskSpace()) : 0;
+    QPointer<UsenetQueue> self(this);
+    QThread* worker = QThread::create([self, id, plan, landing, floor, progress = rt.moveProgress] {
+        QList<QPair<QString, QString>> moved;
+        QString error;
+        for (const auto& [src, dst] : plan) {
+            if (!QFileInfo::exists(src)) {
+                error = QStringLiteral("%1 is gone").arg(src);
+                break;
+            }
+            const QString parent = QFileInfo(dst).absolutePath();
+            if (!QDir().mkpath(parent)) {
+                error = QStringLiteral("cannot create %1").arg(parent);
+                break;
+            }
+            const QString target = uniqueDestination(parent, QFileInfo(dst).fileName());
+            progress->store(0, std::memory_order_relaxed);
+            error = relocateFile(src, target, std::uint64_t(floor), true, nullptr, 0, progress.get());
+            if (!error.isEmpty())
+                break;
+            moved.append({src, target});
+            // an emptied release subfolder goes; never the landing folder itself
+            for (QString d = QFileInfo(src).absolutePath(); !pathUnder(landing, d).isEmpty();
+                 d = QFileInfo(d).absolutePath())
+                if (!QDir().rmdir(d))
+                    break;
+        }
+        postToMainThread([self, id, moved, error] {
+            if (self)
+                self->finishCompletedMove(id, moved, error);
+        });
+    });
+    connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+    worker->start();
+    pollMoveProgress(id);
+    return {};
+}
+
+void UsenetQueue::finishCompletedMove(const QString& id, const QList<QPair<QString, QString>>& moved,
+                                      const QString& error)
+{
+    ItemRuntime* rt = runtimeFor(id);
+    if (!rt)
+        return;
+    rt->moving = false;
+    rt->moveProgress.reset();
+    rt->item->movePermille = -1;
+    rt->item->stalledReason.clear();
+    const QString dir = std::exchange(rt->moveTarget, QString());
+    for (const auto& [from, to] : moved) {
+        rebasePublished(*rt->item, from, to);
+        emit fileRelocated(from, to);
+    }
+    if (!error.isEmpty())
+        logUsenetWarning(QStringLiteral("Usenet: cannot move \"%1\": %2").arg(rt->item->name, error));
+    else
+        logUsenet(QStringLiteral("Usenet: moved the files of \"%1\" to %2").arg(rt->item->name, dir));
+    if (!moved.isEmpty()) {
+        persist(*rt);
+        m_stateWriter.flush();   // the history must name the new place now
+    }
+    emit itemChanged(id);
+}
+
+bool UsenetQueue::relocatePublished(const QString& from, const QString& to)
+{
+    bool any = false;
+    for (auto& rt : m_items) {
+        if (!rebasePublished(*rt->item, from, to))
+            continue;
+        any = true;
+        persist(*rt);
+        emit itemChanged(rt->item->id);
+        logUsenet(QStringLiteral("Usenet: \"%1\" found at %2").arg(rt->item->name, to));
+    }
+    return any;
+}
+
+bool UsenetQueue::rebasePublished(UsenetQueueItem& item, const QString& from, const QString& to)
+{
+    bool hit = false;
+    for (QString& p : item.publishedPaths)
+        if (samePath(p, from)) {
+            p = to;
+            hit = true;
+        }
+    for (UsenetFileState& st : item.files)
+        if (!st.finalPath.isEmpty() && samePath(st.finalPath, from)) {
+            st.finalPath = to;
+            hit = true;
+        }
+    return hit;
+}
+
+std::optional<bool> UsenetQueue::volumeHasRoom(const QString& dir) const
 {
     if (!thePrefs.checkDiskspace() || dir.isEmpty())
         return true;
 
-    const std::optional<std::uint64_t> free = eMule::tryFreeDiskSpace(dir);
-    return free.has_value() && qint64(*free) >= qint64(thePrefs.minFreeDiskSpace());
+    // was: tryFreeDiskSpace() here, on the main thread: a stuck network drive stalled the core
+    const CachedFreeSpace space = eMule::cachedFreeDiskSpace(dir);
+    if (!space.known)
+        return std::nullopt;
+    return space.free.has_value() && qint64(*space.free) >= qint64(thePrefs.minFreeDiskSpace());
 }
 
 void UsenetQueue::noteProxyStall(const QString& text)
@@ -6245,7 +6736,10 @@ bool UsenetQueue::noteWaitReason(ItemRuntime& rt)
     else if (m_networkHold)
         text = networkHoldText();
     else if (rt.item->workRoot.isEmpty() ? m_diskBlocked : itemDiskBlocked(rt))
-        text = rt.item->workRoot.isEmpty() ? m_diskStallReason : tr("waiting for disk space in %1").arg(rt.item->workRoot);
+        text = rt.item->workRoot.isEmpty() ? m_diskStallReason
+            : m_rootRoom.value(rt.item->workRoot).clock.isValid()
+                ? tr("waiting for disk space in %1").arg(rt.item->workRoot)
+                : tr("waiting for the drive of %1 to answer").arg(rt.item->workRoot);
     else if (!m_proxyStallReason.isEmpty())
         text = m_proxyStallReason;
     else if (const qint64 wait = propagationWaitSecs(rt); wait > 0)

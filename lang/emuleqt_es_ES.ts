@@ -416,7 +416,7 @@
 <context>
     <name>Ed2kLinkImporter</name>
     <message>
-        <location filename="../src/gui/utils/Ed2kLinkImporter.cpp" line="+238"/>
+        <location filename="../src/gui/utils/Ed2kLinkImporter.cpp" line="+309"/>
         <source>already shared</source>
         <translation>ya compartido</translation>
     </message>
@@ -429,8 +429,16 @@
         <source>already downloaded</source>
         <translation type="vanished">ya descargado</translation>
     </message>
+    <message numerus="yes">
+        <location line="-183"/>
+        <source>%n ed3k link(s) not added — already known</source>
+        <translation>
+            <numerusform>%n enlace ed3k no añadido — ya conocido</numerusform>
+            <numerusform>%n enlaces ed3k no añadidos — ya conocidos</numerusform>
+        </translation>
+    </message>
     <message>
-        <location line="+1"/>
+        <location line="+184"/>
         <source>already known</source>
         <translation>ya conocido</translation>
     </message>
@@ -455,7 +463,7 @@
         <translation>Anteriormente cancelaste la descarga de &quot;%1&quot;.</translation>
     </message>
     <message numerus="yes">
-        <location line="+280"/>
+        <location line="+324"/>
         <source>%n further HTTP Cache link(s) ignored — apply one at a time.</source>
         <translation>
             <numerusform>%n enlace de Caché HTTP más ignorado — aplíquelos de uno en uno.</numerusform>
@@ -479,7 +487,7 @@
 <context>
     <name>Ed3kFolderFile</name>
     <message>
-        <location filename="../src/gui/utils/Ed3kFolderFile.cpp" line="+35"/>
+        <location filename="../src/gui/utils/Ed3kFolderFile.cpp" line="+36"/>
         <source>ed3k folders (*.ed3kset)</source>
         <translation>Carpetas ed3k (*.ed3kset)</translation>
     </message>
@@ -487,7 +495,7 @@
 <context>
     <name>Ed3kKadModels</name>
     <message>
-        <location filename="../src/gui/controls/Ed3kKadModels.cpp" line="+36"/>
+        <location filename="../src/gui/controls/Ed3kKadModels.cpp" line="+37"/>
         <source>%1 s</source>
         <translation>%1 s</translation>
     </message>
@@ -626,6 +634,19 @@
         <location line="+1"/>
         <source>Invert Selection</source>
         <translation>Invertir la selección</translation>
+    </message>
+</context>
+<context>
+    <name>FileMissingNotice</name>
+    <message>
+        <location filename="../src/gui/utils/FileMissingNotice.cpp" line="+103"/>
+        <source>The file can&apos;t be found. It was moved or deleted.</source>
+        <translation>No se encuentra el archivo. Se ha movido o eliminado.</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>&quot;%1&quot; can&apos;t be found. It was moved or deleted.</source>
+        <translation>No se encuentra «%1». Se ha movido o eliminado.</translation>
     </message>
 </context>
 <context>
@@ -1452,7 +1473,7 @@ Active la Interfaz web o la API REST en Opciones → Interfaz web.</translation>
 <context>
     <name>QObject</name>
     <message>
-        <location filename="../src/gui/utils/Ed2kLinkImporter.cpp" line="-484"/>
+        <location filename="../src/gui/utils/Ed2kLinkImporter.cpp" line="-528"/>
         <location line="+20"/>
         <source>eD2K Link</source>
         <translation>Enlace eD2K</translation>
@@ -1476,7 +1497,7 @@ Active la Interfaz web o la API REST en Opciones → Interfaz web.</translation>
 %1</translation>
     </message>
     <message>
-        <location filename="../src/gui/app/main.cpp" line="+1063"/>
+        <location filename="../src/gui/app/main.cpp" line="+1064"/>
         <source>eMule Qt</source>
         <translation>eMule Qt</translation>
     </message>
@@ -1518,7 +1539,7 @@ Presentado: %3
         <translation type="vanished">Se ha añadido una nueva descarga.</translation>
     </message>
     <message>
-        <location line="+403"/>
+        <location line="+402"/>
         <source>Message from %1</source>
         <translation>Mensaje de %1</translation>
     </message>
@@ -1543,7 +1564,7 @@ Presentado: %3
         <translation type="vanished">Muy baja</translation>
     </message>
     <message>
-        <location filename="../src/gui/controls/UsenetQueueModel.cpp" line="+213"/>
+        <location filename="../src/gui/controls/UsenetQueueModel.cpp" line="+234"/>
         <source>Skipped</source>
         <translation>Omitido</translation>
     </message>
@@ -1572,7 +1593,7 @@ Presentado: %3
         <translation>En cola</translation>
     </message>
     <message>
-        <location line="+448"/>
+        <location line="+452"/>
         <source>Very high</source>
         <translation>Muy alta</translation>
     </message>
@@ -1660,7 +1681,7 @@ Tiene comentarios</translation>
     </message>
     <message>
         <location line="+1"/>
-        <location filename="../src/gui/controls/DownloadListModel.cpp" line="+89"/>
+        <location filename="../src/gui/controls/DownloadListModel.cpp" line="+88"/>
         <source>Passive</source>
         <translation>Pasivo</translation>
     </message>
@@ -1749,7 +1770,7 @@ Tiene comentarios</translation>
     </message>
     <message>
         <location line="+1"/>
-        <location filename="../src/gui/controls/UsenetQueueModel.cpp" line="-451"/>
+        <location filename="../src/gui/controls/UsenetQueueModel.cpp" line="-455"/>
         <source>Downloading</source>
         <translation>Descargando</translation>
     </message>
@@ -1797,12 +1818,12 @@ Tiene comentarios</translation>
         <translation type="vanished">%1 Bytes</translation>
     </message>
     <message>
-        <location filename="../src/gui/dialogs/OptionsDialog.cpp" line="+3970"/>
+        <location filename="../src/gui/dialogs/OptionsDialog.cpp" line="+3979"/>
         <source>Test</source>
         <translation>Probar</translation>
     </message>
     <message>
-        <location filename="../src/gui/utils/FileAssociation.cpp" line="+865"/>
+        <location filename="../src/gui/utils/FileAssociation.cpp" line="+890"/>
         <source>Could not write the file association to the registry.</source>
         <translation>No se pudo escribir la asociación de archivos en el registro.</translation>
     </message>
@@ -1811,7 +1832,7 @@ Tiene comentarios</translation>
         <translation type="vanished">No se pudo eliminar la asociación de archivos del registro.</translation>
     </message>
     <message>
-        <location line="-167"/>
+        <location line="-174"/>
         <source>Not started from the app bundle.</source>
         <translation>No se inició desde el paquete de la aplicación.</translation>
     </message>
@@ -1821,12 +1842,12 @@ Tiene comentarios</translation>
         <translation>LaunchServices rechazó %1.</translation>
     </message>
     <message>
-        <location line="+211"/>
+        <location line="+242"/>
         <source>No writable data directory.</source>
         <translation>No hay ningún directorio de datos con permisos de escritura.</translation>
     </message>
     <message>
-        <location line="+137"/>
+        <location line="+139"/>
         <source>Could not create %1.</source>
         <translation>No se pudo crear %1.</translation>
     </message>
@@ -1924,7 +1945,7 @@ Download it again?</source>
 %1</translation>
     </message>
     <message>
-        <location filename="../src/gui/panels/TransferPanel.cpp" line="+139"/>
+        <location filename="../src/gui/panels/TransferPanel.cpp" line="+140"/>
         <source>Delete</source>
         <translation>Eliminar</translation>
     </message>
@@ -2107,7 +2128,7 @@ Download it again?</source>
         <translation>Cargando listas...</translation>
     </message>
     <message>
-        <location line="+576"/>
+        <location line="+577"/>
         <source>Shutting down...</source>
         <translation>Cerrando...</translation>
     </message>
@@ -2143,7 +2164,7 @@ Download it again?</source>
     <name>Units</name>
     <message>
         <location filename="../src/core/utils/StringUtils.cpp" line="+74"/>
-        <location filename="../src/core/webserver/WebServer.cpp" line="+5764"/>
+        <location filename="../src/core/webserver/WebServer.cpp" line="+5836"/>
         <source>Bytes</source>
         <translation>Bytes</translation>
     </message>
@@ -2239,7 +2260,7 @@ Download it again?</source>
         <translation>d</translation>
     </message>
     <message>
-        <location line="+27"/>
+        <location line="+39"/>
         <source>Seconds</source>
         <translation>segundos</translation>
     </message>
@@ -2262,7 +2283,7 @@ Download it again?</source>
 <context>
     <name>UsenetDetailsDialog</name>
     <message numerus="yes">
-        <location filename="../src/gui/dialogs/UsenetDetailsDialog.cpp" line="+72"/>
+        <location filename="../src/gui/dialogs/UsenetDetailsDialog.cpp" line="+73"/>
         <source>%1 (and %n other(s))</source>
         <translation>
             <numerusform>%1 (y %n más)</numerusform>
@@ -2445,7 +2466,7 @@ Download it again?</source>
 <context>
     <name>eMule::AddFriendDialog</name>
     <message>
-        <location filename="../src/gui/dialogs/AddFriendDialog.cpp" line="+31"/>
+        <location filename="../src/gui/dialogs/AddFriendDialog.cpp" line="+32"/>
         <source>Add...</source>
         <translation>Añadir...</translation>
     </message>
@@ -2531,7 +2552,7 @@ Download it again?</source>
         <translation>Este enlace no contiene ninguna solicitud</translation>
     </message>
     <message>
-        <location line="+90"/>
+        <location line="+88"/>
         <source>Details</source>
         <translation>Detalles</translation>
     </message>
@@ -3300,7 +3321,7 @@ Ya existe un amigo con la misma dirección IP y el mismo puerto.</translation>
 <context>
     <name>eMule::ArchivePreviewLoader</name>
     <message>
-        <location filename="../src/gui/dialogs/ArchivePreviewLoader.cpp" line="+54"/>
+        <location filename="../src/gui/dialogs/ArchivePreviewLoader.cpp" line="+55"/>
         <source>Extract</source>
         <translation>Extraer</translation>
     </message>
@@ -3317,6 +3338,11 @@ Ya existe un amigo con la misma dirección IP y el mismo puerto.</translation>
     </message>
     <message>
         <location line="+26"/>
+        <source>The file can&apos;t be found. It was moved or deleted.</source>
+        <translation>No se encuentra el archivo. Se ha movido o eliminado.</translation>
+    </message>
+    <message>
+        <location line="+5"/>
         <source>The file is not available yet.</source>
         <translation>El archivo aún no está disponible.</translation>
     </message>
@@ -3524,7 +3550,7 @@ M	los datos comprimidos aún no se han descargado por completo
 <context>
     <name>eMule::BtI2pPage</name>
     <message>
-        <location filename="../src/gui/dialogs/BtI2pPage.cpp" line="+359"/>
+        <location filename="../src/gui/dialogs/BtI2pPage.cpp" line="+367"/>
         <source>I2P Trackers</source>
         <translation>Trackers I2P</translation>
     </message>
@@ -3547,18 +3573,18 @@ M	los datos comprimidos aún no se han descargado por completo
         <translation type="vanished">I2P</translation>
     </message>
     <message>
-        <location line="-315"/>
+        <location line="-323"/>
         <source>Downloads torrents over the I2P network: peers see an I2P address, never your IP. Slower than direct connections, and needs no open port.</source>
         <translation>Descarga torrents a través de la red I2P: los pares ven una dirección I2P, nunca tu IP. Más lento que las conexiones directas y no necesita puerto abierto.</translation>
     </message>
     <message>
         <location line="+28"/>
-        <location line="+313"/>
+        <location line="+321"/>
         <source>Off</source>
         <translation>Desactivado</translation>
     </message>
     <message>
-        <location line="-313"/>
+        <location line="-321"/>
         <source>Torrents use direct connections only.</source>
         <translation>Los torrents solo usan conexiones directas.</translation>
     </message>
@@ -3652,7 +3678,12 @@ M	los datos comprimidos aún no se han descargado por completo
         <translation>Los torrents I2P también usan la DHT, trackers normales y pares directos, y los torrents normales también reciben los trackers I2P, así ambos enjambres comparten los archivos. No junto con «Añadir torrents nuevos como solo I2P».</translation>
     </message>
     <message>
-        <location line="+49"/>
+        <location line="+33"/>
+        <source>I2P finds fewer sources. Candidate files of other networks are never used for I2P torrents, and files are only joined by ALIAS while &quot;I2P torrents may also download over ed3k&quot; is checked.</source>
+        <translation>Por I2P se encuentran menos fuentes. Los archivos candidatos de otras redes nunca se usan para torrents I2P, y los archivos solo se unen por ALIAS si «Los torrents I2P también pueden descargar por ed3k» está marcado.</translation>
+    </message>
+    <message>
+        <location line="+24"/>
         <source>The I2P router status page listens on the core&apos;s computer, on 127.0.0.1 by default: browsers on this computer cannot reach it. To use it from here, set bittorrent &gt; i2p &gt; browserProxyAddress in the core&apos;s preferences.yml to an address this computer can reach, and set a password.</source>
         <translation>La página de estado del router I2P escucha en el equipo del núcleo, en 127.0.0.1 por defecto: los navegadores de este equipo no pueden alcanzarla. Para usarla desde aquí, establece bittorrent &gt; i2p &gt; browserProxyAddress en el preferences.yml del núcleo a una dirección que este equipo pueda alcanzar, y pon una contraseña.</translation>
     </message>
@@ -3695,7 +3726,7 @@ M	los datos comprimidos aún no se han descargado por completo
         <translation type="vanished">Router:</translation>
     </message>
     <message>
-        <location line="-180"/>
+        <location line="-188"/>
         <source>Host of the external router&apos;s SAM bridge</source>
         <translation>Host del puente SAM del router externo</translation>
     </message>
@@ -3834,7 +3865,7 @@ M	los datos comprimidos aún no se han descargado por completo
         <translation type="vanished">Esta versión no incluye el router I2P (emuleqt-i2pd).</translation>
     </message>
     <message>
-        <location line="+187"/>
+        <location line="+195"/>
         <source>BitTorrent is off</source>
         <translation>BitTorrent está desactivado</translation>
     </message>
@@ -3871,6 +3902,145 @@ M	los datos comprimidos aún no se han descargado por completo
         <location line="+1"/>
         <source>SAM bridge error: %1</source>
         <translation>Error del puente SAM: %1</translation>
+    </message>
+</context>
+<context>
+    <name>eMule::BtSecurityPage</name>
+    <message>
+        <source>Peers found here get no uploads from you. They stay connected, so you can still download from them. Bans show in the Torrent Verbose log.</source>
+        <translation type="vanished">Los pares detectados aquí no reciben subidas tuyas. Siguen conectados, así que puedes seguir descargando de ellos. Los bloqueos aparecen en el registro «Torrent detallado».</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/dialogs/BtSecurityPage.cpp" line="+42"/>
+        <source>Peers found here get no uploads from you. Bans show in the Torrent Verbose log.</source>
+        <translation>Los pares detectados aquí no reciben subidas tuyas. Los bloqueos aparecen en el registro «Torrent detallado».</translation>
+    </message>
+    <message>
+        <location line="+3"/>
+        <source>Disable for anti-leech trackers (ALT)</source>
+        <translation>Desactivar para trackers anti-leech (ALT)</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Torrents of private trackers are left out of everything on this page. These trackers deal with leechers themselves, and your uploads there count for your ratio.</source>
+        <translation>Los torrents de trackers privados quedan fuera de todo lo de esta página. Estos trackers se ocupan ellos mismos de los leechers, y tus subidas allí cuentan para tu ratio.</translation>
+    </message>
+    <message>
+        <location line="+6"/>
+        <source>Anti-Leecher</source>
+        <translation>Anti-Leecher</translation>
+    </message>
+    <message>
+        <location line="+2"/>
+        <source>Detect leechers by their behaviour</source>
+        <translation>Detectar leechers por su comportamiento</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Compares what a peer took from you with the progress it reports. Peers that hide or reset their progress, or take a torrent more than 1.5 times, get no uploads for 24 hours. Torrents under 50 MB are not checked.</source>
+        <translation>Compara lo que un par ha obtenido de ti con el progreso que declara. Los pares que ocultan o reinician su progreso, o que descargan un torrent más de 1,5 veces, no reciben subidas durante 24 horas. Los torrents de menos de 50 MB no se comprueban.</translation>
+    </message>
+    <message>
+        <location line="+4"/>
+        <source>Ban known leecher clients</source>
+        <translation>Bloquear clientes leecher conocidos</translation>
+    </message>
+    <message>
+        <source>By peer ID and client name: offline downloaders and traffic burners such as Xunlei, QQDownload or hp/torrent. A client can fake both.</source>
+        <translation type="vanished">Por ID de par y nombre de cliente: descargadores sin conexión y quemadores de tráfico como Xunlei, QQDownload o hp/torrent. Un cliente puede falsificar ambos.</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>By peer ID and client name: offline downloaders and traffic burners.</source>
+        <translation>Por ID de par y nombre de cliente: descargadores sin conexión y quemadores de tráfico.</translation>
+    </message>
+    <message>
+        <location line="+5"/>
+        <source>IP Filter (torrents only)</source>
+        <translation>Filtro IP (solo torrents)</translation>
+    </message>
+    <message>
+        <location line="+3"/>
+        <source>Use the BTN IP filter</source>
+        <translation>Usar el filtro IP de BTN</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>A public list of leecher addresses by the PeerBanHelper community (BTN-Collected-Rules, CC BY 4.0). Most of it bans whole cities in China, so it also hits honest peers there. The IP filter of the Security page is not changed.</source>
+        <translation>Una lista pública de direcciones de leechers de la comunidad PeerBanHelper (BTN-Collected-Rules, CC BY 4.0). La mayor parte bloquea ciudades enteras de China, así que también afecta a pares honestos de allí. El filtro IP de la página Seguridad no cambia.</translation>
+    </message>
+    <message>
+        <location line="+5"/>
+        <source>Reload</source>
+        <translation>Recargar</translation>
+    </message>
+    <message>
+        <location line="+3"/>
+        <source>Edit...</source>
+        <translation>Editar...</translation>
+    </message>
+    <message>
+        <location line="+6"/>
+        <source>Update from URL: (filter.dat-, PeerGuardian- or CIDR-format, .gz/.zip accepted)</source>
+        <translation>Actualizar desde URL: (formato filter.dat, PeerGuardian o CIDR; se admite .gz/.zip)</translation>
+    </message>
+    <message>
+        <location line="+9"/>
+        <location line="+90"/>
+        <source>Load</source>
+        <translation>Cargar</translation>
+    </message>
+    <message>
+        <location line="-84"/>
+        <source>Update automatically every</source>
+        <translation>Actualizar automáticamente cada</translation>
+    </message>
+    <message>
+        <location line="+5"/>
+        <source> days</source>
+        <translation> días</translation>
+    </message>
+    <message>
+        <source>The list changes several times a day.</source>
+        <translation type="vanished">La lista cambia varias veces al día.</translation>
+    </message>
+    <message>
+        <source> hours</source>
+        <translation type="vanished"> horas</translation>
+    </message>
+    <message>
+        <location line="+62"/>
+        <source>The list is on the core&apos;s computer: BT/ipfilter.dat in its config folder</source>
+        <translation>La lista está en el equipo del núcleo: BT/ipfilter.dat en su carpeta de configuración</translation>
+    </message>
+    <message>
+        <location line="+9"/>
+        <source>Loading...</source>
+        <translation>Cargando...</translation>
+    </message>
+    <message>
+        <location line="+15"/>
+        <location line="+5"/>
+        <source>IP Filter</source>
+        <translation>Filtro IP</translation>
+    </message>
+    <message>
+        <location line="-4"/>
+        <source>Failed to download IP filter: %1</source>
+        <translation>Error al descargar el filtro IP: %1</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>the core did not answer</source>
+        <translation>el núcleo no respondió</translation>
+    </message>
+    <message numerus="yes">
+        <location line="+4"/>
+        <source>IP filter updated and reloaded (%n range(s)).</source>
+        <translation>
+            <numerusform>Filtro IP actualizado y recargado (%n rango).</numerusform>
+            <numerusform>Filtro IP actualizado y recargado (%n rangos).</numerusform>
+        </translation>
     </message>
 </context>
 <context>
@@ -5298,7 +5468,7 @@ En cola: espera uno, en la posición mostrada.</translation>
 <context>
     <name>eMule::ClientFilterProxy</name>
     <message>
-        <location filename="../src/gui/controls/ClientListModel.cpp" line="+622"/>
+        <location filename="../src/gui/controls/ClientListModel.cpp" line="+640"/>
         <source>Torrent</source>
         <translation>Torrent</translation>
     </message>
@@ -5370,12 +5540,12 @@ En cola: espera uno, en la posición mostrada.</translation>
         <translation>Software</translation>
     </message>
     <message>
-        <location line="-446"/>
+        <location line="-458"/>
         <source>anonymous</source>
         <translation>anónimo</translation>
     </message>
     <message>
-        <location line="+114"/>
+        <location line="+126"/>
         <source>Credit modifier (1 to 10) from what the client uploaded to us; it multiplies its queue score.</source>
         <translation>Modificador de créditos (1 a 10) según lo que el cliente nos ha subido; multiplica su puntuación en la cola.</translation>
     </message>
@@ -5538,7 +5708,7 @@ En cola: espera uno, en la posición mostrada.</translation>
         <translation type="vanished">anónimo (ed3k)</translation>
     </message>
     <message>
-        <location line="-443"/>
+        <location line="-455"/>
         <source>place %1</source>
         <translation>puesto %1</translation>
     </message>
@@ -5553,7 +5723,14 @@ En cola: espera uno, en la posición mostrada.</translation>
         <translation>Proxy de hoster: obtenemos este archivo de su hoster para este nodo</translation>
     </message>
     <message>
-        <location line="+41"/>
+        <location line="+14"/>
+        <source>**** = next in line for an upload slot, but it has a Low ID and we cannot connect to it.
+It gets the slot when it contacts us again.</source>
+        <translation>**** = es el siguiente para un slot de subida, pero tiene ID baja y no podemos conectar con él.
+Recibirá el slot cuando vuelva a contactar con nosotros.</translation>
+    </message>
+    <message>
+        <location line="+39"/>
         <source>Country</source>
         <translation>País</translation>
     </message>
@@ -5603,15 +5780,15 @@ En cola: espera uno, en la posición mostrada.</translation>
         <translation>Low ID</translation>
     </message>
     <message>
-        <location line="-412"/>
-        <location line="+255"/>
+        <location line="-424"/>
+        <location line="+267"/>
         <location line="+15"/>
         <source>Yes</source>
         <translation>Sí</translation>
     </message>
     <message>
-        <location line="-270"/>
-        <location line="+255"/>
+        <location line="-282"/>
+        <location line="+267"/>
         <location line="+15"/>
         <source>No</source>
         <translation>No</translation>
@@ -5756,6 +5933,13 @@ En cola: espera uno, en la posición mostrada.</translation>
         <translation>En espera</translation>
     </message>
     <message>
+        <location line="+12"/>
+        <source>We have sent everything this client asked for and wait for its next request.
+The pause is on its side, for example its own speed limit or no needed parts. It is not an error.</source>
+        <translation>Hemos enviado todo lo que este cliente pidió y esperamos su próxima petición.
+La pausa es de su lado, por ejemplo su propio límite de velocidad o que no necesita más partes. No es un error.</translation>
+    </message>
+    <message>
         <location line="+21"/>
         <source>Unknown</source>
         <translation>Desconocido</translation>
@@ -5898,7 +6082,7 @@ En cola: espera uno, en la posición mostrada.</translation>
 <context>
     <name>eMule::CollectionViewDialog</name>
     <message>
-        <location filename="../src/gui/dialogs/CollectionViewDialog.cpp" line="+43"/>
+        <location filename="../src/gui/dialogs/CollectionViewDialog.cpp" line="+47"/>
         <source>Collection: %1</source>
         <translation>Colección: %1</translation>
     </message>
@@ -5948,11 +6132,21 @@ En cola: espera uno, en la posición mostrada.</translation>
         <translation>Añadir las descargas nuevas a la categoría de la colección</translation>
     </message>
     <message>
+        <location line="+78"/>
+        <source>eMule Collection</source>
+        <translation>Colección de eMule</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>&quot;%1&quot; is not a valid eMule collection or is empty.</source>
+        <translation>«%1» no es una colección de eMule válida o está vacía.</translation>
+    </message>
+    <message>
         <source>Add to new category</source>
         <translation type="vanished">Añadir a una nueva categoría</translation>
     </message>
     <message>
-        <location line="+7"/>
+        <location line="-72"/>
         <source>Download</source>
         <translation>Descarga</translation>
     </message>
@@ -7947,7 +8141,7 @@ Make a new anonymous key?</source>
 <context>
     <name>eMule::Ed3kHosterUploadPage</name>
     <message>
-        <location filename="../src/gui/dialogs/Ed3kHosterUploadPage.cpp" line="+88"/>
+        <location filename="../src/gui/dialogs/Ed3kHosterUploadPage.cpp" line="+95"/>
         <source>Upload shared files to file hosters</source>
         <translation>Subir archivos compartidos a alojadores de archivos</translation>
     </message>
@@ -7992,12 +8186,12 @@ Make a new anonymous key?</source>
     </message>
     <message>
         <location line="+3"/>
-        <location line="+69"/>
+        <location line="+74"/>
         <source> MB</source>
         <translation> MB</translation>
     </message>
     <message>
-        <location line="-68"/>
+        <location line="-73"/>
         <source>Every hoster gets volumes of the same size, so a volume from one hoster can stand in for the same volume from another.</source>
         <translation>Cada alojador recibe volúmenes del mismo tamaño, así un volumen de uno puede sustituir al mismo volumen de otro.</translation>
     </message>
@@ -8023,12 +8217,12 @@ Make a new anonymous key?</source>
     </message>
     <message>
         <location line="+2"/>
-        <location line="+49"/>
+        <location line="+54"/>
         <source>none</source>
         <translation>ninguno</translation>
     </message>
     <message>
-        <location line="-48"/>
+        <location line="-53"/>
         <source>Zip volumes only. The password is published with the links, so ed3k clients unpack the file by themselves; it only keeps the hoster from looking inside.</source>
         <translation>Solo volúmenes zip. La contraseña se publica con los enlaces, así los clientes ed3k descomprimen el archivo solos; solo evita que el alojador mire dentro.</translation>
     </message>
@@ -8094,7 +8288,12 @@ Make a new anonymous key?</source>
         <translation type="vanished">Del límite de subida, si no se fija una velocidad propia. Las subidas eD2K y ed3k van primero.</translation>
     </message>
     <message>
-        <location line="-58"/>
+        <location line="-77"/>
+        <source>lockerup not found. Uploads to hosters need it next to the core.</source>
+        <translation>No se encontró lockerup. Para subir a alojadores debe estar junto al núcleo.</translation>
+    </message>
+    <message>
+        <location line="+19"/>
         <source>Hosters with an account in Options › ed3k › Hoster, and hosters that take uploads without login. Checked ones take uploads, in this order. Greyed hosters need an account first.</source>
         <translation>Servidores con una cuenta en Opciones › ed3k › Hoster y servidores que aceptan subidas sin iniciar sesión. Los marcados reciben subidas, en este orden. Los atenuados necesitan primero una cuenta.</translation>
     </message>
@@ -8110,18 +8309,18 @@ Make a new anonymous key?</source>
     </message>
     <message>
         <location line="+1"/>
-        <location line="+37"/>
+        <location line="+42"/>
         <source> GB</source>
         <translation> GB</translation>
     </message>
     <message>
-        <location line="-36"/>
-        <location line="+37"/>
+        <location line="-41"/>
+        <location line="+42"/>
         <source>no limit</source>
         <translation>sin límite</translation>
     </message>
     <message>
-        <location line="-36"/>
+        <location line="-41"/>
         <source>Per day at most:</source>
         <translation>Máximo por día:</translation>
     </message>
@@ -8151,7 +8350,7 @@ Make a new anonymous key?</source>
         <translation>Las subidas salen directamente, no por la interfaz elegida en Conexión. El hoster verá entonces la dirección propia de este equipo.</translation>
     </message>
     <message>
-        <location line="+6"/>
+        <location line="+11"/>
         <source>Upload by itself</source>
         <translation>Subir automáticamente</translation>
     </message>
@@ -8246,7 +8445,7 @@ Make a new anonymous key?</source>
         <translation>Máximo de archivos por día:</translation>
     </message>
     <message>
-        <location line="+182"/>
+        <location line="+190"/>
         <source>%1 (needs an account)</source>
         <translation>%1 (necesita una cuenta)</translation>
     </message>
@@ -8586,7 +8785,7 @@ Make a new anonymous key?</source>
 <context>
     <name>eMule::Ed3kKadLookupsModel</name>
     <message>
-        <location line="+36"/>
+        <location line="+30"/>
         <source>Number</source>
         <translation>Número</translation>
     </message>
@@ -8730,6 +8929,21 @@ Make a new anonymous key?</source>
         <location line="+1"/>
         <source>Name claim</source>
         <translation>Reclamación de nombre</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Mail</source>
+        <translation>Correo</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Proxy</source>
+        <translation>Proxy</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Service</source>
+        <translation>Servicio</translation>
     </message>
     <message>
         <location line="+1"/>
@@ -13036,19 +13250,19 @@ Sus archivos ya no se comparten aquí; lo que la red guarda de él caduca. &quot
 <context>
     <name>eMule::Ed3kRoomList</name>
     <message>
-        <location filename="../src/gui/panels/Ed3kRoomList.cpp" line="+32"/>
-        <location line="+106"/>
+        <location filename="../src/gui/panels/Ed3kRoomList.cpp" line="+34"/>
+        <location line="+117"/>
         <source>Join by link...</source>
         <translation>Unirse por enlace...</translation>
     </message>
     <message>
-        <location line="-105"/>
-        <location line="+111"/>
+        <location line="-116"/>
+        <location line="+122"/>
         <source>Create...</source>
         <translation>Crear...</translation>
     </message>
     <message>
-        <location line="-101"/>
+        <location line="-112"/>
         <source>Room</source>
         <translation>Sala</translation>
     </message>
@@ -13073,7 +13287,7 @@ Sus archivos ya no se comparten aquí; lo que la red guarda de él caduca. &quot
         <translation>Estado</translation>
     </message>
     <message>
-        <location line="+98"/>
+        <location line="+109"/>
         <source>Paste room link</source>
         <translation>Pegar enlace de sala</translation>
     </message>
@@ -14045,7 +14259,7 @@ Los compradores ven que ya no está a la venta. Los pases existentes funcionan h
         <translation type="vanished">Sets ed3k</translation>
     </message>
     <message>
-        <location filename="../src/gui/dialogs/Ed3kSetsDialog.cpp" line="+123"/>
+        <location filename="../src/gui/dialogs/Ed3kSetsDialog.cpp" line="+124"/>
         <source>Name</source>
         <translation>Nombre</translation>
     </message>
@@ -14593,12 +14807,12 @@ Use this pass? If not, it is kept unused; you can use it later with &quot;Use Pa
     </message>
     <message>
         <location line="-962"/>
-        <location line="+1337"/>
+        <location line="+1336"/>
         <source>ed3k Folders</source>
         <translation>Carpetas ed3k</translation>
     </message>
     <message>
-        <location line="-1305"/>
+        <location line="-1304"/>
         <source>Browse only: new files of the folder are listed, nothing downloads until you tick it.
 Download automatically: new files of the chosen file types download as they come.</source>
         <translation>Solo explorar: los archivos nuevos de la carpeta se muestran; nada se descarga hasta que lo marque.
@@ -14920,7 +15134,7 @@ Los espectadores ven que ya no está a la venta; los pases existentes funcionan 
 %1</translation>
     </message>
     <message>
-        <location line="+32"/>
+        <location line="+31"/>
         <source>Renew ed3k Pass</source>
         <translation>Renovar pase ed3k</translation>
     </message>
@@ -15371,12 +15585,12 @@ Go on?</source>
 <context>
     <name>eMule::ExternalLinkHandler</name>
     <message>
-        <location filename="../src/gui/app/ExternalLinkHandler.cpp" line="+224"/>
+        <location filename="../src/gui/app/ExternalLinkHandler.cpp" line="+236"/>
         <source>Magnet Link</source>
         <translation>Enlace magnet</translation>
     </message>
     <message>
-        <location line="+61"/>
+        <location line="+519"/>
         <location line="+8"/>
         <source>ed3k link</source>
         <translation>Enlace ed3k</translation>
@@ -15387,7 +15601,7 @@ Go on?</source>
         <translation>No se pudo añadir el enlace ed3k.</translation>
     </message>
     <message>
-        <location line="+59"/>
+        <location line="-422"/>
         <source>Invalid eD2K link, not added: %1</source>
         <translation>Enlace eD2K no válido, no añadido: %1</translation>
     </message>
@@ -15400,7 +15614,7 @@ Go on?</source>
         </translation>
     </message>
     <message>
-        <location line="+132"/>
+        <location line="+140"/>
         <source>ed3k node list</source>
         <translation>Lista de nodos ed3k</translation>
     </message>
@@ -15576,7 +15790,7 @@ Sus archivos van a la carpeta de entrantes, dentro de una carpeta propia del set
 %1</translation>
     </message>
     <message>
-        <location line="+10"/>
+        <location line="+38"/>
         <source>(no name)</source>
         <translation>(sin nombre)</translation>
     </message>
@@ -15598,7 +15812,7 @@ Sus archivos van a la carpeta de entrantes, dentro de una carpeta propia del set
         <translation type="vanished">No se pudo ver el stream.</translation>
     </message>
     <message>
-        <location line="-113"/>
+        <location line="-141"/>
         <source>Version %1 of the ed3k set &quot;%2&quot; is here: %3 new and %4 changed file(s).</source>
         <translation>La versión %1 del set ed3k «%2» ha llegado: %3 archivo(s) nuevo(s) y %4 modificado(s).</translation>
     </message>
@@ -16378,12 +16592,11 @@ Sus archivos van a la carpeta de entrantes, dentro de una carpeta propia del set
         <translation>Enlaces eD2K/ed3k</translation>
     </message>
     <message>
-        <location line="+1"/>
         <source>ed2k:// and ed3k: links in the browser</source>
-        <translation>Enlaces ed2k:// y ed3k: en el navegador</translation>
+        <translation type="vanished">Enlaces ed2k:// y ed3k: en el navegador</translation>
     </message>
     <message>
-        <location line="+1"/>
+        <location line="+2"/>
         <source>Torrents</source>
         <translation>Torrents</translation>
     </message>
@@ -16720,7 +16933,12 @@ Si su proveedor intenta limitar o bloquear eMule, la ofuscación ayuda a sortear
         <translation>Cancelar</translation>
     </message>
     <message>
-        <location line="+2"/>
+        <location line="-164"/>
+        <source>ed2k:// and ed3k: links in the browser, .emulecollection files</source>
+        <translation>Enlaces ed2k:// y ed3k: en el navegador, archivos .emulecollection</translation>
+    </message>
+    <message>
+        <location line="+166"/>
         <source>Help</source>
         <translation>Ayuda</translation>
     </message>
@@ -17178,7 +17396,7 @@ Hacia él: %2</translation>
 <context>
     <name>eMule::HosterPanel</name>
     <message>
-        <location filename="../src/gui/panels/HosterPanel.cpp" line="+178"/>
+        <location filename="../src/gui/panels/HosterPanel.cpp" line="+187"/>
         <source>Finding a resolver</source>
         <translation>Buscando un resolvedor</translation>
     </message>
@@ -17482,7 +17700,7 @@ Hacia él: %2</translation>
         <translation>La extracción falló: %1 (Reintentar lo vuelve a intentar)</translation>
     </message>
     <message>
-        <location line="+238"/>
+        <location line="+259"/>
         <source>Show proxy downloads</source>
         <translation>Mostrar descargas proxy</translation>
     </message>
@@ -17492,12 +17710,17 @@ Hacia él: %2</translation>
         <translation>Número</translation>
     </message>
     <message>
+        <location line="+0"/>
+        <source>Remaining</source>
+        <translation>Restante</translation>
+    </message>
+    <message>
         <location line="+1"/>
         <source>The order the downloads were added in</source>
         <translation>El orden en que se añadieron las descargas</translation>
     </message>
     <message>
-        <location line="+1617"/>
+        <location line="+1644"/>
         <source>Hoster proxy cache</source>
         <translation>Caché del proxy de hoster</translation>
     </message>
@@ -17506,7 +17729,7 @@ Hacia él: %2</translation>
         <translation type="vanished">El archivo comprimido necesita una contraseña</translation>
     </message>
     <message>
-        <location line="-1666"/>
+        <location line="-1693"/>
         <source>Hoster downloads</source>
         <translation>Descargas de hosters</translation>
     </message>
@@ -17523,7 +17746,7 @@ Hacia él: %2</translation>
         <translation type="vanished">Descarga por proxy...</translation>
     </message>
     <message>
-        <location line="+991"/>
+        <location line="+1012"/>
         <source>The proxy learns the link and your address. Continue?</source>
         <translation>El proxy conocerá el enlace y tu dirección. ¿Continuar?</translation>
     </message>
@@ -17555,7 +17778,7 @@ Continue?</source>
         <translation type="vanished">En pausa, Reanudar inicia la descarga por proxy</translation>
     </message>
     <message>
-        <location line="+345"/>
+        <location line="+351"/>
         <source>Clipboard</source>
         <translation>Portapapeles</translation>
     </message>
@@ -17618,7 +17841,7 @@ Continue?</source>
         <translation>%1: %2</translation>
     </message>
     <message>
-        <location line="-1654"/>
+        <location line="-1702"/>
         <source>No premium uploader found for this hoster, tried again</source>
         <translation>No se encontró ningún uploader premium para este hoster, se volverá a intentar</translation>
     </message>
@@ -17639,24 +17862,24 @@ Continue?</source>
         <translation type="vanished">No se puede contactar con el proxy, se reintentará</translation>
     </message>
     <message>
-        <location line="+1048"/>
+        <location line="+1087"/>
         <source>Enable Credit Proxy Download...</source>
         <translation>Activar descarga por proxy con créditos...</translation>
     </message>
     <message>
         <location line="+5"/>
-        <location line="+160"/>
+        <location line="+163"/>
         <location line="+5"/>
         <source>Disable Credit Proxy Download</source>
         <translation>Desactivar descarga por proxy con créditos</translation>
     </message>
     <message>
-        <location line="-164"/>
+        <location line="-167"/>
         <source>Credit Proxy Details...</source>
         <translation>Detalles del proxy con créditos...</translation>
     </message>
     <message>
-        <location line="+142"/>
+        <location line="+145"/>
         <location line="+7"/>
         <source>Enable Credit Proxy Download</source>
         <translation>Activar descarga por proxy con créditos</translation>
@@ -17667,7 +17890,7 @@ Continue?</source>
         <translation>En pausa, Reanudar inicia la descarga por proxy con créditos</translation>
     </message>
     <message>
-        <location line="+432"/>
+        <location line="+438"/>
         <source>Links of %1</source>
         <translation>Enlaces de %1</translation>
     </message>
@@ -17713,12 +17936,12 @@ Continue?</source>
         <translation type="vanished">Añadir enlaces...</translation>
     </message>
     <message>
-        <location line="-661"/>
+        <location line="-670"/>
         <source>Retry</source>
         <translation>Reintentar</translation>
     </message>
     <message>
-        <location line="+466"/>
+        <location line="+469"/>
         <source>JDownloader %1</source>
         <translation>JDownloader %1</translation>
     </message>
@@ -17727,7 +17950,7 @@ Continue?</source>
         <translation type="vanished">Opciones...</translation>
     </message>
     <message>
-        <location line="-1248"/>
+        <location line="-1269"/>
         <source>File Name</source>
         <translation>Nombre del archivo</translation>
     </message>
@@ -17762,7 +17985,7 @@ Continue?</source>
         <translation>Fuente</translation>
     </message>
     <message>
-        <location line="+34"/>
+        <location line="+45"/>
         <source>Add hoster links...</source>
         <translation>Añadir enlaces de hosters...</translation>
     </message>
@@ -17804,23 +18027,23 @@ Continue?</source>
         <location line="+0"/>
         <location line="+14"/>
         <location line="+16"/>
-        <location line="+1182"/>
+        <location line="+1198"/>
         <source>Not connected to the eMule core.</source>
         <translation>No hay conexión con el núcleo de eMule.</translation>
     </message>
     <message>
-        <location line="-1198"/>
+        <location line="-1214"/>
         <location line="+6"/>
         <location line="+10"/>
         <location line="+4"/>
         <location line="+10"/>
         <location line="+42"/>
-        <location line="+1053"/>
+        <location line="+1069"/>
         <source>Open DLC</source>
         <translation>Abrir DLC</translation>
     </message>
     <message>
-        <location line="-1119"/>
+        <location line="-1135"/>
         <location line="+14"/>
         <source>Cannot read %1.</source>
         <translation>No se puede leer %1.</translation>
@@ -17862,12 +18085,12 @@ Continue?</source>
         </translation>
     </message>
     <message>
-        <location line="+247"/>
+        <location line="+248"/>
         <source>%1 of %2 complete</source>
         <translation>%1 de %2 completados</translation>
     </message>
     <message>
-        <location line="+38"/>
+        <location line="+39"/>
         <source>Mirror %1 of %2</source>
         <translation>Réplica %1 de %2</translation>
     </message>
@@ -17888,7 +18111,7 @@ Continue?</source>
         <translation>Conocido en ed3k: cada bloque se verifica, los pares ayudan</translation>
     </message>
     <message>
-        <location line="-964"/>
+        <location line="-998"/>
         <source>Looking for credit proxies of this hoster</source>
         <translation>Buscando proxies con créditos para este hoster</translation>
     </message>
@@ -17971,8 +18194,8 @@ Continue?</source>
         <translation>Calculando el hash de la parte ya descargada: %1%</translation>
     </message>
     <message>
-        <location line="+167"/>
-        <location line="+1591"/>
+        <location line="+188"/>
+        <location line="+1618"/>
         <source>Downloads (%1)</source>
         <translation>Descargas (%1)</translation>
     </message>
@@ -17981,12 +18204,12 @@ Continue?</source>
         <translation type="vanished">Mostrar caché del proxy</translation>
     </message>
     <message>
-        <location line="-1547"/>
+        <location line="-1574"/>
         <source>Files your hoster accounts fetched for ed3k nodes (hoster proxy), read only</source>
         <translation>Archivos que tus cuentas de hoster descargaron para nodos ed3k (proxy de hoster), solo lectura</translation>
     </message>
     <message>
-        <location line="+88"/>
+        <location line="+99"/>
         <source>Uploads</source>
         <translation>Subidas</translation>
     </message>
@@ -18006,7 +18229,7 @@ Continue?</source>
         <translation>Proxy de hoster para %1</translation>
     </message>
     <message>
-        <location line="+189"/>
+        <location line="+191"/>
         <source>proxy cache</source>
         <translation>caché del proxy</translation>
     </message>
@@ -18051,7 +18274,7 @@ Continue?</source>
         <translation>Desconocido en ed3k: se comprueba entero al completarse</translation>
     </message>
     <message>
-        <location line="+62"/>
+        <location line="+67"/>
         <source>Pause</source>
         <translation>Pausa</translation>
     </message>
@@ -18061,13 +18284,13 @@ Continue?</source>
         <translation>Reanudar</translation>
     </message>
     <message>
-        <location line="-726"/>
-        <location line="+757"/>
+        <location line="-733"/>
+        <location line="+764"/>
         <source>Remove</source>
         <translation>Eliminar</translation>
     </message>
     <message>
-        <location line="-1066"/>
+        <location line="-1105"/>
         <source>The archive needs a password (Set Password…)</source>
         <translation>El archivo comprimido necesita una contraseña (Establecer contraseña…)</translation>
     </message>
@@ -18175,40 +18398,40 @@ Continue?</source>
         <translation type="vanished">Descargas</translation>
     </message>
     <message>
-        <location line="+177"/>
+        <location line="+198"/>
         <source>Link Grabber (%1, crawling)</source>
         <translation>LinkGrabber (%1, rastreando)</translation>
     </message>
     <message>
         <location line="+1"/>
-        <location line="+1378"/>
+        <location line="+1405"/>
         <source>Link Grabber (%1)</source>
         <translation>LinkGrabber (%1)</translation>
     </message>
     <message>
-        <location line="-1364"/>
-        <location line="+867"/>
+        <location line="-1391"/>
+        <location line="+885"/>
         <source>Add Links...</source>
         <translation>Añadir enlaces...</translation>
     </message>
     <message>
-        <location line="-866"/>
+        <location line="-884"/>
         <source>Links to files at hosters, one per line</source>
         <translation>Enlaces a archivos en hosters, uno por línea</translation>
     </message>
     <message>
         <location line="+2"/>
-        <location line="+865"/>
+        <location line="+883"/>
         <source>Open DLC...</source>
         <translation>Abrir DLC...</translation>
     </message>
     <message>
-        <location line="-864"/>
+        <location line="-882"/>
         <source>Adds the links of a link container (.dlc, .rsdf, .ccf); you can also drop one here</source>
         <translation>Añade los enlaces de un contenedor de enlaces (.dlc, .rsdf, .ccf); también puedes soltarlo aquí</translation>
     </message>
     <message>
-        <location line="+724"/>
+        <location line="+737"/>
         <location line="+44"/>
         <source>not verified</source>
         <translation>sin verificar</translation>
@@ -18235,7 +18458,7 @@ Continue?</source>
         <translation>Vista previa no disponible — el servidor web no está en ejecución o no se recibió el token de transmisión.</translation>
     </message>
     <message>
-        <location line="+49"/>
+        <location line="+54"/>
         <source>Preview</source>
         <translation>Vista previa</translation>
     </message>
@@ -18263,12 +18486,12 @@ Continue?</source>
     </message>
     <message>
         <location line="+10"/>
-        <location line="+82"/>
+        <location line="+84"/>
         <source>Remove and delete file</source>
         <translation>Quitar y eliminar archivo</translation>
     </message>
     <message>
-        <location line="-80"/>
+        <location line="-82"/>
         <source>Copy link</source>
         <translation>Copiar enlace</translation>
     </message>
@@ -18288,7 +18511,7 @@ Continue?</source>
         <translation>Pegar enlaces</translation>
     </message>
     <message>
-        <location line="+63"/>
+        <location line="+65"/>
         <source>Delete the selected files from disk?</source>
         <translation>¿Eliminar del disco los archivos seleccionados?</translation>
     </message>
@@ -18332,7 +18555,7 @@ Continue?</source>
 ¿Continuar?</translation>
     </message>
     <message>
-        <location line="+192"/>
+        <location line="+193"/>
         <source>The last code was not accepted (it may have expired). Use the newest one you got.</source>
         <translation>El último código no fue aceptado (puede haber caducado). Usa el más reciente que hayas recibido.</translation>
     </message>
@@ -19492,7 +19715,7 @@ Indexador: Torznab, URL http://&lt;host&gt;:%1/torznab, clave API = la misma cla
 <context>
     <name>eMule::IrcPanel</name>
     <message>
-        <location filename="../src/gui/panels/IrcPanel.cpp" line="+2024"/>
+        <location filename="../src/gui/panels/IrcPanel.cpp" line="+2035"/>
         <source>Select an IRC nick.</source>
         <translation>Seleccione un nick de IRC.</translation>
     </message>
@@ -19504,7 +19727,7 @@ Nick can be changed again in Options-&gt;IRC.</source>
 El nick se puede cambiar en Opciones-&gt;IRC.</translation>
     </message>
     <message>
-        <location line="-1782"/>
+        <location line="-1793"/>
         <source>Connecting</source>
         <translation>Conectando</translation>
     </message>
@@ -19514,7 +19737,7 @@ El nick se puede cambiar en Opciones-&gt;IRC.</translation>
         <translation>Moderador</translation>
     </message>
     <message>
-        <location line="+219"/>
+        <location line="+222"/>
         <source>Connected</source>
         <translation>Conectado</translation>
     </message>
@@ -19556,7 +19779,7 @@ El nick se puede cambiar en Opciones-&gt;IRC.</translation>
     </message>
     <message>
         <location line="+34"/>
-        <location filename="../src/gui/panels/IrcPanelEd3k.cpp" line="+517"/>
+        <location filename="../src/gui/panels/IrcPanelEd3k.cpp" line="+547"/>
         <source>* %1 is now known as %2</source>
         <translation>* %1 ahora se llama %2</translation>
     </message>
@@ -19679,13 +19902,13 @@ Por favor elija otro:</translation>
         <translation>Nick (%1)</translation>
     </message>
     <message>
-        <location line="+64"/>
+        <location line="+72"/>
         <source>* Private chat session started</source>
         <translation>* Sesión de chat privado iniciada</translation>
     </message>
     <message>
         <location line="+33"/>
-        <location filename="../src/gui/panels/IrcPanelEd3k.cpp" line="+544"/>
+        <location filename="../src/gui/panels/IrcPanelEd3k.cpp" line="+538"/>
         <source>Nick : %1</source>
         <translation>Nick: %1</translation>
     </message>
@@ -19745,7 +19968,7 @@ Por favor elija otro:</translation>
         <translation>¡%1 le ha añadido como amigo!</translation>
     </message>
     <message>
-        <location filename="../src/gui/panels/IrcPanelEd3k.cpp" line="-927"/>
+        <location filename="../src/gui/panels/IrcPanelEd3k.cpp" line="-938"/>
         <location line="+63"/>
         <source>Public: anyone with the link</source>
         <translation>Pública: cualquiera con el enlace</translation>
@@ -19875,9 +20098,9 @@ Por favor elija otro:</translation>
     </message>
     <message>
         <location line="+5"/>
-        <location line="+301"/>
+        <location line="+314"/>
         <location line="+77"/>
-        <location line="+145"/>
+        <location line="+143"/>
         <location line="+47"/>
         <location line="+5"/>
         <location line="+13"/>
@@ -19887,7 +20110,7 @@ Por favor elija otro:</translation>
         <translation>Sala ed3k</translation>
     </message>
     <message>
-        <location line="-1318"/>
+        <location line="-1329"/>
         <source>Join the ed3k room &quot;%1&quot;?
 
 Other members see your nick and posts; your node takes part in passing the room&apos;s posts on.</source>
@@ -19896,7 +20119,7 @@ Other members see your nick and posts; your node takes part in passing the room&
 Los demás miembros ven tu nick y tus mensajes; tu nodo participa en la retransmisión de los mensajes de la sala.</translation>
     </message>
     <message>
-        <location line="+63"/>
+        <location line="+66"/>
         <source>Rooms (ed3k)</source>
         <translation>Salas (ed3k)</translation>
     </message>
@@ -19906,7 +20129,7 @@ Los demás miembros ven tu nick y tus mensajes; tu nodo participa en la retransm
         <translation>Buscar salas (ed3k)</translation>
     </message>
     <message>
-        <location line="+121"/>
+        <location line="+135"/>
         <source>* %1 has left the room</source>
         <translation>* %1 ha salido de la sala</translation>
     </message>
@@ -19972,7 +20195,7 @@ Los demás miembros ven tu nick y tus mensajes; tu nodo participa en la retransm
         <translation>* Te has unido a la sala como %1</translation>
     </message>
     <message>
-        <location line="+68"/>
+        <location line="+64"/>
         <source>Leave this room? The room goes on for its other members. To come back you need its link and you join as a new member.</source>
         <translation>¿Salir de esta sala? La sala sigue para sus demás miembros. Para volver necesitas su enlace y entras como miembro nuevo.</translation>
     </message>
@@ -20047,7 +20270,7 @@ Los demás miembros ven tu nick y tus mensajes; tu nodo participa en la retransm
         <translation>No se cambió el nick</translation>
     </message>
     <message>
-        <location line="+129"/>
+        <location line="+127"/>
         <location line="+100"/>
         <source>* Not posted: %1</source>
         <translation>* No publicado: %1</translation>
@@ -20129,7 +20352,7 @@ Post anyway?</source>
         <translation>Quitar moderador</translation>
     </message>
     <message>
-        <location line="-964"/>
+        <location line="-975"/>
         <source>Allow images and videos, up to</source>
         <translation>Permitir imágenes y vídeos, hasta</translation>
     </message>
@@ -20159,17 +20382,17 @@ Post anyway?</source>
         <translation>Historial guardado:</translation>
     </message>
     <message>
-        <location line="+333"/>
+        <location line="+350"/>
         <source>* You re-joined the room as %1</source>
         <translation>* Has vuelto a entrar en la sala como %1</translation>
     </message>
     <message>
-        <location line="+200"/>
+        <location line="+192"/>
         <source>The file was not fetched</source>
         <translation>No se obtuvo el archivo</translation>
     </message>
     <message>
-        <location line="+131"/>
+        <location line="+133"/>
         <source>Send an image or video</source>
         <translation>Enviar una imagen o un vídeo</translation>
     </message>
@@ -21939,7 +22162,7 @@ Post anyway?</source>
 <context>
     <name>eMule::MainWindow</name>
     <message>
-        <location filename="../src/gui/app/MainWindow.cpp" line="+169"/>
+        <location filename="../src/gui/app/MainWindow.cpp" line="+170"/>
         <location line="+952"/>
         <source>eMule Qt v%1</source>
         <translation>eMule Qt v%1</translation>
@@ -21967,12 +22190,12 @@ Post anyway?</source>
     </message>
     <message>
         <location line="+12"/>
-        <location line="+1899"/>
+        <location line="+1952"/>
         <source>eD2K: Disconnected</source>
         <translation>eD2K: Desconectado</translation>
     </message>
     <message>
-        <location line="-1801"/>
+        <location line="-1854"/>
         <source>Kad: Connected</source>
         <translation>Kad: Conectado</translation>
     </message>
@@ -21988,7 +22211,7 @@ Post anyway?</source>
     </message>
     <message>
         <location line="+4"/>
-        <location line="+1804"/>
+        <location line="+1857"/>
         <source>Kad: Disconnected</source>
         <translation>Kad: Desconectado</translation>
     </message>
@@ -22095,14 +22318,14 @@ Actívelas en Opciones → ed3k → Hoster y vuelva a intentarlo.</translation>
         <translation>Características</translation>
     </message>
     <message>
-        <location line="-1372"/>
+        <location line="-1425"/>
         <location line="+7"/>
-        <location line="+1368"/>
+        <location line="+1421"/>
         <source>Version Check</source>
         <translation>Comprobar versión</translation>
     </message>
     <message>
-        <location line="-1482"/>
+        <location line="-1535"/>
         <source>Quit eMule Qt</source>
         <translation>Salir de eMule Qt</translation>
     </message>
@@ -22326,18 +22549,18 @@ Router: %6</translation>
     </message>
     <message>
         <location line="+53"/>
-        <location line="+1610"/>
+        <location line="+1663"/>
         <source>Up: %1</source>
         <translation>Subida: %1</translation>
     </message>
     <message>
-        <location line="-1609"/>
-        <location line="+1614"/>
+        <location line="-1662"/>
+        <location line="+1667"/>
         <source>Down: %1</source>
         <translation>Descarga: %1</translation>
     </message>
     <message>
-        <location line="-1568"/>
+        <location line="-1621"/>
         <source>Connected</source>
         <translation>Conectado</translation>
     </message>
@@ -22381,7 +22604,7 @@ El núcleo está desvinculado: sigue en ejecución con todas las descargas y sub
         <translation type="vanished">¿Seguro que quieres salir de eMule?</translation>
     </message>
     <message>
-        <location line="+41"/>
+        <location line="+42"/>
         <source>The eMule core stopped right after it was started.</source>
         <translation>El núcleo de eMule se detuvo justo después de iniciarse.</translation>
     </message>
@@ -22446,12 +22669,37 @@ El núcleo está desvinculado: sigue en ejecución con todas las descargas y sub
         <translation>Entrada de registro</translation>
     </message>
     <message>
-        <location line="+229"/>
+        <location line="+205"/>
+        <source>Newer Version in Use</source>
+        <translation>Versión más reciente en uso</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Other nodes on the ed3k network run eMule Qt %1 or newer. You are running %2, and there was no version check in the last %3 days.</source>
+        <translation>Otros nodos de la red ed3k usan eMule Qt %1 o posterior. Estás usando %2 y no se ha comprobado la versión en los últimos %3 días.</translation>
+    </message>
+    <message>
+        <location line="+6"/>
+        <source>Check for a new version now?</source>
+        <translation>¿Comprobar ahora si hay una versión nueva?</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Check Now</source>
+        <translation>Comprobar ahora</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Later</source>
+        <translation>Más tarde</translation>
+    </message>
+    <message>
+        <location line="+65"/>
         <source>eMule Log</source>
         <translation>Registro de eMule</translation>
     </message>
     <message>
-        <location line="+110"/>
+        <location line="+112"/>
         <source>Clipboard</source>
         <translation>Portapapeles</translation>
     </message>
@@ -22776,7 +23024,7 @@ Actívalo en Opciones → BitTorrent y vuelve a intentarlo.</translation>
         <translation>Enlace eD2K</translation>
     </message>
     <message>
-        <location line="-2266"/>
+        <location line="-2319"/>
         <source>Up: %1 (%2)</source>
         <translation>Subida: %1 (%2)</translation>
     </message>
@@ -22786,7 +23034,7 @@ Actívalo en Opciones → BitTorrent y vuelve a intentarlo.</translation>
         <translation>Descarga: %1 (%2)</translation>
     </message>
     <message>
-        <location line="+1770"/>
+        <location line="+1823"/>
         <source>ed3k folder added: %1</source>
         <translation>Carpeta ed3k añadida: %1</translation>
     </message>
@@ -24900,7 +25148,7 @@ Download it again?</source>
 <context>
     <name>eMule::OptionsDialog</name>
     <message>
-        <location filename="../src/gui/dialogs/OptionsDialog.cpp" line="+2486"/>
+        <location filename="../src/gui/dialogs/OptionsDialog.cpp" line="+2512"/>
         <source>Stop at minimum seeds:</source>
         <translation>Detener al alcanzar semillas mínimas:</translation>
     </message>
@@ -24910,37 +25158,37 @@ Download it again?</source>
         <translation>Dejar de sembrar un torrent cuando el tracker indique esta cantidad de otras semillas.</translation>
     </message>
     <message>
-        <location line="-6313"/>
+        <location line="-6347"/>
         <location line="+518"/>
         <source>Options</source>
         <translation>Opciones</translation>
     </message>
     <message>
         <location line="-437"/>
-        <location line="+2653"/>
+        <location line="+2661"/>
         <source>OK</source>
         <translation>Aceptar</translation>
     </message>
     <message>
-        <location line="-2652"/>
-        <location line="+2653"/>
+        <location line="-2660"/>
+        <location line="+2661"/>
         <source>Cancel</source>
         <translation>Cancelar</translation>
     </message>
     <message>
-        <location line="-2652"/>
-        <location line="+7148"/>
+        <location line="-2660"/>
+        <location line="+7182"/>
         <source>Apply</source>
         <translation>Aplicar</translation>
     </message>
     <message>
-        <location line="-7147"/>
+        <location line="-7181"/>
         <source>Help</source>
         <translation>Ayuda</translation>
     </message>
     <message>
         <location line="+323"/>
-        <location line="+2627"/>
+        <location line="+2635"/>
         <location line="+58"/>
         <location line="+6"/>
         <location line="+4"/>
@@ -24952,7 +25200,7 @@ Download it again?</source>
         <translation>Filtro IP</translation>
     </message>
     <message>
-        <location line="-2741"/>
+        <location line="-2749"/>
         <source>IP filter reloaded: %1 entries.</source>
         <translation>Filtro IP recargado: %1 entradas.</translation>
     </message>
@@ -24962,12 +25210,12 @@ Download it again?</source>
         <translation>Opciones -&gt; %1 -&gt; %2</translation>
     </message>
     <message>
-        <location line="+5943"/>
+        <location line="+5977"/>
         <source>Bandwidth</source>
         <translation>Ancho de banda</translation>
     </message>
     <message>
-        <location line="-5706"/>
+        <location line="-5739"/>
         <source>General options</source>
         <translation>Opciones generales</translation>
     </message>
@@ -24977,26 +25225,26 @@ Download it again?</source>
         <translation>Opciones avanzadas</translation>
     </message>
     <message>
-        <location line="-72"/>
-        <location line="+73"/>
-        <location line="+3115"/>
-        <location line="+3629"/>
+        <location line="-73"/>
+        <location line="+74"/>
+        <location line="+3122"/>
+        <location line="+3655"/>
         <source>Usenet</source>
         <translation>Usenet</translation>
     </message>
     <message>
-        <location line="-6600"/>
+        <location line="-6626"/>
         <source>User Name</source>
         <translation>Nombre de usuario</translation>
     </message>
     <message>
         <location line="+8"/>
-        <location line="+6996"/>
+        <location line="+7022"/>
         <source>Language</source>
         <translation>Idioma</translation>
     </message>
     <message>
-        <location line="-6993"/>
+        <location line="-7019"/>
         <source>System Default</source>
         <translation>Predeterminado del sistema</translation>
     </message>
@@ -25105,12 +25353,12 @@ Download it again?</source>
     <message>
         <location line="+8"/>
         <location line="+40"/>
-        <location line="+6882"/>
+        <location line="+6908"/>
         <source>Core</source>
         <translation>Núcleo</translation>
     </message>
     <message>
-        <location line="-6895"/>
+        <location line="-6921"/>
         <source>Address:</source>
         <translation>Dirección:</translation>
     </message>
@@ -25245,22 +25493,22 @@ Are you sure you want to continue?</source>
         <translation>Usar iconos originales de eMule</translation>
     </message>
     <message>
-        <location line="+9226"/>
+        <location line="+9259"/>
         <source>A database ships with each release. An optional free &lt;a href=&quot;https://www.maxmind.com/en/geolite2/signup&quot;&gt;MaxMind GeoLite2&lt;/a&gt; account keeps it current in between. This product includes GeoLite2 data created by MaxMind.</source>
         <translation>Cada versión incluye una base de datos. Una cuenta gratuita opcional de &lt;a href=&quot;https://www.maxmind.com/en/geolite2/signup&quot;&gt;MaxMind GeoLite2&lt;/a&gt; la mantiene actualizada entre versiones. Este producto incluye datos GeoLite2 creados por MaxMind.</translation>
     </message>
     <message>
-        <location line="-9173"/>
+        <location line="-9206"/>
         <source>Save CPU &amp;&amp; Memory Usage</source>
         <translation>Ahorrar CPU &amp;&amp; memoria</translation>
     </message>
     <message>
-        <location line="-700"/>
+        <location line="-707"/>
         <source>I2P</source>
         <translation>I2P</translation>
     </message>
     <message>
-        <location line="+535"/>
+        <location line="+542"/>
         <source>Download progress bar</source>
         <translation>Barra de progreso de descarga</translation>
     </message>
@@ -25311,7 +25559,7 @@ Are you sure you want to continue?</source>
     </message>
     <message>
         <location line="+2"/>
-        <location line="+4874"/>
+        <location line="+4900"/>
         <source>Torrents</source>
         <translation>Torrents</translation>
     </message>
@@ -25324,7 +25572,7 @@ Are you sure you want to continue?</source>
         <translation type="vanished">La columna ordenada antes desempata la actual: haga clic en Restante y luego en Estado para ordenar por estado y, dentro de cada estado, por tiempo restante</translation>
     </message>
     <message>
-        <location line="-4777"/>
+        <location line="-4803"/>
         <source>Disable Known Clients list</source>
         <translation>Desactivar lista de clientes conocidos</translation>
     </message>
@@ -25378,7 +25626,7 @@ Are you sure you want to continue?</source>
         <location line="+2034"/>
         <location line="+133"/>
         <location line="+319"/>
-        <location line="+1105"/>
+        <location line="+1131"/>
         <location line="+167"/>
         <location line="+1597"/>
         <location line="+333"/>
@@ -25387,7 +25635,7 @@ Are you sure you want to continue?</source>
         <translation>Activado</translation>
     </message>
     <message>
-        <location line="-5717"/>
+        <location line="-5743"/>
         <source>Reset</source>
         <translation>Restablecer</translation>
     </message>
@@ -25398,20 +25646,20 @@ Are you sure you want to continue?</source>
     </message>
     <message>
         <location line="+3"/>
-        <location line="+3821"/>
+        <location line="+3847"/>
         <source>Download</source>
         <translation>Descarga</translation>
     </message>
     <message>
-        <location line="-3818"/>
+        <location line="-3844"/>
         <location line="+6"/>
-        <location line="+4995"/>
+        <location line="+5021"/>
         <location line="+432"/>
         <source> KB/s</source>
         <translation> KB/s</translation>
     </message>
     <message>
-        <location line="-5430"/>
+        <location line="-5456"/>
         <source>Upload</source>
         <translation>Subida</translation>
     </message>
@@ -25442,18 +25690,18 @@ Are you sure you want to continue?</source>
     </message>
     <message>
         <location line="+29"/>
-        <location line="+4818"/>
+        <location line="+4844"/>
         <source>Client Port</source>
         <translation>Puerto de cliente</translation>
     </message>
     <message>
-        <location line="-4815"/>
-        <location line="+8925"/>
+        <location line="-4841"/>
+        <location line="+8958"/>
         <source>TCP</source>
         <translation>TCP</translation>
     </message>
     <message>
-        <location line="-8919"/>
+        <location line="-8952"/>
         <source>UDP</source>
         <translation>UDP</translation>
     </message>
@@ -25463,24 +25711,24 @@ Are you sure you want to continue?</source>
     </message>
     <message>
         <location line="+6"/>
-        <location line="+4823"/>
+        <location line="+4849"/>
         <source>Test Ports</source>
         <translation>Probar puertos</translation>
     </message>
     <message>
-        <location line="-4819"/>
-        <location line="+4827"/>
+        <location line="-4845"/>
+        <location line="+4853"/>
         <source>Open Router</source>
         <translation>Abrir router</translation>
     </message>
     <message>
-        <location line="-4826"/>
-        <location line="+4827"/>
+        <location line="-4852"/>
+        <location line="+4853"/>
         <source>Opens the web page of this computer&apos;s router, where ports are forwarded</source>
         <translation>Abre la página web del router de este equipo, donde se redirigen los puertos</translation>
     </message>
     <message>
-        <location line="-4823"/>
+        <location line="-4849"/>
         <source>Use UPnP to Setup Ports</source>
         <translation>Usar UPnP para configurar puertos</translation>
     </message>
@@ -25507,22 +25755,22 @@ Are you sure you want to continue?</source>
     <message>
         <location line="+4"/>
         <location line="+1893"/>
-        <location line="+6499"/>
+        <location line="+6531"/>
         <source>Any</source>
         <translation>Cualquiera</translation>
     </message>
     <message>
-        <location line="-8390"/>
+        <location line="-8422"/>
         <source>Use only this network interface, for example a VPN tunnel. Pick one from the list, or type an IP address or a subnet such as 10.64.0.0/10 (the interface holding an address in it). Connections through a proxy are not bound.</source>
         <translation>Usar solo esta interfaz de red, por ejemplo un túnel VPN. Elija una de la lista o escriba una dirección IP o una subred como 10.64.0.0/10 (la interfaz que tenga una dirección en ella). Las conexiones a través de un proxy no se vinculan.</translation>
     </message>
     <message>
-        <location line="+8287"/>
+        <location line="+8319"/>
         <source>While the selected interface is not available, all P2P, Usenet and update connections stay closed.</source>
         <translation>Mientras la interfaz seleccionada no esté disponible, todas las conexiones P2P, Usenet y de actualización permanecen cerradas.</translation>
     </message>
     <message>
-        <location line="-8273"/>
+        <location line="-8305"/>
         <source>Max. Sources/File</source>
         <translation>Máx. fuentes/archivo</translation>
     </message>
@@ -25541,12 +25789,12 @@ Are you sure you want to continue?</source>
     </message>
     <message>
         <location line="+6"/>
-        <location line="+4846"/>
+        <location line="+4872"/>
         <source>Connection Limits</source>
         <translation>Límites de conexión</translation>
     </message>
     <message>
-        <location line="-4844"/>
+        <location line="-4870"/>
         <source>Max. connections</source>
         <translation>Máx. conexiones</translation>
     </message>
@@ -25624,14 +25872,14 @@ Are you sure you want to continue?</source>
         <translation>Kad está desactivado: indica una URL o la comprobación no hará nada.</translation>
     </message>
     <message>
-        <location line="-1071"/>
-        <location line="+1149"/>
+        <location line="-1079"/>
+        <location line="+1157"/>
         <location line="+1681"/>
         <source>General</source>
         <translation>General</translation>
     </message>
     <message>
-        <location line="-2829"/>
+        <location line="-2837"/>
         <source>Display</source>
         <translation>Pantalla</translation>
     </message>
@@ -25652,11 +25900,12 @@ Are you sure you want to continue?</source>
     </message>
     <message>
         <location line="+1"/>
+        <location line="+23"/>
         <source>Security</source>
         <translation>Seguridad</translation>
     </message>
     <message>
-        <location line="+4"/>
+        <location line="-19"/>
         <source>IRC</source>
         <translation>IRC</translation>
     </message>
@@ -25673,12 +25922,12 @@ Are you sure you want to continue?</source>
     <message>
         <location line="+6"/>
         <location line="+4"/>
-        <location line="+20"/>
+        <location line="+21"/>
         <source>Extended</source>
         <translation>Extendido</translation>
     </message>
     <message>
-        <location line="-27"/>
+        <location line="-28"/>
         <source>Indexers/RSS</source>
         <translation>Indexadores/RSS</translation>
     </message>
@@ -25698,14 +25947,14 @@ Are you sure you want to continue?</source>
         <translation>Integraciones</translation>
     </message>
     <message>
-        <location line="+22"/>
+        <location line="+23"/>
         <source>Hoster Upload</source>
         <translation>Subida a alojadores</translation>
     </message>
     <message>
-        <location line="+294"/>
-        <source>When off, eMule Qt still checks once a week, but only tells you about an update that is required.</source>
-        <translation>Si está desactivado, eMule Qt sigue comprobando una vez por semana, pero solo avisa de una actualización obligatoria.</translation>
+        <location line="+301"/>
+        <source>When off, eMule Qt never checks by itself, not even for a required update. You can still check from the Tools menu.</source>
+        <translation>Si está desactivado, eMule Qt nunca comprueba por sí mismo, ni siquiera si hay una actualización obligatoria. Aún puedes comprobarlo desde el menú Herramientas.</translation>
     </message>
     <message>
         <location line="+103"/>
@@ -25862,13 +26111,13 @@ Funciona con SOCKS4a, SOCKS5 y proxys HTTP que permitan HTTPS (CONNECT).</transl
     <message>
         <location line="+7"/>
         <location line="+2053"/>
-        <location line="+1108"/>
+        <location line="+1134"/>
         <location line="+167"/>
         <source>Name:</source>
         <translation>Nombre:</translation>
     </message>
     <message>
-        <location line="-3324"/>
+        <location line="-3350"/>
         <location line="+832"/>
         <location line="+878"/>
         <location line="+19"/>
@@ -26024,13 +26273,13 @@ Funciona con SOCKS4a, SOCKS5 y proxys HTTP que permitan HTTPS (CONNECT).</transl
         <translation>Los archivos de las carpetas compartidas y de entrada cuyo nombre termina en uno de estos no se procesan ni se comparten, p. ej. descargas que otros programas aún no han terminado (&quot;.crdownload&quot;) o nombres sin extensión (&quot;SYNOINDEX_MEDIA_INFO&quot;). Una entrada que termina en / es un nombre de carpeta: esa carpeta y todo su contenido nunca se comparten, p. ej. carpetas de miniaturas y papelera del NAS (&quot;@eaDir/&quot;, &quot;#recycle/&quot;). Sepárelos con espacios o comas.</translation>
     </message>
     <message>
-        <location line="+8582"/>
+        <location line="+8615"/>
         <location line="+14"/>
         <source>Select Temporary Directory</source>
         <translation>Seleccionar directorio temporal</translation>
     </message>
     <message>
-        <location line="-8810"/>
+        <location line="-8843"/>
         <source>Shared Directories (Ctrl+Click includes subdirectories)</source>
         <translation>Directorios compartidos (Ctrl+Clic incluye subdirectorios)</translation>
     </message>
@@ -26323,8 +26572,8 @@ Cada regla reemplaza un patrón regex con una cadena de reemplazo.</translation>
         <translation>Nombre de usuario:</translation>
     </message>
     <message>
-        <location line="-2066"/>
-        <location line="+2179"/>
+        <location line="-2074"/>
+        <location line="+2187"/>
         <source>Server</source>
         <translation>Servidor</translation>
     </message>
@@ -26346,13 +26595,13 @@ Cada regla reemplaza un patrón regex con una cadena de reemplazo.</translation>
     <message>
         <location line="+4"/>
         <location line="+1044"/>
-        <location line="+1116"/>
+        <location line="+1142"/>
         <location line="+164"/>
         <source>Name</source>
         <translation>Nombre</translation>
     </message>
     <message>
-        <location line="-2322"/>
+        <location line="-2348"/>
         <source>Users</source>
         <translation>Usuarios</translation>
     </message>
@@ -26767,10 +27016,10 @@ A partir de entonces, todas las conexiones de Usenet pasan por el proxy, por lo 
         <translation>Guarda un registro local de los archivos que aparecieron en sus búsquedas y de los nombres que tenían, para que las búsquedas posteriores muestren lo que ya ha visto.</translation>
     </message>
     <message>
-        <location line="-1735"/>
+        <location line="-1743"/>
         <location line="+28"/>
-        <location line="+7"/>
-        <location line="+1999"/>
+        <location line="+8"/>
+        <location line="+2006"/>
         <source>Connection</source>
         <translation>Conexión</translation>
     </message>
@@ -26902,12 +27151,12 @@ A partir de entonces, todas las conexiones de Usenet pasan por el proxy, por lo 
     </message>
     <message>
         <location line="+15"/>
-        <location line="+3251"/>
+        <location line="+3277"/>
         <source>Auto</source>
         <translation>Auto</translation>
     </message>
     <message>
-        <location line="-3238"/>
+        <location line="-3264"/>
         <source>Select Color</source>
         <translation>Seleccionar color</translation>
     </message>
@@ -27122,14 +27371,14 @@ A partir de entonces, todas las conexiones de Usenet pasan por el proxy, por lo 
     </message>
     <message>
         <location line="-33"/>
-        <location line="+699"/>
+        <location line="+725"/>
         <location line="+274"/>
         <location line="+15"/>
         <source>News servers</source>
         <translation>Servidores de noticias</translation>
     </message>
     <message>
-        <location line="-982"/>
+        <location line="-1008"/>
         <source>Host</source>
         <translation>Host</translation>
     </message>
@@ -27221,13 +27470,13 @@ A partir de entonces, todas las conexiones de Usenet pasan por el proxy, por lo 
     <message>
         <location line="-847"/>
         <location line="+848"/>
-        <location line="+1094"/>
+        <location line="+1120"/>
         <location line="+188"/>
         <source> days</source>
         <translation> días</translation>
     </message>
     <message>
-        <location line="-1281"/>
+        <location line="-1307"/>
         <source>Retention:</source>
         <translation>Retención:</translation>
     </message>
@@ -27258,16 +27507,16 @@ A partir de entonces, todas las conexiones de Usenet pasan por el proxy, por lo 
         <translation>Estricta</translation>
     </message>
     <message>
-        <location line="-3342"/>
-        <location line="+71"/>
-        <location line="+4504"/>
+        <location line="-3350"/>
+        <location line="+72"/>
+        <location line="+4537"/>
         <location line="+2240"/>
-        <location line="+3024"/>
+        <location line="+3031"/>
         <source>BitTorrent</source>
         <translation>BitTorrent</translation>
     </message>
     <message>
-        <location line="-9195"/>
+        <location line="-9228"/>
         <source>Show download progress on the Dock icon</source>
         <translation>Mostrar el progreso de descarga en el icono del Dock</translation>
     </message>
@@ -27428,7 +27677,7 @@ A partir de entonces, todas las conexiones de Usenet pasan por el proxy, por lo 
     </message>
     <message>
         <location line="+1"/>
-        <location line="+2245"/>
+        <location line="+2271"/>
         <location line="+8"/>
         <location line="+5"/>
         <location line="+183"/>
@@ -27437,7 +27686,7 @@ A partir de entonces, todas las conexiones de Usenet pasan por el proxy, por lo 
         <translation>Sin límite</translation>
     </message>
     <message>
-        <location line="-2466"/>
+        <location line="-2492"/>
         <source>Allowance size:</source>
         <translation>Tamaño de la cuota:</translation>
     </message>
@@ -27493,19 +27742,19 @@ A partir de entonces, todas las conexiones de Usenet pasan por el proxy, por lo 
     </message>
     <message>
         <location line="+7"/>
-        <location line="+2377"/>
+        <location line="+2403"/>
         <source>Share of the download limit:</source>
         <translation>Parte del límite de descarga:</translation>
     </message>
     <message>
-        <location line="-2374"/>
+        <location line="-2400"/>
         <location line="+51"/>
-        <location line="+2315"/>
+        <location line="+2341"/>
         <source> %</source>
         <translation> %</translation>
     </message>
     <message>
-        <location line="-2364"/>
+        <location line="-2390"/>
         <source>How much of the global download limit Usenet may take while eD2K is also downloading. Whichever engine is idle lends its whole share to the other, so this only applies when both are busy.</source>
         <translation>Qué parte del límite global de descarga puede ocupar Usenet mientras eD2K también descarga. El motor que esté inactivo cede toda su parte al otro, así que esto solo se aplica cuando ambos están ocupados.</translation>
     </message>
@@ -27555,12 +27804,12 @@ La respuesta nunca es un veredicto. Nada de esto puede impedir que se obtenga un
     <message>
         <location line="-1777"/>
         <location line="+1781"/>
-        <location line="+1443"/>
+        <location line="+1469"/>
         <source>never</source>
         <translation>nunca</translation>
     </message>
     <message>
-        <location line="-4337"/>
+        <location line="-4363"/>
         <source>Show free disk space in status bar</source>
         <translation>Mostrar el espacio libre en disco en la barra de estado</translation>
     </message>
@@ -27790,12 +28039,12 @@ La ventana de detalles permite elegir los archivos en cualquier caso.</translati
     </message>
     <message>
         <location line="+4"/>
-        <location line="+6382"/>
+        <location line="+6415"/>
         <source>Off</source>
         <translation>Desactivado</translation>
     </message>
     <message>
-        <location line="-6380"/>
+        <location line="-6413"/>
         <source>A release posted only minutes ago may not have reached your provider yet, so its articles look missing. It waits in the queue until its newest post is this old, then downloads.</source>
         <translation>Una publicación de hace solo unos minutos puede no haber llegado aún a tu proveedor, por lo que sus artículos parecen faltar. Espera en la cola hasta que su envío más reciente tenga esta antigüedad y luego se descarga.</translation>
     </message>
@@ -27829,25 +28078,25 @@ PROPER, REPACK and REAL releases always pass.</source>
 Las publicaciones PROPER, REPACK y REAL siempre pasan.</translation>
     </message>
     <message>
-        <location line="+11"/>
+        <location line="+36"/>
         <location line="+55"/>
-        <location line="+1986"/>
+        <location line="+1987"/>
         <source>Watch folder</source>
         <translation>Carpeta vigilada</translation>
     </message>
     <message>
-        <location line="-2037"/>
+        <location line="-2038"/>
         <source>Any .nzb file left in this folder is queued and then moved into a _processed subfolder — or _failed, if it could not be read.</source>
         <translation>Todo archivo .nzb que se deje en esta carpeta se pone en cola y luego se mueve a una subcarpeta _processed — o _failed, si no se pudo leer.</translation>
     </message>
     <message>
         <location line="+8"/>
-        <location line="+2017"/>
+        <location line="+2018"/>
         <source>No folder is being watched</source>
         <translation>No se está vigilando ninguna carpeta</translation>
     </message>
     <message>
-        <location line="-2015"/>
+        <location line="-2016"/>
         <source>A file is only read once it has stopped changing, so a large .nzb still being copied in is left alone until it is complete.
 
 It cannot be inside your temp, incoming or configuration folders: the daemon writes there itself.</source>
@@ -27856,20 +28105,21 @@ It cannot be inside your temp, incoming or configuration folders: the daemon wri
 No puede estar dentro de sus carpetas temporal, de entrada o de configuración: el daemon escribe en ellas.</translation>
     </message>
     <message>
-        <location line="+5"/>
-        <location line="+1943"/>
+        <location line="-28"/>
+        <location line="+33"/>
+        <location line="+1944"/>
         <location line="+74"/>
         <source>Browse…</source>
         <translation>Examinar…</translation>
     </message>
     <message>
-        <location line="-2009"/>
-        <location line="+2068"/>
+        <location line="-2010"/>
+        <location line="+2069"/>
         <source>Desktop</source>
         <translation>Escritorio</translation>
     </message>
     <message>
-        <location line="-2064"/>
+        <location line="-2065"/>
         <source>Open .nzb files with eMule Qt</source>
         <translation>Abrir los archivos .nzb con eMule Qt</translation>
     </message>
@@ -28008,16 +28258,15 @@ Deje esto vacío para buscar en las ubicaciones habituales. Indíquela cuando eM
         <translation>Compartir descargas terminadas en eD2K y Kad</translation>
     </message>
     <message>
-        <location line="+2"/>
         <source>Finished Usenet downloads land in the incoming folder, which is always shared, and ed3k shares them too when it is on.
 
 With this off they stay out of the share, also the ones downloaded before.</source>
-        <translation>Las descargas de Usenet terminadas van a la carpeta de entrada, que siempre se comparte, y ed3k también las comparte cuando está activo.
+        <translation type="vanished">Las descargas de Usenet terminadas van a la carpeta de entrada, que siempre se comparte, y ed3k también las comparte cuando está activo.
 
 Con esto desactivado quedan fuera de lo compartido, también las descargadas antes.</translation>
     </message>
     <message>
-        <location line="+9"/>
+        <location line="+12"/>
         <source>Keep downloading</source>
         <translation>Seguir descargando</translation>
     </message>
@@ -28225,7 +28474,7 @@ No puede estar dentro de las carpetas temporal, de entrada o de configuración: 
         <translation>Los métodos de una red desactivada siguen ocultos.</translation>
     </message>
     <message>
-        <location line="+4171"/>
+        <location line="+4178"/>
         <source>Open Folder</source>
         <translation>Abrir carpeta</translation>
     </message>
@@ -28292,7 +28541,7 @@ No puede estar dentro de las carpetas temporal, de entrada o de configuración: 
         <translation type="vanished">Los indexadores de búsqueda responden a búsquedas por palabras clave y devuelven un NZB. Son independientes de sus servidores de noticias: en Usenet, el proveedor del que descarga y el servicio en el que busca son negocios distintos.</translation>
     </message>
     <message>
-        <location line="-5735"/>
+        <location line="-5742"/>
         <source>Detect per release</source>
         <translation>Detectar por publicación</translation>
     </message>
@@ -28312,7 +28561,7 @@ No puede estar dentro de las carpetas temporal, de entrada o de configuración: 
         <translation>Red:</translation>
     </message>
     <message>
-        <location line="+5314"/>
+        <location line="+5321"/>
         <source>No lookups behind a proxy: no flags for names</source>
         <translation>Sin resolución tras un proxy: sin banderas para nombres</translation>
     </message>
@@ -28407,7 +28656,7 @@ Auto sigue la capacidad de subida: 2 por debajo de 1 Mbit/s, 4 por debajo de 4 M
         </translation>
     </message>
     <message>
-        <location line="-5722"/>
+        <location line="-5729"/>
         <location line="+19"/>
         <location line="+443"/>
         <location line="+584"/>
@@ -28415,7 +28664,7 @@ Auto sigue la capacidad de subida: 2 por debajo de 1 Mbit/s, 4 por debajo de 4 M
         <translation>Indexadores</translation>
     </message>
     <message>
-        <location line="-4192"/>
+        <location line="-4218"/>
         <source>DNS through proxy:</source>
         <translation>DNS a través del proxy:</translation>
     </message>
@@ -28437,7 +28686,7 @@ Funciona con proxies SOCKS4a, SOCKS5 y HTTP que permitan HTTPS (CONNECT).</trans
         <translation type="vanished">Vista previa de una descarga sin terminar (eD2K, ed3k, fuentes web, BitTorrent, Usenet, archivos de vídeo y audio de alojamientos): al saltar el reproductor, las partes de ese punto se descargan primero y el reproductor las espera. Desactivado: el archivo se reproduce tal como está en el disco.</translation>
     </message>
     <message>
-        <location line="+3162"/>
+        <location line="+3188"/>
         <source>URL</source>
         <translation>URL</translation>
     </message>
@@ -28569,7 +28818,7 @@ Cada página es una llamada a la API que se descuenta de la cuota de su cuenta, 
         <translation>Canales</translation>
     </message>
     <message>
-        <location line="-5819"/>
+        <location line="-5853"/>
         <source>Search options</source>
         <translation>Buscar opciones</translation>
     </message>
@@ -28581,7 +28830,7 @@ Enter: next page, Esc: clear</source>
 Intro: página siguiente, Esc: borrar</translation>
     </message>
     <message>
-        <location line="+1168"/>
+        <location line="+1176"/>
         <source>Show icon in system tray</source>
         <translation>Mostrar icono en la bandeja del sistema</translation>
     </message>
@@ -28698,12 +28947,45 @@ Intro: página siguiente, Esc: borrar</translation>
         <translation>Desactivado: solo se pueden pulsar enlaces ed2k, ed3k y magnet. Abrir un enlace web revela tu dirección IP a su dueño</translation>
     </message>
     <message>
-        <location line="+1285"/>
+        <location line="+1310"/>
         <source>Claim .nzb files for this copy of eMule Qt, so double-clicking one queues it. The setting is for you alone and needs no administrator. Shown off when another program took them since: ticking it takes them back.</source>
         <translation>Asocia los archivos .nzb a esta copia de eMule Qt, de modo que un doble clic los pone en cola. El ajuste es solo para ti y no requiere administrador. Aparece desactivado si otro programa los ha tomado desde entonces: marcarlo los recupera.</translation>
     </message>
     <message>
-        <location line="+735"/>
+        <location line="-57"/>
+        <source>Leave empty to save Usenet downloads to the incoming folder. A category with a folder of its own still uses that one.
+
+This folder is shared like the incoming folder.</source>
+        <translation>Déjalo vacío para guardar las descargas de Usenet en la carpeta de entrada. Una categoría con carpeta propia sigue usando la suya.
+
+Esta carpeta se comparte igual que la carpeta de entrada.</translation>
+    </message>
+    <message>
+        <location line="-3273"/>
+        <source>Makes eMule Qt the default app for ed2k:// and ed3k: links and .emulecollection files. Turning it off hands them to another app that opens them, if there is one.</source>
+        <translation>Convierte eMule Qt en la aplicación predeterminada para los enlaces ed2k:// y ed3k: y los archivos .emulecollection. Al desactivarlo se pasan a otra aplicación que los abra, si existe.</translation>
+    </message>
+    <message>
+        <location line="+6"/>
+        <source>Makes eMule Qt the handler for ed2k:// and ed3k: links and .emulecollection files.</source>
+        <translation>Convierte eMule Qt en el gestor de los enlaces ed2k:// y ed3k: y los archivos .emulecollection.</translation>
+    </message>
+    <message>
+        <location line="+3277"/>
+        <source>Usenet download folder</source>
+        <translation>Carpeta de descargas de Usenet</translation>
+    </message>
+    <message>
+        <location line="+154"/>
+        <source>Finished Usenet downloads land in the incoming folder (or the Usenet download folder), which is always shared, and ed3k shares them too when it is on.
+
+With this off they stay out of the share, also the ones downloaded before.</source>
+        <translation>Las descargas de Usenet terminadas van a la carpeta de entrada (o a la carpeta de descargas de Usenet), que siempre se comparte, y ed3k también las comparte cuando está activado.
+
+Con esto desactivado quedan fuera de lo compartido, también las descargadas antes.</translation>
+    </message>
+    <message>
+        <location line="+629"/>
         <source>RSS feeds</source>
         <translation>Feeds RSS</translation>
     </message>
@@ -29311,7 +29593,7 @@ Auto sigue la capacidad de subida: 4 por debajo de 4 Mbit/s, 8 por debajo de 20 
         <translation>&quot;%1&quot; no es una URL de DNS sobre HTTPS (https://host/ruta). Se usa en su lugar la predeterminada %2.</translation>
     </message>
     <message>
-        <location line="+2046"/>
+        <location line="+2052"/>
         <source>This interface has no default route (split-tunnel VPN?): servers and peers outside its subnets are unreachable. Route all traffic through it, or choose another interface.</source>
         <translation>Esta interfaz no tiene ruta predeterminada (¿VPN con túnel dividido?): los servidores y pares fuera de sus subredes son inalcanzables. Enruta todo el tráfico por ella o elige otra interfaz.</translation>
     </message>
@@ -29331,7 +29613,7 @@ Auto sigue la capacidad de subida: 4 por debajo de 4 Mbit/s, 8 por debajo de 20 
         <translation>Base de datos: ninguna — pulse &quot;Actualizar ahora&quot; para descargarla</translation>
     </message>
     <message>
-        <location line="+323"/>
+        <location line="+324"/>
         <source>TCP/UDP</source>
         <translation>TCP/UDP</translation>
     </message>
@@ -29394,7 +29676,7 @@ Auto sigue la capacidad de subida: 4 por debajo de 4 Mbit/s, 8 por debajo de 20 
         <translation type="vanished">Se usa para TCP y UDP. Debe ser distinto de los puertos eD2K.</translation>
     </message>
     <message>
-        <location line="-4134"/>
+        <location line="-4141"/>
         <source>Listen port (TCP/UDP):</source>
         <translation>Puerto de escucha (TCP/UDP):</translation>
     </message>
@@ -29459,9 +29741,9 @@ Auto sigue la capacidad de subida: 4 por debajo de 4 Mbit/s, 8 por debajo de 20 
         <translation>Detener con ratio de compartición:</translation>
     </message>
     <message>
-        <location line="-3921"/>
+        <location line="-3947"/>
         <location line="+1817"/>
-        <location line="+2108"/>
+        <location line="+2134"/>
         <source> min</source>
         <translation> min</translation>
     </message>
@@ -29471,12 +29753,14 @@ Auto sigue la capacidad de subida: 4 por debajo de 4 Mbit/s, 8 por debajo de 20 
         <translation>Detener tras sembrar durante:</translation>
     </message>
     <message>
-        <location line="-128"/>
+        <location line="-2108"/>
+        <location line="+1980"/>
         <source>Download folder</source>
         <translation>Carpeta de descarga</translation>
     </message>
     <message>
-        <location line="+5"/>
+        <location line="-1975"/>
+        <location line="+1980"/>
         <source>Incoming folder</source>
         <translation>Carpeta de entrantes</translation>
     </message>
@@ -29538,12 +29822,12 @@ Auto sigue la capacidad de subida: 4 por debajo de 4 Mbit/s, 8 por debajo de 20 
         <translation>Las descargas siempre se comprueban y registran. Los archivos compartidos se comprueban de nuevo en cada inicio.</translation>
     </message>
     <message>
-        <location line="+2206"/>
+        <location line="+2209"/>
         <source>Could not update the file associations: %1</source>
         <translation>No se pudieron actualizar las asociaciones de archivos: %1</translation>
     </message>
     <message>
-        <location line="+1142"/>
+        <location line="+1145"/>
         <location line="+16"/>
         <location line="+6"/>
         <location line="+3"/>
@@ -29588,7 +29872,7 @@ Se sigue compartiendo con el known.met actual hasta que termine el rehasheo.
         </translation>
     </message>
     <message>
-        <location line="+194"/>
+        <location line="+195"/>
         <source>UDP is disabled in the config file (udpPort: 0)</source>
         <translation>UDP está desactivado en el archivo de configuración (udpPort: 0)</translation>
     </message>
@@ -29622,8 +29906,8 @@ Busca la «puerta de enlace predeterminada» en la configuración de red de este
         <translation type="vanished">Abrir página del router</translation>
     </message>
     <message>
-        <location line="-9809"/>
-        <location line="+9668"/>
+        <location line="-9850"/>
+        <location line="+9709"/>
         <location line="+105"/>
         <source>Directories</source>
         <translation>Directorios</translation>
@@ -29694,7 +29978,7 @@ Create it?</source>
 %1</translation>
     </message>
     <message>
-        <location line="-3836"/>
+        <location line="-3843"/>
         <source>Disabled</source>
         <translation>Desactivado</translation>
     </message>
@@ -29719,7 +30003,7 @@ Create it?</source>
         <translation>El cambio de tamaño de fuente se aplicará después de reiniciar la aplicación.</translation>
     </message>
     <message>
-        <location line="+1341"/>
+        <location line="+1344"/>
         <source>specialdlp loaded, DLP v%1</source>
         <translation>specialdlp cargado, DLP v%1</translation>
     </message>
@@ -29729,7 +30013,7 @@ Create it?</source>
         <translation>Biblioteca specialdlp no encontrada, las comprobaciones están inactivas</translation>
     </message>
     <message>
-        <location line="+905"/>
+        <location line="+908"/>
         <source>Automatic</source>
         <translation>Automático</translation>
     </message>
@@ -29743,7 +30027,7 @@ Create it?</source>
         <translation type="vanished">Aceptar enlaces eD2K automáticamente solo durante la ejecución</translation>
     </message>
     <message>
-        <location line="-3609"/>
+        <location line="-3615"/>
         <source>Use credit system (reward uploaders)</source>
         <translation>Usar sistema de créditos (recompensar a los que comparten)</translation>
     </message>
@@ -29766,12 +30050,12 @@ Create it?</source>
         <translation>Filtrar IPs LAN de servidores y clientes</translation>
     </message>
     <message>
-        <location line="-5353"/>
+        <location line="-5379"/>
         <source>Show more controls (advanced mode controls)</source>
         <translation>Mostrar más controles (controles de modo avanzado)</translation>
     </message>
     <message>
-        <location line="-646"/>
+        <location line="-653"/>
         <location line="+67"/>
         <source>ed3k</source>
         <translation>ed3k</translation>
@@ -29788,12 +30072,12 @@ Create it?</source>
     </message>
     <message>
         <location line="-3"/>
-        <location line="+598"/>
+        <location line="+605"/>
         <source>Hoster</source>
         <translation>Alojamiento</translation>
     </message>
     <message>
-        <location line="-594"/>
+        <location line="-601"/>
         <source>Filters</source>
         <translation>Filtros</translation>
     </message>
@@ -29802,22 +30086,20 @@ Create it?</source>
         <translation type="vanished">Venta</translation>
     </message>
     <message>
-        <location line="+254"/>
+        <location line="+261"/>
         <source>Open eD2K and ed3k links with eMule Qt</source>
         <translation>Abrir enlaces eD2K y ed3k con eMule Qt</translation>
     </message>
     <message>
-        <location line="+2"/>
         <source>Makes eMule Qt the default app for ed2k:// and ed3k: links. Turning it off hands them to another app that opens them, if there is one.</source>
-        <translation>Convierte eMule Qt en la aplicación predeterminada para los enlaces ed2k:// y ed3k:. Al desactivarlo se pasan a otra aplicación que los abra, si existe.</translation>
+        <translation type="vanished">Convierte eMule Qt en la aplicación predeterminada para los enlaces ed2k:// y ed3k:. Al desactivarlo se pasan a otra aplicación que los abra, si existe.</translation>
     </message>
     <message>
-        <location line="+6"/>
         <source>Makes eMule Qt the handler for ed2k:// and ed3k: links.</source>
-        <translation>Convierte eMule Qt en el gestor de los enlaces ed2k:// y ed3k:.</translation>
+        <translation type="vanished">Convierte eMule Qt en el gestor de los enlaces ed2k:// y ed3k:.</translation>
     </message>
     <message>
-        <location line="+9"/>
+        <location line="+17"/>
         <source>Add clicked links without asking</source>
         <translation>Añadir enlaces pulsados sin preguntar</translation>
     </message>
@@ -29939,7 +30221,7 @@ RAR y 7z requieren 7-Zip o unrar instalados; ZIP no.</translation>
         <translation>Solo si el núcleo se ejecuta en este equipo. Si no, un clic muestra la ventana de Transferencias.</translation>
     </message>
     <message>
-        <location line="+2745"/>
+        <location line="+2771"/>
         <source>Which download category this feed&apos;s matches go into. The category decides the folder they finish in, and it is resolved when a release completes — so repointing the category moves what is still running with it.
 
 Torrents from a torznab indexer go to the BitTorrent download folder instead.</source>
@@ -30133,8 +30415,8 @@ También recuerda para qué archivos está activado el PowerShare automático.</
         <translation>Escritura segura de archivos .met/.dat</translation>
     </message>
     <message>
-        <location line="-4139"/>
-        <location line="+4143"/>
+        <location line="-4165"/>
+        <location line="+4169"/>
         <location line="+15"/>
         <source>Never</source>
         <translation>Nunca</translation>
@@ -30365,8 +30647,8 @@ Reinicie eMule para que todas las conexiones usen la nueva configuración de pro
 Las conexiones a los servidores de noticias cambian de inmediato.</translation>
     </message>
     <message>
-        <location line="-7194"/>
-        <location line="+7829"/>
+        <location line="-7228"/>
+        <location line="+7866"/>
         <source>Web Interface</source>
         <translation>Interfaz web</translation>
     </message>
@@ -30385,7 +30667,7 @@ Las conexiones a los servidores de noticias cambian de inmediato.</translation>
         <translation type="vanished">No se pudo actualizar la asociación de archivos .nzb: %1</translation>
     </message>
     <message>
-        <location line="+858"/>
+        <location line="+861"/>
         <source>Port forwarding: %1</source>
         <translation>Redirección de puertos: %1</translation>
     </message>
@@ -30439,20 +30721,20 @@ Las conexiones a los servidores de noticias cambian de inmediato.</translation>
         <translation>Restablecer valores predeterminados</translation>
     </message>
     <message>
-        <location line="-9132"/>
+        <location line="-9164"/>
         <location line="+30"/>
         <location line="+763"/>
         <location line="+2057"/>
-        <location line="+1108"/>
+        <location line="+1134"/>
         <location line="+169"/>
         <location line="+1948"/>
         <location line="+406"/>
-        <location line="+2649"/>
+        <location line="+2655"/>
         <source>Remove</source>
         <translation>Eliminar</translation>
     </message>
     <message>
-        <location line="+643"/>
+        <location line="+644"/>
         <source>Remove %1</source>
         <translation>Quitar %1</translation>
     </message>
@@ -30461,7 +30743,7 @@ Las conexiones a los servidores de noticias cambian de inmediato.</translation>
         <translation type="vanished">Vista previa de una descarga sin terminar (eD2K, ed3k, fuentes web, BitTorrent): cuando el reproductor salta, las partes de ese punto se descargan primero y el reproductor las espera. Desactivado: el archivo se reproduce tal como está en el disco. Las vistas previas de Usenet y de alojamientos siempre descargan lo que lee el reproductor.</translation>
     </message>
     <message>
-        <location line="-8255"/>
+        <location line="-8288"/>
         <source>New eMule Qt version detected</source>
         <translation>Se ha detectado una nueva versión de eMule Qt</translation>
     </message>
@@ -30471,7 +30753,7 @@ Las conexiones a los servidores de noticias cambian de inmediato.</translation>
         <translation>Actualizar desde URL: (formato filter.dat o PeerGuardian, se aceptan .gz/.zip)</translation>
     </message>
     <message>
-        <location line="+2658"/>
+        <location line="+2684"/>
         <source>%1 queued on the last check; %2 releases remembered, %3 listed.</source>
         <translation>%1 en cola en la última comprobación; %2 lanzamientos recordados, %3 listados.</translation>
     </message>
@@ -30561,14 +30843,14 @@ Las conexiones a los servidores de noticias cambian de inmediato.</translation>
         <translation>Duración solicitada:</translation>
     </message>
     <message>
-        <location line="-2923"/>
-        <location line="+1005"/>
+        <location line="-2949"/>
+        <location line="+1031"/>
         <location line="+1922"/>
         <source> s</source>
         <translation> s</translation>
     </message>
     <message>
-        <location line="-5764"/>
+        <location line="-5790"/>
         <source>Downloads that are receiving data, and the sources sending it, are drawn in bold. A source listed under another file (A4AF) is bold too while it transfers. The connected server and the selected category tab are bold as well.</source>
         <translation>Las descargas que reciben datos y las fuentes que los envían se muestran en negrita. Una fuente listada bajo otro archivo (A4AF) también aparece en negrita mientras transfiere. El servidor conectado y la pestaña de categoría seleccionada también se muestran en negrita.</translation>
     </message>
@@ -30628,7 +30910,7 @@ Ajústelo algo por debajo de su plan. La cifra se mide aquí, por lo que queda u
         <translation type="vanished">Compartir todos los torrents, incluidos los de trackers privados (ALT)</translation>
     </message>
     <message>
-        <location line="+2222"/>
+        <location line="+2248"/>
         <source>Queue</source>
         <translation>Cola</translation>
     </message>
@@ -30836,12 +31118,12 @@ Ajústelo algo por debajo de su plan. La cifra se mide aquí, por lo que queda u
         <translation>Nueva planificación</translation>
     </message>
     <message>
-        <location line="-5075"/>
+        <location line="-5101"/>
         <location line="+1754"/>
-        <location line="+1108"/>
+        <location line="+1134"/>
         <location line="+169"/>
         <location line="+2289"/>
-        <location line="+2709"/>
+        <location line="+2715"/>
         <source>Add</source>
         <translation>Añadir</translation>
     </message>
@@ -30854,7 +31136,7 @@ Ajústelo algo por debajo de su plan. La cifra se mide aquí, por lo que queda u
         <translation type="vanished">Introducir valor:</translation>
     </message>
     <message>
-        <location line="-2652"/>
+        <location line="-2658"/>
         <source>Edit Value</source>
         <translation>Editar valor</translation>
     </message>
@@ -30864,8 +31146,8 @@ Ajústelo algo por debajo de su plan. La cifra se mide aquí, por lo que queda u
         <translation>La página de opciones %1 aún no está implementada.</translation>
     </message>
     <message>
-        <location line="-6981"/>
-        <location line="+7199"/>
+        <location line="-7015"/>
+        <location line="+7233"/>
         <location line="+7"/>
         <source>Proxy</source>
         <translation>Proxy</translation>
@@ -31322,13 +31604,13 @@ La(s) palabra(s) clave usada(s) en una búsqueda en Kad debe(n) tener un mínimo
         <location line="+1357"/>
         <location line="+21"/>
         <location line="+673"/>
-        <location line="+1725"/>
+        <location line="+1732"/>
         <location line="+0"/>
         <source>Download</source>
         <translation>Descarga</translation>
     </message>
     <message>
-        <location line="-3758"/>
+        <location line="-3765"/>
         <source>Close All Searches</source>
         <translation>Cerrar todas las búsquedas</translation>
     </message>
@@ -31490,7 +31772,7 @@ La(s) palabra(s) clave usada(s) en una búsqueda en Kad debe(n) tener un mínimo
         <translation>Códec:</translation>
     </message>
     <message>
-        <location line="+3360"/>
+        <location line="+3367"/>
         <source>ed3k download added: %1</source>
         <translation>Descarga ed3k añadida: %1</translation>
     </message>
@@ -31504,7 +31786,7 @@ La(s) palabra(s) clave usada(s) en una búsqueda en Kad debe(n) tener un mínimo
         <translation type="vanished">Tasa mín. [kbps]:</translation>
     </message>
     <message>
-        <location line="-3353"/>
+        <location line="-3360"/>
         <source>Min. Length [s]:</source>
         <translation>Duración mín. [s]:</translation>
     </message>
@@ -31720,13 +32002,13 @@ La(s) palabra(s) clave usada(s) en una búsqueda en Kad debe(n) tener un mínimo
     </message>
     <message>
         <location line="-81"/>
-        <location line="+2398"/>
+        <location line="+2405"/>
         <source>%1 (%2)</source>
         <translation>%1 (%2)</translation>
     </message>
     <message>
-        <location line="-2398"/>
-        <location line="+2398"/>
+        <location line="-2405"/>
+        <location line="+2405"/>
         <source>Paused</source>
         <translation>En pausa</translation>
     </message>
@@ -31739,7 +32021,7 @@ La(s) palabra(s) clave usada(s) en una búsqueda en Kad debe(n) tener un mínimo
         <translation type="vanished">Descargar torrent</translation>
     </message>
     <message>
-        <location line="-2536"/>
+        <location line="-2543"/>
         <location line="+163"/>
         <source>Copy Magnet Link</source>
         <translation>Copiar enlace magnet</translation>
@@ -32001,7 +32283,7 @@ La(s) palabra(s) clave usada(s) en una búsqueda en Kad debe(n) tener un mínimo
         <translation>Todas</translation>
     </message>
     <message>
-        <location line="+91"/>
+        <location line="+98"/>
         <source>Search &quot;%1&quot;: no file matches every keyword - showing related folder content.</source>
         <translation>Búsqueda &quot;%1&quot;: ningún archivo contiene todas las palabras - se muestra el contenido de carpeta relacionado.</translation>
     </message>
@@ -32083,7 +32365,7 @@ La(s) palabra(s) clave usada(s) en una búsqueda en Kad debe(n) tener un mínimo
         <translation>Mostrar filas ocultas por listas de filtros</translation>
     </message>
     <message>
-        <location line="-2091"/>
+        <location line="-2098"/>
         <location line="+15"/>
         <location line="+10"/>
         <source>Mark as Spam</source>
@@ -32134,7 +32416,7 @@ La(s) palabra(s) clave usada(s) en una búsqueda en Kad debe(n) tener un mínimo
 <context>
     <name>eMule::SearchResultsModel</name>
     <message>
-        <location filename="../src/gui/controls/SearchResultsModel.cpp" line="+48"/>
+        <location filename="../src/gui/controls/SearchResultsModel.cpp" line="+50"/>
         <source>Fake</source>
         <translation>Falso</translation>
     </message>
@@ -32199,7 +32481,7 @@ La(s) palabra(s) clave usada(s) en una búsqueda en Kad debe(n) tener un mínimo
         <translation>Sí</translation>
     </message>
     <message numerus="yes">
-        <location line="+285"/>
+        <location line="+306"/>
         <source>%1 (%n file(s), %2)</source>
         <translation>
             <numerusform>%1 (%n archivo, %2)</numerusform>
@@ -32312,7 +32594,7 @@ La(s) palabra(s) clave usada(s) en una búsqueda en Kad debe(n) tener un mínimo
         <translation>Carpeta local</translation>
     </message>
     <message numerus="yes">
-        <location line="+398"/>
+        <location line="+433"/>
         <source>%1 (%n source(s))</source>
         <translation>
             <numerusform>%1 (%n fuente)</numerusform>
@@ -33039,30 +33321,30 @@ Carpeta:	%13</translation>
 <context>
     <name>eMule::SharedFilesPanel</name>
     <message>
-        <location filename="../src/gui/panels/SharedFilesPanel.cpp" line="+947"/>
+        <location filename="../src/gui/panels/SharedFilesPanel.cpp" line="+949"/>
         <source>Shared Files (0)</source>
         <translation>Archivos compartidos (0)</translation>
     </message>
     <message>
-        <location line="-406"/>
+        <location line="-407"/>
         <source>Open File</source>
         <translation>Abrir archivo</translation>
     </message>
     <message>
         <location line="+13"/>
-        <location line="+1892"/>
-        <location line="+664"/>
+        <location line="+1893"/>
+        <location line="+668"/>
         <source>Open Folder</source>
         <translation>Abrir carpeta</translation>
     </message>
     <message>
-        <location line="-2544"/>
+        <location line="-2548"/>
         <source>Rename...</source>
         <translation>Renombrar...</translation>
     </message>
     <message>
         <location line="+227"/>
-        <location line="+2359"/>
+        <location line="+2363"/>
         <source>Copy eD2K Links</source>
         <translation>Copiar enlaces eD2K</translation>
     </message>
@@ -33075,13 +33357,13 @@ Carpeta:	%13</translation>
         <translation type="vanished">Nuevo nombre de archivo:</translation>
     </message>
     <message>
-        <location line="-2567"/>
-        <location line="+2529"/>
+        <location line="-2571"/>
+        <location line="+2533"/>
         <source>Delete From Disk</source>
         <translation>Eliminar del disco</translation>
     </message>
     <message>
-        <location line="-1228"/>
+        <location line="-1232"/>
         <source>Delete File</source>
         <translation>Eliminar archivo</translation>
     </message>
@@ -33111,31 +33393,31 @@ El archivo permanecerá en el disco.</translation>
     </message>
     <message>
         <location line="-1315"/>
-        <location line="+2509"/>
+        <location line="+2513"/>
         <source>Priority (Upload)</source>
         <translation>Prioridad (Subida)</translation>
     </message>
     <message>
-        <location line="-2494"/>
-        <location line="+2511"/>
+        <location line="-2498"/>
+        <location line="+2515"/>
         <source>Very Low</source>
         <translation>Muy baja</translation>
     </message>
     <message>
-        <location line="-2510"/>
-        <location line="+2511"/>
+        <location line="-2514"/>
+        <location line="+2515"/>
         <source>Low</source>
         <translation>Baja</translation>
     </message>
     <message>
-        <location line="-2510"/>
-        <location line="+2511"/>
+        <location line="-2514"/>
+        <location line="+2515"/>
         <source>Normal</source>
         <translation>Normal</translation>
     </message>
     <message>
-        <location line="-2510"/>
-        <location line="+2511"/>
+        <location line="-2514"/>
+        <location line="+2515"/>
         <source>High</source>
         <translation>Alta</translation>
     </message>
@@ -33144,19 +33426,19 @@ El archivo permanecerá en el disco.</translation>
         <translation type="vanished">Muy alta</translation>
     </message>
     <message>
-        <location line="-2508"/>
-        <location line="+2510"/>
+        <location line="-2512"/>
+        <location line="+2514"/>
         <source>Auto</source>
         <translation>Auto</translation>
     </message>
     <message>
-        <location line="-2468"/>
-        <location line="+2794"/>
+        <location line="-2472"/>
+        <location line="+2798"/>
         <source>Share as ed3k Folder...</source>
         <translation>Compartir como carpeta ed3k...</translation>
     </message>
     <message>
-        <location line="-2779"/>
+        <location line="-2783"/>
         <source>Collection</source>
         <translation>Colección</translation>
     </message>
@@ -33193,24 +33475,24 @@ El archivo permanecerá en el disco.</translation>
     </message>
     <message>
         <location line="+19"/>
-        <location line="+2370"/>
+        <location line="+2374"/>
         <source>Details...</source>
         <translation>Detalles...</translation>
     </message>
     <message>
-        <location line="-2363"/>
-        <location line="+2366"/>
+        <location line="-2367"/>
+        <location line="+2370"/>
         <source>Comments...</source>
         <translation>Comentarios...</translation>
     </message>
     <message>
-        <location line="-2350"/>
-        <location line="+2356"/>
+        <location line="-2354"/>
+        <location line="+2360"/>
         <source>eD2K Links...</source>
         <translation>Enlaces eD2K...</translation>
     </message>
     <message>
-        <location line="-2287"/>
+        <location line="-2291"/>
         <source>Find...</source>
         <translation>Buscar...</translation>
     </message>
@@ -33349,13 +33631,13 @@ El archivo permanecerá en el disco.</translation>
     </message>
     <message>
         <location line="+22"/>
-        <location line="+675"/>
+        <location line="+679"/>
         <source>Unshare Directory</source>
         <translation>Dejar de compartir el directorio</translation>
     </message>
     <message>
-        <location line="-666"/>
-        <location line="+675"/>
+        <location line="-670"/>
+        <location line="+679"/>
         <source>Unshare with Subdirectories</source>
         <translation>Dejar de compartir con subdirectorios</translation>
     </message>
@@ -33364,12 +33646,12 @@ El archivo permanecerá en el disco.</translation>
         <translation type="vanished">Publicar como set ed3k...</translation>
     </message>
     <message>
-        <location line="-564"/>
+        <location line="-567"/>
         <source>Open File not available — web server is not running or stream token not received.</source>
         <translation>Abrir archivo no disponible — el servidor web no está en ejecución o no se recibió el token de transmisión.</translation>
     </message>
     <message>
-        <location line="-1174"/>
+        <location line="-1175"/>
         <source>Content</source>
         <translation>Contenido</translation>
     </message>
@@ -33384,18 +33666,18 @@ El archivo permanecerá en el disco.</translation>
         <translation>Copiar</translation>
     </message>
     <message>
-        <location line="-1082"/>
+        <location line="-1083"/>
         <source>All</source>
         <translation>Todas</translation>
     </message>
     <message>
-        <location line="+167"/>
+        <location line="+168"/>
         <source>Mass Rename...</source>
         <translation>Renombrado masivo...</translation>
     </message>
     <message>
         <location line="+57"/>
-        <location line="+2511"/>
+        <location line="+2515"/>
         <source>Release</source>
         <translation>Publicación</translation>
     </message>
@@ -33404,7 +33686,7 @@ El archivo permanecerá en el disco.</translation>
         <translation type="vanished">Crear set ed3k...</translation>
     </message>
     <message>
-        <location line="-737"/>
+        <location line="-741"/>
         <source>Publish New Version...</source>
         <translation>Publicar nueva versión...</translation>
     </message>
@@ -33421,7 +33703,7 @@ El archivo permanecerá en el disco.</translation>
     <message>
         <location line="+21"/>
         <location line="+1673"/>
-        <location line="+681"/>
+        <location line="+685"/>
         <source>Create Torrent...</source>
         <translation>Crear torrent...</translation>
     </message>
@@ -33441,7 +33723,7 @@ El archivo permanecerá en el disco.</translation>
         <translation>Quita el torrent de la lista de torrents y deja de sembrarlo. Los archivos permanecen en el disco y en Archivos compartidos.</translation>
     </message>
     <message>
-        <location line="-2619"/>
+        <location line="-2623"/>
         <source>Add To IRC Clipboard</source>
         <translation>Añadir al portapapeles de IRC</translation>
     </message>
@@ -33501,12 +33783,12 @@ El archivo permanecerá en el disco.</translation>
     </message>
     <message>
         <location line="+6"/>
-        <location line="+2543"/>
+        <location line="+2547"/>
         <source>Hashing</source>
         <translation>Calculando hash</translation>
     </message>
     <message>
-        <location line="-2162"/>
+        <location line="-2166"/>
         <source>Basic Options</source>
         <translation>Opciones básicas</translation>
     </message>
@@ -33645,7 +33927,7 @@ Los archivos permanecerán en el disco.</numerusform>
         <translation>Añadir recurso UNC...</translation>
     </message>
     <message numerus="yes">
-        <location line="+825"/>
+        <location line="+829"/>
         <source>Share %n file(s) under the anonymous ed3k key from now on?
 
 They are unpublished under the node key first; what the network stored of them there runs out. Other nodes may still remember that this node had them.</source>
@@ -33781,7 +34063,7 @@ Se publicarán con la dirección de este nodo: cualquiera puede ver que este nod
 <context>
     <name>eMule::SharedHashingView</name>
     <message>
-        <location filename="../src/gui/panels/SharedHashingView.cpp" line="+77"/>
+        <location filename="../src/gui/panels/SharedHashingView.cpp" line="+78"/>
         <source>Hashing</source>
         <translation>Calculando hash</translation>
     </message>
@@ -33836,7 +34118,7 @@ Se publicarán con la dirección de este nodo: cualquiera puede ver que este nod
         <translation>Abrir carpeta</translation>
     </message>
     <message>
-        <location line="+4"/>
+        <location line="+5"/>
         <source>Copy File Name</source>
         <translation>Copiar nombre de archivo</translation>
     </message>
@@ -38275,12 +38557,12 @@ Deja todos sin marcar para un torrent privado; usa abajo la URL del tracker priv
     </message>
     <message>
         <location line="+1"/>
-        <location line="+262"/>
+        <location line="+263"/>
         <source>Completed</source>
         <translation>Completado</translation>
     </message>
     <message>
-        <location line="-261"/>
+        <location line="-262"/>
         <source>Seeding</source>
         <translation>Sembrando</translation>
     </message>
@@ -38301,8 +38583,8 @@ Deja todos sin marcar para un torrent privado; usa abajo la URL del tracker priv
     </message>
     <message>
         <location line="+1"/>
-        <location filename="../src/gui/panels/HosterPanel.cpp" line="-604"/>
-        <location line="+37"/>
+        <location filename="../src/gui/panels/HosterPanel.cpp" line="-613"/>
+        <location line="+38"/>
         <source>Moving</source>
         <translation>Moviendo</translation>
     </message>
@@ -38317,7 +38599,7 @@ Deja todos sin marcar para un torrent privado; usa abajo la URL del tracker priv
         <translation>Esperando</translation>
     </message>
     <message>
-        <location line="+219"/>
+        <location line="+220"/>
         <source>Private torrent (no DHT, PEX or LSD)</source>
         <translation>Torrent privado (sin DHT, PEX ni LSD)</translation>
     </message>
@@ -38378,8 +38660,12 @@ Deja todos sin marcar para un torrent privado; usa abajo la URL del tracker priv
     </message>
     <message>
         <location line="+1"/>
+        <source>Remaining</source>
+        <translation>Restante</translation>
+    </message>
+    <message>
         <source>Remaining Time</source>
-        <translation>Tiempo restante</translation>
+        <translation type="vanished">Tiempo restante</translation>
     </message>
     <message>
         <location line="+1"/>
@@ -38407,7 +38693,7 @@ Deja todos sin marcar para un torrent privado; usa abajo la URL del tracker priv
         <translation>Redes</translation>
     </message>
     <message>
-        <location line="+365"/>
+        <location line="+368"/>
         <source>%1 (#%2)</source>
         <translation>%1 (#%2)</translation>
     </message>
@@ -38415,7 +38701,7 @@ Deja todos sin marcar para un torrent privado; usa abajo la URL del tracker priv
 <context>
     <name>eMule::TorrentListsPane</name>
     <message>
-        <location filename="../src/gui/controls/TorrentListsPane.cpp" line="+111"/>
+        <location filename="../src/gui/controls/TorrentListsPane.cpp" line="+115"/>
         <source>Tracker</source>
         <translation>Tracker</translation>
     </message>
@@ -38445,7 +38731,7 @@ Deja todos sin marcar para un torrent privado; usa abajo la URL del tracker priv
         <translation>Entrantes</translation>
     </message>
     <message>
-        <location filename="../src/gui/controls/TorrentListModel.cpp" line="-604"/>
+        <location filename="../src/gui/controls/TorrentListModel.cpp" line="-608"/>
         <source>Skip</source>
         <translation>Omitir</translation>
     </message>
@@ -38516,13 +38802,13 @@ Deja todos sin marcar para un torrent privado; usa abajo la URL del tracker priv
     </message>
     <message>
         <location line="+1"/>
-        <location line="+111"/>
-        <location line="+146"/>
+        <location line="+113"/>
+        <location line="+148"/>
         <source>Encrypted connection</source>
         <translation>Conexión cifrada</translation>
     </message>
     <message>
-        <location line="-256"/>
+        <location line="-260"/>
         <source>Connected through a holepunch</source>
         <translation>Conectado mediante perforación NAT (holepunch)</translation>
     </message>
@@ -38548,12 +38834,12 @@ Deja todos sin marcar para un torrent privado; usa abajo la URL del tracker priv
     </message>
     <message>
         <location line="+41"/>
-        <location line="+104"/>
+        <location line="+107"/>
         <source>Select a torrent to see its peers, trackers and files.</source>
         <translation>Seleccione un torrent para ver sus pares, trackers y archivos.</translation>
     </message>
     <message>
-        <location line="-42"/>
+        <location line="-43"/>
         <source>Up</source>
         <translation>Subida</translation>
     </message>
@@ -38569,12 +38855,12 @@ Deja todos sin marcar para un torrent privado; usa abajo la URL del tracker priv
     </message>
     <message>
         <location line="+0"/>
-        <location line="+55"/>
+        <location line="+56"/>
         <source>Status</source>
         <translation>Estado</translation>
     </message>
     <message>
-        <location line="-55"/>
+        <location line="-56"/>
         <source>Address</source>
         <translation>Dirección</translation>
     </message>
@@ -38585,12 +38871,12 @@ Deja todos sin marcar para un torrent privado; usa abajo la URL del tracker priv
     </message>
     <message>
         <location line="+0"/>
-        <location line="+55"/>
+        <location line="+56"/>
         <source>Downloaded</source>
         <translation>Descargado</translation>
     </message>
     <message>
-        <location line="-55"/>
+        <location line="-56"/>
         <source>Uploaded</source>
         <translation>Subido</translation>
     </message>
@@ -38601,12 +38887,12 @@ Deja todos sin marcar para un torrent privado; usa abajo la URL del tracker priv
     </message>
     <message>
         <location line="+13"/>
-        <location line="+42"/>
+        <location line="+43"/>
         <source>Peers</source>
         <translation>Pares</translation>
     </message>
     <message>
-        <location line="-40"/>
+        <location line="-41"/>
         <source>Trackers</source>
         <translation>Trackers</translation>
     </message>
@@ -38627,18 +38913,18 @@ Deja todos sin marcar para un torrent privado; usa abajo la URL del tracker priv
     </message>
     <message>
         <location line="+0"/>
-        <location line="+443"/>
+        <location line="+451"/>
         <source>Download</source>
         <translation>Descarga</translation>
     </message>
     <message>
-        <location line="-443"/>
-        <location line="+434"/>
+        <location line="-451"/>
+        <location line="+442"/>
         <source>Priority</source>
         <translation>Prioridad</translation>
     </message>
     <message>
-        <location line="-433"/>
+        <location line="-441"/>
         <source>Availability</source>
         <translation>Disponibilidad</translation>
     </message>
@@ -38648,7 +38934,7 @@ Deja todos sin marcar para un torrent privado; usa abajo la URL del tracker priv
         <translation>Proporción de las piezas del archivo que tienen los pares conectados</translation>
     </message>
     <message>
-        <location line="+11"/>
+        <location line="+12"/>
         <source>Files</source>
         <translation>Archivos</translation>
     </message>
@@ -38693,7 +38979,7 @@ Deja todos sin marcar para un torrent privado; usa abajo la URL del tracker priv
         <translation>Mostrar trackers de respaldo</translation>
     </message>
     <message>
-        <location line="+18"/>
+        <location line="+19"/>
         <source>This torrent is no longer in the list.</source>
         <translation>Este torrent ya no está en la lista.</translation>
     </message>
@@ -38754,7 +39040,7 @@ Deja todos sin marcar para un torrent privado; usa abajo la URL del tracker priv
         <translation>Trackers (%1)</translation>
     </message>
     <message>
-        <location line="+106"/>
+        <location line="+112"/>
         <source>Files (%1)</source>
         <translation>Archivos (%1)</translation>
     </message>
@@ -38966,7 +39252,7 @@ Deja todos sin marcar para un torrent privado; usa abajo la URL del tracker priv
 <context>
     <name>eMule::TorrentPanel</name>
     <message>
-        <location filename="../src/gui/panels/TorrentPanel.cpp" line="+149"/>
+        <location filename="../src/gui/panels/TorrentPanel.cpp" line="+151"/>
         <source>Torrent download completed: %1</source>
         <translation>Descarga de torrent completada: %1</translation>
     </message>
@@ -38988,12 +39274,12 @@ Deja todos sin marcar para un torrent privado; usa abajo la URL del tracker priv
         <location line="+11"/>
         <location line="+14"/>
         <location line="+11"/>
-        <location line="+884"/>
+        <location line="+892"/>
         <source>Not connected to the eMule core.</source>
         <translation>No hay conexión con el núcleo de eMule.</translation>
     </message>
     <message>
-        <location line="-990"/>
+        <location line="-998"/>
         <location line="+116"/>
         <source>Cannot read %1.</source>
         <translation>No se puede leer %1.</translation>
@@ -39018,7 +39304,7 @@ Deja todos sin marcar para un torrent privado; usa abajo la URL del tracker priv
         <translation>Archivos torrent (*.torrent);;Todos los archivos (*)</translation>
     </message>
     <message>
-        <location line="+122"/>
+        <location line="+124"/>
         <source>Add Torrent…</source>
         <translation>Añadir torrent…</translation>
     </message>
@@ -39074,12 +39360,12 @@ Deja todos sin marcar para un torrent privado; usa abajo la URL del tracker priv
     </message>
     <message>
         <location line="+2"/>
-        <location line="+363"/>
+        <location line="+366"/>
         <source>Preview</source>
         <translation>Vista previa</translation>
     </message>
     <message>
-        <location line="-361"/>
+        <location line="-364"/>
         <source>Copy Magnet Link</source>
         <translation>Copiar enlace magnet</translation>
     </message>
@@ -39137,7 +39423,7 @@ Deja todos sin marcar para un torrent privado; usa abajo la URL del tracker priv
         <translation>Guardado en el equipo del núcleo: %1</translation>
     </message>
     <message>
-        <location line="+51"/>
+        <location line="+54"/>
         <source>Preview not available — web server is not running or stream token not received.</source>
         <translation>Vista previa no disponible — el servidor web no está en ejecución o no se recibió el token de transmisión.</translation>
     </message>
@@ -39146,7 +39432,7 @@ Deja todos sin marcar para un torrent privado; usa abajo la URL del tracker priv
         <translation type="vanished">Error al ejecutar: %1 %2</translation>
     </message>
     <message>
-        <location line="+17"/>
+        <location line="+20"/>
         <source>Could not read the trackers.</source>
         <translation>No se pudieron leer los trackers.</translation>
     </message>
@@ -39288,7 +39574,7 @@ Deja todos sin marcar para un torrent privado; usa abajo la URL del tracker priv
 <context>
     <name>eMule::TransferPanel</name>
     <message>
-        <location filename="../src/gui/panels/TransferPanel.cpp" line="+897"/>
+        <location filename="../src/gui/panels/TransferPanel.cpp" line="+900"/>
         <source>Downloads</source>
         <translation>Descargas</translation>
     </message>
@@ -39302,80 +39588,80 @@ Deja todos sin marcar para un torrent privado; usa abajo la URL del tracker priv
     </message>
     <message>
         <location line="-405"/>
-        <location line="+2540"/>
+        <location line="+2574"/>
         <location line="+265"/>
         <source>Low</source>
         <translation>Baja</translation>
     </message>
     <message>
-        <location line="-2804"/>
-        <location line="+2539"/>
+        <location line="-2838"/>
+        <location line="+2573"/>
         <location line="+266"/>
         <source>Normal</source>
         <translation>Normal</translation>
     </message>
     <message>
-        <location line="-2804"/>
-        <location line="+2538"/>
+        <location line="-2838"/>
+        <location line="+2572"/>
         <location line="+267"/>
         <source>High</source>
         <translation>Alta</translation>
     </message>
     <message>
-        <location line="-2801"/>
-        <location line="+2805"/>
+        <location line="-2835"/>
+        <location line="+2839"/>
         <source>Very Low</source>
         <translation>Muy baja</translation>
     </message>
     <message>
-        <location line="-2803"/>
-        <location line="+2805"/>
+        <location line="-2837"/>
+        <location line="+2839"/>
         <source>Very High</source>
         <translation>Muy alta</translation>
     </message>
     <message>
-        <location line="-2803"/>
-        <location line="+2806"/>
+        <location line="-2837"/>
+        <location line="+2840"/>
         <source>Auto</source>
         <translation>Auto</translation>
     </message>
     <message>
-        <location line="-2780"/>
+        <location line="-2814"/>
         <location line="+331"/>
         <location line="+38"/>
         <location line="+570"/>
-        <location line="+1579"/>
+        <location line="+1613"/>
         <source>Pause</source>
         <translation>Pausa</translation>
     </message>
     <message>
-        <location line="-2509"/>
+        <location line="-2543"/>
         <location line="+322"/>
         <location line="+614"/>
-        <location line="+1575"/>
+        <location line="+1609"/>
         <source>Stop</source>
         <translation>Detener</translation>
     </message>
     <message>
-        <location line="-2502"/>
+        <location line="-2536"/>
         <location line="+313"/>
         <location line="+38"/>
         <location line="+582"/>
-        <location line="+1571"/>
+        <location line="+1605"/>
         <source>Resume</source>
         <translation>Reanudar</translation>
     </message>
     <message>
-        <location line="-2191"/>
+        <location line="-2225"/>
         <location line="+38"/>
         <location line="+588"/>
-        <location line="+1567"/>
+        <location line="+1601"/>
         <location line="+4"/>
         <source>Cancel</source>
         <translation>Cancelar</translation>
     </message>
     <message>
-        <location line="-2460"/>
+        <location line="-2494"/>
         <location line="+265"/>
         <location line="+23"/>
         <source>Preview with</source>
@@ -39398,14 +39684,14 @@ Deja todos sin marcar para un torrent privado; usa abajo la URL del tracker priv
     </message>
     <message>
         <location line="+0"/>
-        <location line="+1837"/>
+        <location line="+1855"/>
         <location line="+1"/>
         <location line="+10"/>
         <source>Import parts to file...</source>
         <translation>Importar partes al archivo...</translation>
     </message>
     <message>
-        <location line="-1843"/>
+        <location line="-1861"/>
         <location line="+201"/>
         <location line="+20"/>
         <source>Mass Rename...</source>
@@ -39425,19 +39711,19 @@ Deja todos sin marcar para un torrent privado; usa abajo la URL del tracker priv
     </message>
     <message>
         <location line="+3"/>
-        <location line="+1727"/>
-        <location line="+1556"/>
+        <location line="+1745"/>
+        <location line="+1572"/>
         <source>Source Limit...</source>
         <translation>Límite de fuentes...</translation>
     </message>
     <message>
-        <location line="-3280"/>
-        <location line="+3276"/>
+        <location line="-3314"/>
+        <location line="+3310"/>
         <source>Swap All A4AF Sources to This File</source>
         <translation>Pasar todas las fuentes A4AF a este archivo</translation>
     </message>
     <message>
-        <location line="-3274"/>
+        <location line="-3308"/>
         <source>cannot swap sources.</source>
         <translation>no se pueden cambiar las fuentes.</translation>
     </message>
@@ -39550,12 +39836,12 @@ Las fuentes verán la dirección de este nodo; se pierden los puestos en cola.</
         <translation>No se pudo pausar «%1»: %2</translation>
     </message>
     <message>
-        <location line="+194"/>
+        <location line="+200"/>
         <source>Failed to execute: %1 %2</source>
         <translation>Error al ejecutar: %1 %2</translation>
     </message>
     <message>
-        <location line="+53"/>
+        <location line="+65"/>
         <source>Please enter the new source limit for the selected file(s)!
 (set to 0 to use global setting)</source>
         <translation>Introduzca el nuevo límite de fuentes para los archivos seleccionados.
@@ -39582,7 +39868,7 @@ Las fuentes verán la dirección de este nodo; se pierden los puestos en cola.</
         <translation>Ruta del archivo en la máquina del núcleo:</translation>
     </message>
     <message>
-        <location line="+455"/>
+        <location line="+459"/>
         <source>Forwarding (ed3k)</source>
         <translation>Reenvío (ed3k)</translation>
     </message>
@@ -39592,7 +39878,19 @@ Las fuentes verán la dirección de este nodo; se pierden los puestos en cola.</
         <translation>Reenvío (%1)</translation>
     </message>
     <message>
-        <location line="+97"/>
+        <location line="+34"/>
+        <source>The upload is far below its limit. Reachable clients are those we can connect to, or ask to connect to us, when a slot is free. The others get a slot when they contact us again.
+With no reachable client waiting, the speed depends only on what the clients already uploading take.</source>
+        <translation>La subida está muy por debajo de su límite. Los clientes accesibles son aquellos a los que podemos conectar, o pedir que se conecten, cuando hay un slot libre. Los demás reciben un slot cuando vuelven a contactar con nosotros.
+Si no espera ningún cliente accesible, la velocidad depende solo de lo que tomen los clientes a los que ya subimos.</translation>
+    </message>
+    <message>
+        <location line="+10"/>
+        <source>(%1 reachable)</source>
+        <translation>(%1 accesibles)</translation>
+    </message>
+    <message>
+        <location line="+65"/>
         <source>Download In Alphabetical Order</source>
         <translation>Descargar en orden alfabético</translation>
     </message>
@@ -39607,8 +39905,8 @@ Las fuentes verán la dirección de este nodo; se pierden los puestos en cola.</
         <translation>Copiar enlace de la carpeta ed3k</translation>
     </message>
     <message>
-        <location line="-2260"/>
-        <location line="+1661"/>
+        <location line="-2294"/>
+        <location line="+1695"/>
         <location line="+152"/>
         <source>Copy ed3k Node ID</source>
         <translation>Copiar Node ID de ed3k</translation>
@@ -39719,30 +40017,30 @@ Las fuentes verán la dirección de este nodo; se pierden los puestos en cola.</
         <translation type="vanished">Nombre de archivo:</translation>
     </message>
     <message>
-        <location line="-3273"/>
+        <location line="-3307"/>
         <location line="+282"/>
         <location line="+631"/>
-        <location line="+836"/>
+        <location line="+837"/>
         <source>Open File</source>
         <translation>Abrir archivo</translation>
     </message>
     <message>
-        <location line="-1740"/>
+        <location line="-1741"/>
         <location line="+2"/>
         <location line="+271"/>
         <location line="+23"/>
         <location line="+622"/>
-        <location line="+886"/>
+        <location line="+892"/>
         <source>Preview</source>
         <translation>Vista previa</translation>
     </message>
     <message>
-        <location line="-1763"/>
+        <location line="-1769"/>
         <location line="+231"/>
         <location line="+24"/>
         <location line="+14"/>
         <location line="+800"/>
-        <location line="+1661"/>
+        <location line="+1695"/>
         <location line="+18"/>
         <location line="+134"/>
         <location line="+16"/>
@@ -39750,7 +40048,7 @@ Las fuentes verán la dirección de este nodo; se pierden los puestos en cola.</
         <translation>Detalles...</translation>
     </message>
     <message>
-        <location line="-2889"/>
+        <location line="-2923"/>
         <location line="+222"/>
         <location line="+24"/>
         <source>Comments...</source>
@@ -39770,16 +40068,16 @@ Las fuentes verán la dirección de este nodo; se pierden los puestos en cola.</
         <translation>Enlaces eD2K...</translation>
     </message>
     <message>
-        <location line="+3173"/>
+        <location line="+3207"/>
         <source>Paste eD2K Links</source>
         <translation>Pegar enlaces eD2K</translation>
     </message>
     <message>
-        <location line="-3130"/>
+        <location line="-3164"/>
         <location line="+69"/>
         <location line="+36"/>
         <location line="+807"/>
-        <location line="+1643"/>
+        <location line="+1677"/>
         <location line="+17"/>
         <location line="+116"/>
         <location line="+101"/>
@@ -39787,7 +40085,7 @@ Las fuentes verán la dirección de este nodo; se pierden los puestos en cola.</
         <translation>Buscar...</translation>
     </message>
     <message>
-        <location line="-2781"/>
+        <location line="-2815"/>
         <location line="+64"/>
         <location line="+10"/>
         <location line="+10"/>
@@ -39819,7 +40117,7 @@ Las fuentes verán la dirección de este nodo; se pierden los puestos en cola.</
         <translation type="vanished">Todos</translation>
     </message>
     <message>
-        <location line="+1411"/>
+        <location line="+1433"/>
         <source>Uploading</source>
         <translation>Subiendo</translation>
     </message>
@@ -39839,7 +40137,7 @@ Las fuentes verán la dirección de este nodo; se pierden los puestos en cola.</
         <translation>Clientes conocidos</translation>
     </message>
     <message>
-        <location line="-1547"/>
+        <location line="-1569"/>
         <source>Clients on queue:   0</source>
         <translation>Clientes en cola:   0</translation>
     </message>
@@ -39851,12 +40149,12 @@ Las fuentes verán la dirección de este nodo; se pierden los puestos en cola.</
     </message>
     <message>
         <location line="-83"/>
-        <location line="+1568"/>
+        <location line="+1602"/>
         <source>Priority</source>
         <translation>Prioridad</translation>
     </message>
     <message>
-        <location line="-2453"/>
+        <location line="-2487"/>
         <location line="+321"/>
         <location line="+601"/>
         <source>Open Folder</source>
@@ -39888,18 +40186,18 @@ Las fuentes verán la dirección de este nodo; se pierden los puestos en cola.</
         <translation>Buscar</translation>
     </message>
     <message>
-        <location line="+798"/>
+        <location line="+804"/>
         <location line="+24"/>
         <source>Preview not available — web server is not running or stream token not received.</source>
         <translation>Vista previa no disponible — el servidor web no está en ejecución o no se recibió el token de transmisión.</translation>
     </message>
     <message>
-        <location line="+162"/>
+        <location line="+175"/>
         <source>Open File not available — web server is not running or stream token not received.</source>
         <translation>Abrir archivo no disponible — el servidor web no está en ejecución o no se recibió el token de transmisión.</translation>
     </message>
     <message>
-        <location line="+426"/>
+        <location line="+429"/>
         <location line="+7"/>
         <source>Downloads (%1)</source>
         <translation>Descargas (%1)</translation>
@@ -39925,7 +40223,7 @@ Las fuentes verán la dirección de este nodo; se pierden los puestos en cola.</
         <translation>Clientes conocidos (%1)</translation>
     </message>
     <message>
-        <location line="+29"/>
+        <location line="+44"/>
         <source>Clients on queue:   %1</source>
         <translation>Clientes en cola:   %1</translation>
     </message>
@@ -39938,7 +40236,7 @@ Las fuentes verán la dirección de este nodo; se pierden los puestos en cola.</
         <translation type="vanished">Categoría</translation>
     </message>
     <message>
-        <location line="+53"/>
+        <location line="+50"/>
         <source>Are you sure you want to cancel every download in &quot;%1&quot;?</source>
         <translation>¿Seguro que desea cancelar todas las descargas de «%1»?</translation>
     </message>
@@ -40284,7 +40582,7 @@ Las fuentes verán la dirección de este nodo; se pierden los puestos en cola.</
         <translation>«%1» no se ha publicado por sí solo.</translation>
     </message>
     <message>
-        <location line="+14"/>
+        <location line="+15"/>
         <source>&quot;%1&quot; is outside the core&apos;s Incoming folder and cannot be opened from here.</source>
         <translation>«%1» está fuera de la carpeta de entrada del núcleo y no se puede abrir desde aquí.</translation>
     </message>
@@ -40374,7 +40672,7 @@ Las fuentes verán la dirección de este nodo; se pierden los puestos en cola.</
         <translation>Contenido del archivo...</translation>
     </message>
     <message>
-        <location line="+21"/>
+        <location line="+29"/>
         <source>Archive Preview</source>
         <translation>Vista previa del archivo comprimido</translation>
     </message>
@@ -40402,16 +40700,16 @@ Las fuentes verán la dirección de este nodo; se pierden los puestos en cola.</
 <context>
     <name>eMule::UsenetPanel</name>
     <message>
-        <location filename="../src/gui/panels/UsenetPanel.cpp" line="+179"/>
+        <location filename="../src/gui/panels/UsenetPanel.cpp" line="+181"/>
         <location line="+7"/>
         <location line="+44"/>
-        <location line="+553"/>
+        <location line="+555"/>
         <location line="+15"/>
         <source>Add NZB</source>
         <translation>Añadir NZB</translation>
     </message>
     <message>
-        <location line="-618"/>
+        <location line="-620"/>
         <location line="+50"/>
         <location line="+62"/>
         <source>Not connected to the eMule core.</source>
@@ -40419,12 +40717,12 @@ Las fuentes verán la dirección de este nodo; se pierden los puestos en cola.</
     </message>
     <message>
         <location line="-105"/>
-        <location line="+611"/>
+        <location line="+613"/>
         <source>Cannot read %1.</source>
         <translation>No se puede leer %1.</translation>
     </message>
     <message>
-        <location line="-507"/>
+        <location line="-509"/>
         <source>Add NZB from URL</source>
         <translation>Añadir NZB desde URL</translation>
     </message>
@@ -40435,18 +40733,18 @@ Las fuentes verán la dirección de este nodo; se pierden los puestos en cola.</
     </message>
     <message>
         <location line="+3"/>
-        <location line="+1091"/>
+        <location line="+1112"/>
         <source>Pause</source>
         <translation>Pausa</translation>
     </message>
     <message>
-        <location line="-1087"/>
-        <location line="+1090"/>
+        <location line="-1108"/>
+        <location line="+1111"/>
         <source>Resume</source>
         <translation>Reanudar</translation>
     </message>
     <message>
-        <location line="-1088"/>
+        <location line="-1109"/>
         <source>Remove</source>
         <translation>Eliminar</translation>
     </message>
@@ -40457,12 +40755,12 @@ Las fuentes verán la dirección de este nodo; se pierden los puestos en cola.</
     </message>
     <message>
         <location line="+6"/>
-        <location line="+1039"/>
+        <location line="+1060"/>
         <source>Pause All</source>
         <translation>Pausar todo</translation>
     </message>
     <message>
-        <location line="-1032"/>
+        <location line="-1053"/>
         <source>Add NZB from URL…</source>
         <translation>Añadir NZB desde URL…</translation>
     </message>
@@ -40524,7 +40822,7 @@ Las fuentes verán la dirección de este nodo; se pierden los puestos en cola.</
         <translation>Abrir archivo</translation>
     </message>
     <message>
-        <location line="+21"/>
+        <location line="+23"/>
         <source>Open Folder</source>
         <translation>Abrir carpeta</translation>
     </message>
@@ -40570,13 +40868,13 @@ Las fuentes verán la dirección de este nodo; se pierden los puestos en cola.</
         <translation>No se pudo establecer la contraseña.</translation>
     </message>
     <message>
-        <location line="-395"/>
-        <location line="+439"/>
+        <location line="-397"/>
+        <location line="+441"/>
         <source>Remove Downloads</source>
         <translation>Quitar descargas</translation>
     </message>
     <message>
-        <location line="-557"/>
+        <location line="-559"/>
         <source>Archive Preview</source>
         <translation>Vista previa del archivo comprimido</translation>
     </message>
@@ -40589,7 +40887,7 @@ Las fuentes verán la dirección de este nodo; se pierden los puestos en cola.</
         </translation>
     </message>
     <message numerus="yes">
-        <location line="+367"/>
+        <location line="+369"/>
         <source>Archive password for %n selected download(s):</source>
         <translation>
             <numerusform>Contraseña del archivo para %n descarga seleccionada:</numerusform>
@@ -40613,13 +40911,13 @@ Las fuentes verán la dirección de este nodo; se pierden los puestos en cola.</
         </translation>
     </message>
     <message>
-        <location line="+63"/>
+        <location line="+67"/>
         <location line="+82"/>
         <source>Nothing has completed yet for &quot;%1&quot;.</source>
         <translation>Aún no se ha completado nada de «%1».</translation>
     </message>
     <message>
-        <location line="+107"/>
+        <location line="+114"/>
         <location line="+41"/>
         <source>Nothing here can be previewed yet.</source>
         <translation>Todavía no hay nada que se pueda previsualizar.</translation>
@@ -40630,7 +40928,7 @@ Las fuentes verán la dirección de este nodo; se pierden los puestos en cola.</
         <translation>La vista previa no está disponible — el servidor web del daemon no está en ejecución.</translation>
     </message>
     <message>
-        <location line="+64"/>
+        <location line="+72"/>
         <source>No Usenet downloads. Use &quot;Add NZB…&quot; to queue one.</source>
         <translation>No hay descargas de Usenet. Use «Añadir NZB…» para poner una en cola.</translation>
     </message>
@@ -40738,7 +41036,7 @@ La red que esté inactiva cede su parte a la otra.</translation>
         </translation>
     </message>
     <message>
-        <location line="+84"/>
+        <location line="+88"/>
         <source>Not checked.</source>
         <translation>No comprobado.</translation>
     </message>
@@ -41153,21 +41451,21 @@ Esta publicación tiene una contraseña establecida.</translation>
         <translation>Dirección</translation>
     </message>
     <message>
-        <location filename="../src/core/webserver/WebServer.cpp" line="-4738"/>
-        <location line="+4536"/>
+        <location filename="../src/core/webserver/WebServer.cpp" line="-4809"/>
+        <location line="+4609"/>
         <location line="+49"/>
         <location line="+10"/>
         <source>Session expired — log in again</source>
         <translation>Sesión caducada — vuelva a iniciar sesión</translation>
     </message>
     <message>
-        <location line="-4591"/>
+        <location line="-4664"/>
         <location filename="../src/core/webserver/WebTemplateStrings.h" line="+83"/>
         <source>Guests cannot add downloads</source>
         <translation>Los invitados no pueden añadir descargas</translation>
     </message>
     <message>
-        <location line="+916"/>
+        <location line="+917"/>
         <source>Looking for comments on Kad</source>
         <translation>Buscando comentarios en Kad</translation>
     </message>
@@ -41182,13 +41480,14 @@ Esta publicación tiene una contraseña establecida.</translation>
         <translation>Tiene comentarios</translation>
     </message>
     <message>
-        <location line="+594"/>
+        <location line="+603"/>
+        <location line="+2"/>
         <location line="+1"/>
         <source>Incoming</source>
         <translation>Entrantes</translation>
     </message>
     <message>
-        <location line="+24"/>
+        <location line="+27"/>
         <source>Nothing has finished downloading yet.</source>
         <translation>Todavía no ha terminado ninguna descarga.</translation>
     </message>
@@ -41198,7 +41497,7 @@ Esta publicación tiene una contraseña establecida.</translation>
         <translation>Modificado</translation>
     </message>
     <message>
-        <location line="+40"/>
+        <location line="+39"/>
         <location filename="../src/core/webserver/WebTemplateStrings.h" line="-24"/>
         <source>Download</source>
         <translation>Descarga</translation>
@@ -41267,9 +41566,9 @@ Esta publicación tiene una contraseña establecida.</translation>
         <translation>Error al iniciar sesión</translation>
     </message>
     <message numerus="yes">
-        <location line="+294"/>
-        <location line="+1284"/>
-        <location filename="../src/core/webserver/WebServerUi.cpp" line="+609"/>
+        <location line="+297"/>
+        <location line="+1313"/>
+        <location filename="../src/core/webserver/WebServerUi.cpp" line="+625"/>
         <source>%n download(s) added</source>
         <translation>
             <numerusform>%n descarga añadida</numerusform>
@@ -41281,20 +41580,20 @@ Esta publicación tiene una contraseña establecida.</translation>
         <translation type="vanished">No conectado — no se pudo enviar la búsqueda.</translation>
     </message>
     <message>
-        <location line="-1239"/>
+        <location line="-1262"/>
         <source>Not sent yet — the search is waiting (%1) and starts by itself.</source>
         <translation>Aún no enviada — la búsqueda está en espera (%1) y se inicia sola.</translation>
     </message>
     <message>
         <location line="+27"/>
-        <location filename="../src/core/webserver/WebServerUi.cpp" line="-200"/>
-        <location line="+599"/>
+        <location filename="../src/core/webserver/WebServerUi.cpp" line="-216"/>
+        <location line="+622"/>
         <source>Nothing was saved: a value is missing or out of range.</source>
         <translation>No se guardó nada: falta un valor o está fuera de rango.</translation>
     </message>
     <message>
         <location line="+17"/>
-        <location filename="../src/core/webserver/WebServerUi.cpp" line="-583"/>
+        <location filename="../src/core/webserver/WebServerUi.cpp" line="-606"/>
         <source>Not saved: %1</source>
         <translation>No guardado: %1</translation>
     </message>
@@ -41322,32 +41621,32 @@ Esta publicación tiene una contraseña establecida.</translation>
     </message>
     <message>
         <location line="+15"/>
-        <location line="+2699"/>
+        <location line="+2750"/>
         <source>Web Control Panel</source>
         <translation>Panel de control web</translation>
     </message>
     <message>
-        <location line="-2691"/>
-        <location line="+828"/>
+        <location line="-2742"/>
+        <location line="+835"/>
         <location filename="../src/core/webserver/WebServerUi.cpp" line="-104"/>
         <source>Not connected</source>
         <translation>No conectado</translation>
     </message>
     <message>
-        <location line="-827"/>
+        <location line="-834"/>
         <source>Blocked: network interface not available</source>
         <translation>Bloqueado: interfaz de red no disponible</translation>
     </message>
     <message>
-        <location line="+334"/>
-        <location line="+487"/>
-        <location filename="../src/core/webserver/WebServerUi.cpp" line="+481"/>
+        <location line="+340"/>
+        <location line="+488"/>
+        <location filename="../src/core/webserver/WebServerUi.cpp" line="+504"/>
         <source>Connected</source>
         <translation>Conectado</translation>
     </message>
     <message>
-        <location line="-487"/>
-        <location line="+372"/>
+        <location line="-488"/>
+        <location line="+373"/>
         <source>Disconnected</source>
         <translation>Desconectado</translation>
     </message>
@@ -41417,7 +41716,7 @@ Esta publicación tiene una contraseña establecida.</translation>
     </message>
     <message>
         <location line="+33"/>
-        <location filename="../src/core/webserver/WebServerUi.cpp" line="-171"/>
+        <location filename="../src/core/webserver/WebServerUi.cpp" line="-178"/>
         <source>Running</source>
         <translation>En ejecución</translation>
     </message>
@@ -41430,44 +41729,44 @@ Esta publicación tiene una contraseña establecida.</translation>
         <location line="+44"/>
         <location line="+45"/>
         <location line="+20"/>
-        <location line="+593"/>
-        <location line="+1229"/>
+        <location line="+609"/>
+        <location line="+1257"/>
         <source>Queued</source>
         <translation>En cola</translation>
     </message>
     <message>
-        <location line="-1883"/>
+        <location line="-1927"/>
         <location line="+43"/>
-        <location line="+612"/>
-        <location line="+1227"/>
-        <location filename="../src/core/webserver/WebServerUi.cpp" line="-518"/>
+        <location line="+628"/>
+        <location line="+1255"/>
+        <location filename="../src/core/webserver/WebServerUi.cpp" line="-534"/>
         <location line="+135"/>
         <source>Downloading</source>
         <translation>Descargando</translation>
     </message>
     <message>
-        <location line="-1888"/>
+        <location line="-1932"/>
         <location line="+9"/>
         <location line="+42"/>
-        <location line="+611"/>
+        <location line="+627"/>
         <location filename="../src/core/webserver/WebServerUi.cpp" line="-134"/>
         <location line="+135"/>
         <source>Paused</source>
         <translation>En pausa</translation>
     </message>
     <message>
-        <location line="-610"/>
-        <location line="+611"/>
-        <location line="+1059"/>
-        <location line="+165"/>
+        <location line="-626"/>
+        <location line="+627"/>
+        <location line="+1084"/>
+        <location line="+168"/>
         <location filename="../src/core/webserver/WebServerUi.cpp" line="-133"/>
         <location line="+135"/>
         <source>Complete</source>
         <translation>Completo</translation>
     </message>
     <message>
-        <location line="-1831"/>
-        <location line="+608"/>
+        <location line="-1875"/>
+        <location line="+624"/>
         <location filename="../src/core/webserver/WebServerUi.cpp" line="-134"/>
         <source>Failed</source>
         <translation>Fallido</translation>
@@ -41489,15 +41788,15 @@ Esta publicación tiene una contraseña establecida.</translation>
         <translation>Descomprimiendo</translation>
     </message>
     <message>
-        <location line="-663"/>
+        <location line="-679"/>
         <location line="+42"/>
         <location line="+23"/>
-        <location line="+599"/>
+        <location line="+615"/>
         <source>Checking</source>
         <translation>Comprobando</translation>
     </message>
     <message>
-        <location line="-2913"/>
+        <location line="-2958"/>
         <location filename="../src/core/webserver/WebTemplateStrings.h" line="+3"/>
         <source>Torrent</source>
         <translation>Torrent</translation>
@@ -41509,12 +41808,12 @@ Esta publicación tiene una contraseña establecida.</translation>
         <translation>Web</translation>
     </message>
     <message>
-        <location line="+989"/>
+        <location line="+1002"/>
         <source>Guests cannot change anything.</source>
         <translation>Los invitados no pueden cambiar nada.</translation>
     </message>
     <message>
-        <location line="+990"/>
+        <location line="+1006"/>
         <source>Incoming (eD2K)</source>
         <translation>Entrada (eD2K)</translation>
     </message>
@@ -41617,7 +41916,7 @@ Esta publicación tiene una contraseña establecida.</translation>
         <translation>Descartado</translation>
     </message>
     <message numerus="yes">
-        <location line="+87"/>
+        <location line="+95"/>
         <source>%n torrent(s)</source>
         <translation>
             <numerusform>%n torrent</numerusform>
@@ -41626,7 +41925,7 @@ Esta publicación tiene una contraseña establecida.</translation>
     </message>
     <message>
         <location line="+1"/>
-        <location filename="../src/core/webserver/WebServerUi.cpp" line="+389"/>
+        <location filename="../src/core/webserver/WebServerUi.cpp" line="+405"/>
         <source>Down: %1, up: %2</source>
         <translation>Bajada: %1, subida: %2</translation>
     </message>
@@ -41645,8 +41944,8 @@ Esta publicación tiene una contraseña establecida.</translation>
         <translation>Nada independiente confirma aún el archivo, por lo que no se comparte.</translation>
     </message>
     <message numerus="yes">
-        <location line="+18"/>
-        <location filename="../src/core/webserver/WebServerUi.cpp" line="+42"/>
+        <location line="+26"/>
+        <location filename="../src/core/webserver/WebServerUi.cpp" line="+48"/>
         <source>%n download(s)</source>
         <translation>
             <numerusform>%n descarga</numerusform>
@@ -41702,14 +42001,16 @@ Esta publicación tiene una contraseña establecida.</translation>
         </translation>
     </message>
     <message>
-        <location line="+30"/>
+        <location line="-1230"/>
+        <location line="+1260"/>
+        <location line="+1070"/>
         <location filename="../src/core/webserver/WebServerUi.cpp" line="-215"/>
-        <location line="+64"/>
+        <location line="+58"/>
         <source>%1: %2</source>
         <translation>%1: %2</translation>
     </message>
     <message>
-        <location line="+0"/>
+        <location line="-1070"/>
         <location filename="../src/core/webserver/WebServerUi.cpp" line="-37"/>
         <location line="+8"/>
         <location line="+12"/>
@@ -41741,7 +42042,7 @@ Esta publicación tiene una contraseña establecida.</translation>
     <message>
         <location line="+6"/>
         <location line="+10"/>
-        <location filename="../src/core/webserver/WebServerUi.cpp" line="+152"/>
+        <location filename="../src/core/webserver/WebServerUi.cpp" line="+159"/>
         <source>%1 of %2 download(s) did not take it.</source>
         <translation>%1 de %2 descarga(s) no lo aceptaron.</translation>
     </message>
@@ -41847,7 +42148,7 @@ Esta publicación tiene una contraseña establecida.</translation>
         <translation>%1 (y %2 más)</translation>
     </message>
     <message>
-        <location line="+60"/>
+        <location line="+77"/>
         <source>Usenet item not found</source>
         <translation>Elemento de Usenet no encontrado</translation>
     </message>
@@ -41857,16 +42158,16 @@ Esta publicación tiene una contraseña establecida.</translation>
         <translation>Muy alta</translation>
     </message>
     <message>
-        <location line="-893"/>
-        <location line="+894"/>
-        <location filename="../src/core/webserver/WebServerUi.cpp" line="-600"/>
+        <location line="-926"/>
+        <location line="+927"/>
+        <location filename="../src/core/webserver/WebServerUi.cpp" line="-623"/>
         <location filename="../src/core/webserver/WebTemplateStrings.h" line="-150"/>
         <source>High</source>
         <translation>Alta</translation>
     </message>
     <message>
-        <location line="-898"/>
-        <location line="+899"/>
+        <location line="-931"/>
+        <location line="+932"/>
         <location filename="../src/core/webserver/WebServerUi.cpp" line="-1"/>
         <location filename="../src/core/webserver/WebTemplateStrings.h" line="+20"/>
         <source>Low</source>
@@ -41878,8 +42179,8 @@ Esta publicación tiene una contraseña establecida.</translation>
         <translation>Muy baja</translation>
     </message>
     <message>
-        <location line="-898"/>
-        <location line="+899"/>
+        <location line="-931"/>
+        <location line="+932"/>
         <location filename="../src/core/webserver/WebServerUi.cpp" line="+4"/>
         <location filename="../src/core/webserver/WebTemplateStrings.h" line="+26"/>
         <source>Normal</source>
@@ -41898,20 +42199,20 @@ Esta publicación tiene una contraseña establecida.</translation>
     <message>
         <location line="+11"/>
         <location line="+110"/>
-        <location line="+174"/>
+        <location line="+184"/>
         <source>priority must be a number from -2 to 2</source>
         <translation>la prioridad debe ser un número de -2 a 2</translation>
     </message>
     <message>
-        <location line="-278"/>
+        <location line="-288"/>
         <location line="+110"/>
         <location line="+71"/>
-        <location line="+90"/>
+        <location line="+100"/>
         <source>Unknown category</source>
         <translation>Categoría desconocida</translation>
     </message>
     <message>
-        <location line="-259"/>
+        <location line="-269"/>
         <location line="+4"/>
         <source>files must be a list of file numbers</source>
         <translation>files debe ser una lista de números de archivo</translation>
@@ -41922,7 +42223,7 @@ Esta publicación tiene una contraseña establecida.</translation>
         <translation>Acción desconocida</translation>
     </message>
     <message>
-        <location line="+228"/>
+        <location line="+238"/>
         <source>Post the .nzb as the request body, or give a url</source>
         <translation>Envíe el .nzb como cuerpo de la solicitud o indique una URL</translation>
     </message>
@@ -41937,26 +42238,26 @@ Esta publicación tiene una contraseña establecida.</translation>
         <translation>Nada seleccionado</translation>
     </message>
     <message>
-        <location line="-1929"/>
-        <location line="+2069"/>
+        <location line="-1973"/>
+        <location line="+2112"/>
         <location filename="../src/core/webserver/WebTemplateStrings.h" line="-133"/>
         <source>All</source>
         <translation>Todas</translation>
     </message>
     <message>
-        <location line="-1407"/>
+        <location line="-1441"/>
         <source>Via credit proxy</source>
         <translation>Mediante proxy con créditos</translation>
     </message>
     <message>
-        <location line="+1408"/>
-        <location filename="../src/core/webserver/WebServerUi.cpp" line="+320"/>
+        <location line="+1442"/>
+        <location filename="../src/core/webserver/WebServerUi.cpp" line="+328"/>
         <source>No category</source>
         <translation>Sin categoría</translation>
     </message>
     <message numerus="yes">
-        <location line="+114"/>
-        <location line="+165"/>
+        <location line="+113"/>
+        <location line="+168"/>
         <source>%n article(s) missing</source>
         <translation>
             <numerusform>Falta %n artículo</numerusform>
@@ -42229,7 +42530,7 @@ La red que esté inactiva cede su parte a la otra.</translation>
         <translation>Velocidad de descarga</translation>
     </message>
     <message>
-        <location filename="../src/core/webserver/WebServer.cpp" line="-2108"/>
+        <location filename="../src/core/webserver/WebServer.cpp" line="-2152"/>
         <location filename="../src/core/webserver/WebTemplateStrings.h" line="+3"/>
         <source>Downloads</source>
         <translation>Descargas</translation>
@@ -42305,7 +42606,7 @@ La red que esté inactiva cede su parte a la otra.</translation>
     </message>
     <message>
         <location filename="../src/core/webserver/WebServer.cpp" line="+4"/>
-        <location filename="../src/core/webserver/WebServerUi.cpp" line="+473"/>
+        <location filename="../src/core/webserver/WebServerUi.cpp" line="+488"/>
         <location filename="../src/core/webserver/WebTemplateStrings.h" line="+8"/>
         <source>KB/s</source>
         <translation>KB/s</translation>
@@ -42406,7 +42707,7 @@ La red que esté inactiva cede su parte a la otra.</translation>
         <translation>Archivos NZB:</translation>
     </message>
     <message>
-        <location filename="../src/core/webserver/WebServer.cpp" line="-1391"/>
+        <location filename="../src/core/webserver/WebServer.cpp" line="-1406"/>
         <location filename="../src/core/webserver/WebTemplateStrings.h" line="+1"/>
         <source>Name</source>
         <translation>Nombre</translation>
@@ -42417,7 +42718,7 @@ La red que esté inactiva cede su parte a la otra.</translation>
         <translation>Preguntar también</translation>
     </message>
     <message>
-        <location filename="../src/core/webserver/WebServerUi.cpp" line="-795"/>
+        <location filename="../src/core/webserver/WebServerUi.cpp" line="-818"/>
         <source>Very High</source>
         <translation>Muy alta</translation>
     </message>
@@ -42578,12 +42879,14 @@ La red que esté inactiva cede su parte a la otra.</translation>
         <translation>Límites de velocidad cambiados.</translation>
     </message>
     <message>
-        <location line="+49"/>
+        <location filename="../src/core/webserver/WebServer.cpp" line="+628"/>
+        <location line="+2330"/>
+        <location filename="../src/core/webserver/WebServerUi.cpp" line="+65"/>
         <source>category not created</source>
         <translation>categoría no creada</translation>
     </message>
     <message>
-        <location line="+24"/>
+        <location filename="../src/core/webserver/WebServerUi.cpp" line="+24"/>
         <location line="+45"/>
         <location filename="../src/core/webserver/WebTemplateStrings.h" line="+14"/>
         <source>BitTorrent is off.</source>
@@ -42636,7 +42939,7 @@ La red que esté inactiva cede su parte a la otra.</translation>
         <translation>Hoja (a través de un relé)</translation>
     </message>
     <message>
-        <location line="+165"/>
+        <location line="+172"/>
         <source>Offline</source>
         <translation>Sin conexión</translation>
     </message>
@@ -42691,7 +42994,7 @@ La red que esté inactiva cede su parte a la otra.</translation>
         <translation>Descarga</translation>
     </message>
     <message>
-        <location filename="../src/core/webserver/WebServer.cpp" line="+1261"/>
+        <location filename="../src/core/webserver/WebServer.cpp" line="-1682"/>
         <location filename="../src/core/webserver/WebTemplateStrings.h" line="+31"/>
         <source>Hoster</source>
         <translation>Alojamiento</translation>
@@ -42861,7 +43164,7 @@ La red que esté inactiva cede su parte a la otra.</translation>
         <translation>Amigos</translation>
     </message>
     <message>
-        <location filename="../src/core/webserver/WebServerUi.cpp" line="-481"/>
+        <location filename="../src/core/webserver/WebServerUi.cpp" line="-488"/>
         <location line="+35"/>
         <location filename="../src/core/webserver/WebTemplateStrings.h" line="+12"/>
         <source>Hoster downloads are off.</source>
@@ -42933,7 +43236,7 @@ La red que esté inactiva cede su parte a la otra.</translation>
         <translation>Red</translation>
     </message>
     <message>
-        <location filename="../src/core/webserver/WebServerUi.cpp" line="+436"/>
+        <location filename="../src/core/webserver/WebServerUi.cpp" line="+443"/>
         <location filename="../src/core/webserver/WebTemplateStrings.h" line="+1"/>
         <source>New Schedule</source>
         <translation>Nueva planificación</translation>
@@ -43457,7 +43760,7 @@ La red que esté inactiva cede su parte a la otra.</translation>
         <translation>Archivos compartidos</translation>
     </message>
     <message>
-        <location filename="../src/core/webserver/WebServer.cpp" line="-1261"/>
+        <location filename="../src/core/webserver/WebServer.cpp" line="-1276"/>
         <location filename="../src/core/webserver/WebTemplateStrings.h" line="+1"/>
         <source>Size</source>
         <translation>Tamaño</translation>
@@ -43603,7 +43906,7 @@ La red que esté inactiva cede su parte a la otra.</translation>
         <translation>Archivos torrent:</translation>
     </message>
     <message>
-        <location filename="../src/core/webserver/WebServer.cpp" line="+1257"/>
+        <location filename="../src/core/webserver/WebServer.cpp" line="+1272"/>
         <location filename="../src/core/webserver/WebTemplateStrings.h" line="+1"/>
         <source>Torrents</source>
         <translation>Torrents</translation>
@@ -43680,15 +43983,17 @@ La red que esté inactiva cede su parte a la otra.</translation>
         <translation>Tiempo activo</translation>
     </message>
     <message>
-        <location filename="../src/core/webserver/WebServer.cpp" line="-2115"/>
-        <location line="+1986"/>
+        <location filename="../src/core/webserver/WebServer.cpp" line="-2144"/>
+        <location line="+680"/>
+        <location line="+20"/>
+        <location line="+1315"/>
         <location filename="../src/core/webserver/WebTemplateStrings.h" line="+2"/>
         <source>Usenet</source>
         <translation>Usenet</translation>
     </message>
     <message>
-        <location line="+1168"/>
-        <location filename="../src/core/webserver/WebServerUi.cpp" line="-449"/>
+        <location line="+1201"/>
+        <location filename="../src/core/webserver/WebServerUi.cpp" line="-456"/>
         <location filename="../src/core/webserver/WebTemplateStrings.h" line="+1"/>
         <source>Usenet engine unavailable</source>
         <translation>Motor de Usenet no disponible</translation>

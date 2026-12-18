@@ -166,9 +166,7 @@ void offCoreThread(IpcClientHandler* handler, Work work, Reply reply)
 {
     diskPool().start([self = QPointer<IpcClientHandler>(handler), work, reply] {
         auto result = work();
-        if (!QCoreApplication::instance())
-            return;
-        QMetaObject::invokeMethod(QCoreApplication::instance(), [self, reply, result = std::move(result)] {
+        postToMainThread([self, reply, result = std::move(result)] {
             if (self)
                 reply(*self, result);
         });
@@ -182,9 +180,7 @@ void offCoreThread(IpcClientHandler* handler, Work work, Land land, Reply reply)
 {
     diskPool().start([self = QPointer<IpcClientHandler>(handler), work, land, reply] {
         auto result = work();
-        if (!QCoreApplication::instance())
-            return;
-        QMetaObject::invokeMethod(QCoreApplication::instance(), [self, land, reply, result = std::move(result)]() mutable {
+        postToMainThread([self, land, reply, result = std::move(result)]() mutable {
             land(result);   // may note what it did in the result
             if (self)
                 reply(*self, result);
@@ -514,6 +510,12 @@ void IpcClientHandler::sendPush(const IpcMessage& msg)
     m_connection->sendPush(msg);
 }
 
+void IpcClientHandler::sendLogs(const std::vector<Ipc::LogEntry>& entries)
+{
+    for (const IpcMessage& msg : m_logFeed.frames(entries))
+        sendPush(msg);
+}
+
 bool IpcClientHandler::isHandshaked() const
 {
     return m_handshaked;
@@ -567,8 +569,13 @@ void IpcClientHandler::onMessageReceived(const IpcMessage& msg)
         sendMessage(IpcMessage::makeError(msg.seqId(), 403, QStringLiteral("A hoster password is not taken from a remote client")));
         return;
     }
+    // some answers come minutes later: the client may be gone by then
+    const auto reply = [self = QPointer<IpcClientHandler>(this)](const IpcMessage& r) {
+        if (self)
+            self->sendMessage(r);
+    };
     // hiding (1047-1048, batch 15): before the rest of the ed3k block
-    if (Ed3kHideBridge::handleRequest(msg, [this](const IpcMessage& reply) { sendMessage(reply); }))
+    if (Ed3kHideBridge::handleRequest(msg, reply))
         return;
     // toolbar Connect / Disconnect of the node: the daemon starts or stops it
     if (msg.type() == IpcMsgType::SetEd3kConnected) {
@@ -582,16 +589,16 @@ void IpcClientHandler::onMessageReceived(const IpcMessage& msg)
         sendMessage(IpcMessage::makeResult(msg.seqId(), true));
         return;
     }
-    if (Ed3kBridge::handleRequest(msg, [this](const IpcMessage& reply) { sendMessage(reply); }))
+    if (Ed3kBridge::handleRequest(msg, reply))
         return;
     // remote streaming + pairing (1230-1232): a phone reads file bytes over this link
-    if (IpcStreamBridge::handleRequest(msg, this, [this](const IpcMessage& reply) { sendMessage(reply); }))
+    if (IpcStreamBridge::handleRequest(msg, this, reply))
         return;
     // Archive Preview of every network (1236-1238)
-    if (ArchiveListingBridge::handleRequest(msg, this, [this](const IpcMessage& reply) { sendMessage(reply); }))
+    if (ArchiveListingBridge::handleRequest(msg, this, reply))
         return;
     // phones paired for the ed3k tunnel (1233-1235)
-    if (Ed3kTunnelBridge::handleRequest(msg, [this](const IpcMessage& reply) { sendMessage(reply); }))
+    if (Ed3kTunnelBridge::handleRequest(msg, reply))
         return;
 
     switch (msg.type()) {
@@ -1213,6 +1220,15 @@ void IpcClientHandler::handleMoveDownloads(const IpcMessage& msg)
         const QString id = v.toString();
         QString error = fit.message;
         QString folder = moveDir;
+        // a complete release: its files go to the chosen folder itself, no temp dir
+        if (network == 3 && UsenetBridge::queue()) {
+            const auto* item = UsenetBridge::queue()->findItem(id);
+            if (item && item->status == usenet::UsenetItemStatus::Complete) {
+                error = UsenetBridge::queue()->moveItem(id, dir);
+                results.append(QCborArray{id, error.isEmpty(), error});
+                continue;
+            }
+        }
         if (fit.ok()) {
             switch (network) {
             case 0: {
@@ -2262,12 +2278,14 @@ void IpcClientHandler::handleGetEd2kLink(const IpcMessage& msg)
 
 void IpcClientHandler::handleReloadIPFilter(const IpcMessage& msg)
 {
-    if (!theApp.ipFilter) {
+    const bool bt = msg.fieldBool(0);
+    IPFilter* filter = bt ? theApp.btIpFilter : theApp.ipFilter;
+    if (!filter) {
         sendMessage(IpcMessage::makeResult(msg.seqId(), true, QCborValue(qint64{0})));
         return;
     }
     // a big list takes a while to parse: on a worker
-    theApp.ipFilter->loadFromDefaultFileAsync(thePrefs.configDir(),
+    filter->loadFromDefaultFileAsync(bt ? thePrefs.btStateDir() : thePrefs.configDir(),
         [self = QPointer<IpcClientHandler>(this), seqId = msg.seqId()](int entries) {
             if (self)
                 self->sendMessage(IpcMessage::makeResult(seqId, true, QCborValue(qint64(entries))));
@@ -2276,13 +2294,14 @@ void IpcClientHandler::handleReloadIPFilter(const IpcMessage& msg)
 
 void IpcClientHandler::handleUpdateIpFilterNow(const IpcMessage& msg)
 {
-    if (!theApp.ipFilterUpdater) {
+    IpFilterUpdater* updater = msg.fieldBool(1) ? theApp.btIpFilterUpdater : theApp.ipFilterUpdater;
+    if (!updater) {
         sendMessage(IpcMessage::makeError(msg.seqId(), 503, QStringLiteral("IP filter not running")));
         return;
     }
     const QPointer<IpcClientHandler> self(this);
     const int seqId = msg.seqId();
-    theApp.ipFilterUpdater->updateNow(msg.fieldString(0),
+    updater->updateNow(msg.fieldString(0),
         [self, seqId](bool ok, int entries, const QString& message) {
             if (!self)
                 return;
@@ -2904,6 +2923,8 @@ void IpcClientHandler::handleGetPreferences(const IpcMessage& msg)
     prefs.insert(QStringLiteral("usenetEnginePaused"), UsenetBridge::enginePaused());
     // Read-only: the core's own file, for Extended > Open preferences.yml
     prefs.insert(QStringLiteral("preferencesFile"), thePrefs.filePath());
+    // Read-only: YAML only
+    prefs.insert(QStringLiteral("newerPeersNotice"), thePrefs.newerPeersNotice());
     sendMessage(IpcMessage::makeResult(msg.seqId(), true, QCborValue(prefs)));
 }
 
@@ -2947,6 +2968,7 @@ void IpcClientHandler::handleReloadPreferences(const IpcMessage& msg)
     // Stamps the core moves on its own: the file copy is only older
     static const QSet<QString> kSkip = {
         QStringLiteral("ipFilterLastUpdate"), QStringLiteral("geoIpLastCheck"),
+        QStringLiteral("btIpFilterLastUpdate"),
         QStringLiteral("webServerAdminPasswordSet"), QStringLiteral("webServerGuestPasswordSet"),
     };
     // a port the file leaves unset was drawn at random by peek(): not an edit
@@ -3056,6 +3078,9 @@ IpcClientHandler::PrefApplyOutcome IpcClientHandler::applyPreferenceChanges(cons
     }
 
     outcome.categoriesChanged = rebaseCategoryDirs(oldIncomingDir);
+    // a share root like incoming: rescan only when it moved
+    if (before.value(QStringLiteral("usenetDownloadDir")).toString() != thePrefs.usenetDownloadDir())
+        sharedDirsChanged = true;
 
     // MFC's UL:DL ratio holds whoever sets the limits (GUI, web, REST, MCP)
     const auto hasKey = [&](QLatin1StringView name) {
@@ -3419,20 +3444,19 @@ void IpcClientHandler::handleTestPorts(const IpcMessage& msg)
 
 void IpcClientHandler::handleSyncLogs(const IpcMessage& msg)
 {
-    const int64_t lastLogId = msg.fieldInt(0);
-    auto entries = DaemonApp::logsSince(lastLogId);
+    // Both masks or none: a client that sends only the id keeps getting every line
+    const bool masked = msg.fieldCount() >= 3;
+    const int fetch = masked ? static_cast<int>(msg.fieldInt(1)) : Ipc::kAllLogChannels;
+    if (masked)
+        m_logFeed.setChannels(static_cast<int>(msg.fieldInt(2)));
 
-    QCborArray arr;
-    for (const auto& e : entries) {
-        QCborArray entry;
-        entry.append(static_cast<qint64>(e.id));
-        entry.append(e.category);
-        entry.append(static_cast<qint64>(e.severity));
-        entry.append(e.message);
-        entry.append(e.timestamp);
-        arr.append(entry);
-    }
-    sendMessage(IpcMessage::makeResult(msg.seqId(), true, QCborValue(arr)));
+    QCborArray newest;
+    for (const int64_t id : DaemonApp::newestLogIds())
+        newest.append(static_cast<qint64>(id));
+    IpcMessage reply = IpcMessage::makeResult(
+        msg.seqId(), true, QCborValue(Ipc::LogRelay::toRows(DaemonApp::logsSince(msg.fieldInt(0), fetch))));
+    reply.append(newest);
+    sendMessage(reply);
 }
 
 void IpcClientHandler::handleShutdown(const IpcMessage& msg)
@@ -3876,6 +3900,11 @@ void IpcClientHandler::handleOpenDownloadFolder(const IpcMessage& msg)
         return;
     }
     const QString path = pf->filePath().isEmpty() ? pf->fullName() : pf->filePath();
+    // the file moved or deleted: no folder either, the GUI tells it
+    if (path.isEmpty() || !QFileInfo::exists(path)) {
+        sendMessage(IpcMessage::makeError(msg.seqId(), 404, QStringLiteral("File not found on disk")));
+        return;
+    }
     const QString folder = QFileInfo(path).absolutePath();
     if (folder.isEmpty() || !QFileInfo::exists(folder)) {
         sendMessage(IpcMessage::makeError(msg.seqId(), 404, QStringLiteral("Folder not found")));
@@ -4328,7 +4357,7 @@ void IpcClientHandler::handleListFolders(const IpcMessage& msg)
             for (const FolderEntry& e : subfolders(path))
                 rows.append(QCborArray{e.label, e.path, e.hasSubfolders});
         }
-        QMetaObject::invokeMethod(QCoreApplication::instance(), [self, seqId, found, rows = std::move(rows)] {
+        postToMainThread([self, seqId, found, rows = std::move(rows)] {
             if (!self)
                 return;
             if (!found) {
@@ -4358,7 +4387,7 @@ void IpcClientHandler::handleCheckFolders(const IpcMessage& msg)
         QCborArray states;
         for (const QString& p : paths)
             states.append(static_cast<int>(pathState(p)));
-        QMetaObject::invokeMethod(QCoreApplication::instance(), [self, seqId, states = std::move(states)] {
+        postToMainThread([self, seqId, states = std::move(states)] {
             if (self)
                 self->sendMessage(IpcMessage::makeResult(seqId, true, states));
         });
@@ -4421,10 +4450,7 @@ void IpcClientHandler::handleListenIpcAddress(const IpcMessage& msg)
     const QPointer<IpcClientHandler> self(this);
     diskPool().start([self, value, apply, reply, temporary = thePrefs.ipcListenTemporaryIpv6()] {
         const auto own = OwnAddress::ownBindAddressesOf(value, temporary);
-        QCoreApplication* const app = QCoreApplication::instance();
-        if (!app)
-            return;
-        QMetaObject::invokeMethod(app, [self, value, own, apply, reply] {
+        postToMainThread([self, value, own, apply, reply] {
             if (!self)
                 return;
             if (!own)
@@ -4483,7 +4509,7 @@ void IpcClientHandler::handleBrowseDirectory(const IpcMessage& msg)
                 rows->append({name, path, fi.size(), checkFile(path, name)});
             }
         }
-        QMetaObject::invokeMethod(QCoreApplication::instance(), [self, seqId, dirPath, rows = std::move(rows)] {
+        postToMainThread([self, seqId, dirPath, rows = std::move(rows)] {
             if (!self)
                 return;
             if (!rows || !theApp.sharedFileList) {
@@ -5518,6 +5544,13 @@ bool IpcClientHandler::applyPreferenceNotify(const QString& key, const QCborValu
         thePrefs.setUsenetMetaSelectedFileOnly(val.toBool());
     else if (key == QStringLiteral("usenetWatchDir"))
         thePrefs.setUsenetWatchDir(val.toString());
+    else if (key == QStringLiteral("usenetDownloadDir")) {
+        // typed in by a GUI maybe remote: create it here (like incomingDir)
+        const QString dir = val.toString().trimmed();
+        if (!dir.isEmpty() && !QDir().mkpath(dir))
+            logWarning(QStringLiteral("Can't create Usenet download folder %1").arg(dir));
+        thePrefs.setUsenetDownloadDir(dir);
+    }
     else if (key == QStringLiteral("btWatchDir"))
         thePrefs.setBtWatchDir(val.toString());
     else if (key == QStringLiteral("indexerResultLimit"))
@@ -6063,6 +6096,20 @@ bool IpcClientHandler::applyPreferenceBt(const QString& key, const QCborValue& v
         thePrefs.setBtMaxUploadsPerTorrent(int(val.toInteger()));
     else if (key == QStringLiteral("btPortMapping"))
         thePrefs.setBtPortMapping(val.toBool());
+    else if (key == QStringLiteral("btAntiLeech"))
+        thePrefs.setBtAntiLeech(val.toBool());
+    else if (key == QStringLiteral("btBanLeecherClients"))
+        thePrefs.setBtBanLeecherClients(val.toBool());
+    else if (key == QStringLiteral("btAntiLeechSkipPrivate"))
+        thePrefs.setBtAntiLeechSkipPrivate(val.toBool());
+    else if (key == QStringLiteral("btIpFilter"))
+        thePrefs.setBtIpFilter(val.toBool());
+    else if (key == QStringLiteral("btIpFilterUrl"))
+        thePrefs.setBtIpFilterUrl(val.toString());
+    else if (key == QStringLiteral("btIpFilterAutoUpdate"))
+        thePrefs.setBtIpFilterAutoUpdate(val.toBool());
+    else if (key == QStringLiteral("btIpFilterUpdateDays"))
+        thePrefs.setBtIpFilterUpdateDays(int(val.toInteger()));
     else if (key == QStringLiteral("btI2pMode"))
         thePrefs.setBtI2pMode(int(val.toInteger()));
     else if (key == QStringLiteral("btI2pHost"))

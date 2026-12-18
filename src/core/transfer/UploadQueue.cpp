@@ -185,13 +185,10 @@ void UploadQueue::onReadError(UpDownClient* client, const QString& filePath,
     diskPool().start([self = QPointer<UploadQueue>(this), served] {
         if (QFileInfo::exists(served))
             return;
-        QCoreApplication* const app = QCoreApplication::instance();
-        if (!app)
-            return;
-        QMetaObject::invokeMethod(app, [self, served] {
+        postToMainThread([self, served] {
             if (self && self->m_sharedFiles)
                 self->m_sharedFiles->rescanDirectory(QFileInfo(served).absolutePath());
-        }, Qt::QueuedConnection);
+        });
     });
 }
 
@@ -553,13 +550,13 @@ bool UploadQueue::acceptNewClient(int curUploadSlots, uint32 datarate) const
         return false;
     // MFC lets UNLIMITED * 1024 wrap and relies on the ~1.4M result being out of reach
     // (srchybrid/UploadQueue.cpp:410); say it outright instead.
-    if (maxSpeed != UNLIMITED && static_cast<uint32>(curUploadSlots) >= maxSpeed * 1024 / tgtRate)
+    if (maxSpeed != UNLIMITED && static_cast<uint64>(curUploadSlots) >= uint64{maxSpeed} * 1024 / tgtRate)
         return false;
 
     // MFC's capacity test for an unlimited line (srchybrid/UploadQueue.cpp:413-416): an entered
     // capacity is in maxSpeed already (uploadLineKB), this is for the shipped default
     const uint32 capacity = thePrefs.maxGraphUploadRate();
-    return maxSpeed != UNLIMITED || capacity == 0 || static_cast<uint32>(curUploadSlots) < capacity * 1024 / tgtRate;
+    return maxSpeed != UNLIMITED || capacity == 0 || static_cast<uint64>(curUploadSlots) < uint64{capacity} * 1024 / tgtRate;
 }
 
 // ===========================================================================
@@ -691,15 +688,16 @@ uint32 UploadQueue::ladderSlotCount(uint32 datarate) const
         return datarate / upPerClient;
 
     // eMule 2026 bandwidth: higher slot floors for broadband. MFC default: max tier at >25 KB/s.
+    const auto bySpeed = static_cast<uint32>(std::min<uint64>(uint64{maxSpeed} * 1024 / upPerClient, UINT32_MAX));
     uint32 nMaxSlots;
     if (maxSpeed > 200)
-        nMaxSlots = std::max((maxSpeed * 1024) / upPerClient,
+        nMaxSlots = std::max(bySpeed,
                              static_cast<uint32>(MIN_UP_CLIENTS_ALLOWED + 5));
     else if (maxSpeed > 100)
-        nMaxSlots = std::max((maxSpeed * 1024) / upPerClient,
+        nMaxSlots = std::max(bySpeed,
                              static_cast<uint32>(MIN_UP_CLIENTS_ALLOWED + 4));
     else if (maxSpeed > 25)
-        nMaxSlots = std::max((maxSpeed * 1024) / upPerClient,
+        nMaxSlots = std::max(bySpeed,
                              static_cast<uint32>(MIN_UP_CLIENTS_ALLOWED + 3));
     else if (maxSpeed > 16)
         nMaxSlots = MIN_UP_CLIENTS_ALLOWED + 2;
@@ -771,6 +769,15 @@ bool UploadQueue::addUpNextClient(UpDownClient* directadd)
     // resetSessionUp() also zeroes the two queue-session payload counters, exactly as MFC's
     // ResetSessionUp() does (srchybrid/UpdownClient.h:255-259).
     newClient->resetSessionUp();
+
+    // Dialled, but no socket: asked to call us back. Every such slot waits for the peer
+    // (awaitsCallback), also one restored after a restart, which findBestClientInQueue()
+    // never saw.
+    if (!newClient->socket() && newClient->uploadState() == UploadState::Connecting) {
+        const uint64 now = getTickCount();
+        newClient->setCallbackSlotSince(now);
+        m_callbackAsks[newClient->userAddress()] = CallbackAsk{now, false};
+    }
 
     // Add to throttler
     if (m_throttler && sock)
@@ -1482,22 +1489,16 @@ bool UploadQueue::callbackSlotAllowed(uint64 curTick)
 
 bool UploadQueue::awaitsCallback(const UpDownClient* client, uint64 curTick) const
 {
-    if (client->uploadState() != UploadState::Connecting)
-        return false;
-    const auto it = m_callbackAsks.find(client->userAddress());
-    // process() reads curTick before addUpNextClient() stamps askedAt: a later stamp is fresh
-    return it != m_callbackAsks.end() && !it->second.failed
-        && curTick < it->second.askedAt + kCallbackWaitMs;
+    // process() reads curTick before addUpNextClient() stamps it: a later stamp is fresh
+    return client->callbackSlotSince() != 0 && curTick < client->callbackSlotSince() + kCallbackWaitMs;
 }
 
 bool UploadQueue::requeueFailedCallback(UpDownClient* client, const QString& reason)
 {
-    if (client->uploadState() != UploadState::Connecting || !isDownloading(client))
+    const uint64 askedAt = client->callbackSlotSince();
+    if (askedAt == 0 || !isDownloading(client))
         return false;
-    const auto it = m_callbackAsks.find(client->userAddress());
-    if (it == m_callbackAsks.end() || it->second.failed)
-        return false;
-    it->second.failed = true;
+    m_callbackAsks[client->userAddress()] = CallbackAsk{askedAt, true};
 
     removeFromUploadQueue(client, reason);
     // Not MFC: MFC drops a peer whose connect failed. This one we dialled out of turn, it
@@ -1509,6 +1510,21 @@ bool UploadQueue::requeueFailedCallback(UpDownClient* client, const QString& rea
         emit clientAddedToQueue(client);
     }
     return true;
+}
+
+int UploadQueue::reachableWaitingCount() const
+{
+    return static_cast<int>(std::ranges::count_if(m_waitingList, [this](const UpDownClient* c) {
+        return c->isReachableForSlot()
+            || (!m_callbackAsks.contains(c->userAddress()) && c->canCallBackForSlot());
+    }));
+}
+
+bool UploadQueue::wellBelowLimit() const
+{
+    const uint32 capKB = uploadCapKB();
+    return capKB != UNLIMITED
+        && uint64{m_datarate} * 100 < uint64{capKB} * 1024 * kWellBelowLimitPercent;
 }
 
 // Rotating a slot that is taking data while the line has room costs throughput:

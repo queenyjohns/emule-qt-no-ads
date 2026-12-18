@@ -28,16 +28,19 @@
 #include "files/KnownFileList.h"
 #include "files/SharedFileList.h"
 #include "prefs/Preferences.h"
+#include "utils/DiskPool.h"
 
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
 #include <QNetworkProxy>
 #include <QScopeGuard>
+#include <QSemaphore>
 #include <QSignalSpy>
 #include <QTcpServer>
 #include <QTest>
 
+#include <memory>
 #include <numeric>
 
 using namespace eMule;
@@ -237,6 +240,7 @@ private slots:
     void aPar2NameSurvivesARestart();
     void aSidecarWithNoPar2NameKeyReadsAsUnknown();
     void theStateWriterCoalescesAndDebounces();
+    void partFilesWithoutAnItemAreSwept();
     void aRemoveBeatsAPendingStateSave();
     void anOldSidecarWithNoCategoryKeyLoadsAsAll();
     void deletingACategoryRemapsTheLiveQueue();
@@ -245,6 +249,8 @@ private slots:
     void leavesNoScratchBehind();
     void persistedStateResumesInsteadOfRefetching();
     void moveItemTakesTheWorkFolderAndGoesOn();
+    void aSilentDriveHoldsItsItemsNotTheStart();
+    void moveItemOfACompleteReleaseMovesItsFiles();
     void queuedItemChangesItsExtraction();
     void addingWhileStoppedNeverDuplicates();
     void anAddRightAfterABackgroundStartSeesTheStoredItems();
@@ -342,6 +348,7 @@ private slots:
     void everyDecodedArticleIsReportedWithItsRange();
     void aRefetchedRangeIsAskedOfAnotherServer();
     void anExternallyWrittenRangeIsNotFetched();
+    void aFileDoneWhileItMovesIsSealedAfterwards();
     void theUsenetJoinFieldsSurviveTheRoundTrip();
 };
 
@@ -621,6 +628,59 @@ void tst_UsenetQueue::anAddRightAfterABackgroundStartSeesTheStoredItems()
     again.stop();
 }
 
+// `.usenetpart` files nothing in the queue owns go, those of a queued item and fresh ones stay
+void tst_UsenetQueue::partFilesWithoutAnItemAreSwept()
+{
+    eMule::testing::TempDir tmp;
+    thePrefs.setConfigDir(tmp.path());
+    thePrefs.setTempDirs({tmp.filePath(QStringLiteral("temp"))});
+    thePrefs.setIncomingDir(tmp.filePath(QStringLiteral("incoming")));
+    thePrefs.setSharedDirs({});
+
+    UsenetQueue queue;
+    queue.start();
+    QString error;
+    const QString id = queue.addNzb(makeNzb(QStringLiteral("first.bin"), 2), QStringLiteral("first"), error);
+    QVERIFY2(!id.isEmpty(), qPrintable(error));
+
+    const QDateTime old = QDateTime::currentDateTime().addDays(-2);
+    const auto put = [&](const QString& path, bool fresh = false) {
+        QDir().mkpath(QFileInfo(path).absolutePath());
+        QFile f(path);
+        if (!f.open(QIODevice::WriteOnly) || f.write("x") != 1 || !f.flush())
+            return QString();
+        if (!fresh && !f.setFileTime(old, QFileDevice::FileModificationTime))
+            return QString();
+        return path;
+    };
+    const QString incoming = thePrefs.usenetDirForCategory(0);
+    const QString work = thePrefs.usenetTempDir();
+    const QString staged = put(incoming + QStringLiteral("/movie.mkv.usenetpart"));
+    const QString nested = put(incoming + QStringLiteral("/Release/a.mkv.usenetpart"));
+    const QString orphan = put(work + QStringLiteral("/gone-item/b.bin.usenetpart"));
+    const QString owned = put(work + u'/' + id + QStringLiteral("/first.bin.usenetpart"));
+    const QString fresh = put(incoming + QStringLiteral("/new.mkv.usenetpart"), true);
+    const QString finished = put(incoming + QStringLiteral("/Release/done.mkv"));
+    for (const QString& path : {staged, nested, orphan, owned, fresh, finished})
+        QVERIFY(!path.isEmpty());
+
+    // a stored item that is not in the queue (unreadable): nothing is deleted
+    const QString broken = put(QFileInfo(UsenetQueueStore::statePath(id)).absolutePath() + QStringLiteral("/broken.nzbstate"));
+    QVERIFY(!broken.isEmpty());
+    queue.sweepOrphanedParts(old.addDays(1));
+    QTest::qWait(300);
+    QVERIFY(QFile::exists(staged));
+    QVERIFY(QFile::remove(broken));
+
+    queue.sweepOrphanedParts(old.addDays(1));
+    QTRY_VERIFY_WITH_TIMEOUT(!QFile::exists(staged) && !QFile::exists(nested) && !QFile::exists(orphan), 10000);
+    QTRY_VERIFY_WITH_TIMEOUT(!QFileInfo::exists(QFileInfo(orphan).absolutePath()), 10000);
+    QVERIFY(QFile::exists(owned));
+    QVERIFY(QFile::exists(fresh));
+    QVERIFY(QFile::exists(finished));
+    queue.stop();
+}
+
 // #187: a queued job's work folder moves; its paths follow, it goes on, a restart keeps it
 void tst_UsenetQueue::moveItemTakesTheWorkFolderAndGoesOn()
 {
@@ -659,6 +719,130 @@ void tst_UsenetQueue::moveItemTakesTheWorkFolderAndGoesOn()
     QVERIFY(UsenetQueueStore::load(UsenetQueueStore::statePath(id), loaded, error));
     QCOMPARE(loaded.workRoot, root);
     QCOMPARE(loaded.workDir(thePrefs.usenetTempDir()), QDir(root).filePath(id));
+}
+
+// A moved item's drive that does not answer (cloud mount, 80 s) held the core's start:
+// the first measure ran on the main thread. A full disk pool stands in for the drive.
+void tst_UsenetQueue::aSilentDriveHoldsItsItemsNotTheStart()
+{
+    ScopedStatistics stats;
+    const QByteArray whole = payload(kPartSize * 4);
+    FakeNntpServer server;
+    server.addGroup(QStringLiteral("alt.binaries.test"), 4, 1, 4);
+    for (int p = 1; p <= 4; ++p)
+        server.addArticle(messageIdFor(p), makeArticle(whole, p, 4, QStringLiteral("silent.bin")));
+    const quint16 port = server.start();
+    QVERIFY(port != 0);
+
+    eMule::testing::TempDir tmp;
+    thePrefs.setConfigDir(tmp.path());
+    thePrefs.setTempDirs({tmp.filePath(QStringLiteral("temp"))});
+    thePrefs.setIncomingDir(tmp.filePath(QStringLiteral("incoming")));
+    thePrefs.setSharedDirs({});
+
+    const QString root = tmp.filePath(QStringLiteral("elsewhere"));
+    QString error;
+    QString id;
+    {
+        UsenetQueue queue;   // no servers: nothing is fetched yet
+        queue.start();
+        id = queue.addNzb(makeNzb(QStringLiteral("silent.bin"), 4), QStringLiteral("silent"), error);
+        QVERIFY2(!id.isEmpty(), qPrintable(error));
+        QCOMPARE(queue.moveItem(id, root), QString());
+        QTRY_COMPARE(queue.findItem(id)->workRoot, root);
+        queue.stop();
+    }
+
+    // every pool thread held until the drive "answers"
+    QVERIFY(eMule::diskPool().waitForDone(5000));
+    const int threads = eMule::diskPool().maxThreadCount();
+    const auto gate = std::make_shared<QSemaphore>();
+    for (int i = 0; i < threads; ++i)
+        eMule::diskPool().start([gate] { gate->acquire(); });
+    auto answer = qScopeGuard([gate, threads] { gate->release(threads); });
+
+    UsenetQueue again;
+    again.applyServers({serverConfig(port, 4)}, 60);
+    again.setBackgroundRestore(true);   // as the daemon does
+    QSignalSpy finished(&again, &UsenetQueue::itemFinished);
+    again.start();
+    QTRY_COMPARE(again.items().size(), 1);
+    QTest::qWait(700);   // some ticks
+
+    const UsenetQueueItem* item = again.findItem(id);
+    QVERIFY(item != nullptr);
+    QCOMPARE(item->workRoot, root);
+    QVERIFY2(item->stalledReason.contains(root), qPrintable(item->stalledReason));
+    QVERIFY2(!item->stalledReason.contains(QStringLiteral("disk space")), "an unmeasured drive was called full");
+    QVERIFY(item->status != UsenetItemStatus::Failed);
+    QVERIFY2(server.receivedCommands().filter(QStringLiteral("BODY")).isEmpty(), "fetched for a silent drive");
+
+    // it answers: the item goes on by itself
+    answer.dismiss();
+    gate->release(threads);
+    QVERIFY2(finished.wait(30000), "the item never went on after the drive answered");
+    QVERIFY2(finished.at(0).at(1).toBool(), qPrintable(finished.at(0).at(2).toString()));
+    QVERIFY(again.findItem(id)->stalledReason.isEmpty());
+    again.stop();
+}
+
+void tst_UsenetQueue::moveItemOfACompleteReleaseMovesItsFiles()
+{
+    eMule::testing::TempDir tmp;
+    thePrefs.setConfigDir(tmp.path());
+    thePrefs.setTempDirs({tmp.filePath(QStringLiteral("temp"))});
+    const QString incoming = tmp.filePath(QStringLiteral("incoming"));
+    thePrefs.setIncomingDir(incoming);
+    thePrefs.setUsenetDownloadDir({});
+    thePrefs.setSharedDirs({});
+
+    UsenetQueue queue;
+    queue.start();
+    QString error;
+    const QString id = queue.addNzb(makeNzb(QStringLiteral("done.mkv"), 4), QStringLiteral("done"), error);
+    QVERIFY2(!id.isEmpty(), qPrintable(error));
+
+    // an unpacked member in its release folder, and one file at the top
+    const QString member = QDir(incoming).filePath(QStringLiteral("Rel/done.mkv"));
+    const QString top = QDir(incoming).filePath(QStringLiteral("done.nfo"));
+    for (const QString& path : {member, top}) {
+        QVERIFY(QDir().mkpath(QFileInfo(path).absolutePath()));
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("done");
+    }
+    auto* item = const_cast<UsenetQueueItem*>(queue.findItem(id));
+    queue.pauseItem(id);
+    item->status = UsenetItemStatus::Complete;
+    item->publishedPaths = {member, top};
+    item->files[0].finalPath = member;
+
+    QSignalSpy relocated(&queue, &UsenetQueue::fileRelocated);
+    const QString root = tmp.filePath(QStringLiteral("elsewhere"));
+    QCOMPARE(queue.moveItem(id, root), QString());
+    QTRY_COMPARE(relocated.count(), 2);
+
+    const QString newMember = QDir(root).filePath(QStringLiteral("Rel/done.mkv"));
+    const QString newTop = QDir(root).filePath(QStringLiteral("done.nfo"));
+    QCOMPARE(queue.findItem(id)->publishedPaths, (QStringList{newMember, newTop}));
+    QCOMPARE(queue.findItem(id)->files.at(0).finalPath, newMember);
+    QVERIFY(QFile::exists(newMember) && QFile::exists(newTop));
+    QVERIFY(!QFile::exists(member) && !QFile::exists(top));
+    QVERIFY(!QDir(QDir(incoming).filePath(QStringLiteral("Rel"))).exists());   // emptied folder gone
+    QVERIFY(QDir(incoming).exists());                                         // landing folder kept
+    QCOMPARE(queue.findItem(id)->status, UsenetItemStatus::Complete);
+
+    // moved outside eMule (share scan): the history follows
+    const QString outside = tmp.filePath(QStringLiteral("outside.nfo"));
+    QVERIFY(queue.relocatePublished(newTop, outside));
+    QVERIFY(!queue.relocatePublished(newTop, outside));
+    QCOMPARE(queue.findItem(id)->publishedPaths.at(1), outside);
+    queue.stop();
+
+    UsenetQueueItem loaded;
+    QVERIFY(UsenetQueueStore::load(UsenetQueueStore::statePath(id), loaded, error));
+    QCOMPARE(loaded.publishedPaths, (QStringList{newMember, outside}));
+    QCOMPARE(loaded.files.at(0).finalPath, newMember);
 }
 
 void tst_UsenetQueue::awkwardSidecarStringsSurviveTheRoundTrip()
@@ -5744,6 +5928,65 @@ void tst_UsenetQueue::aRefetchedRangeIsAskedOfAnotherServer()
     // Done for good: a sealed file refuses.
     QCOMPARE(queue.refetchRange(id, 0, 0, kPartSize, primary.key()), 0);
 
+    queue.stop();
+}
+
+// The last bytes come while the work folder moves: sealing renames the file, so after the move.
+void tst_UsenetQueue::aFileDoneWhileItMovesIsSealedAfterwards()
+{
+    ScopedStatistics stats;
+    constexpr int kTotal = 4;
+    const QByteArray whole = payload(kPartSize * kTotal);
+    FakeNntpServer server;
+    server.addGroup(QStringLiteral("alt.binaries.test"), kTotal, 1, kTotal);
+    for (int p = 1; p <= kTotal; ++p)
+        server.addArticle(messageIdFor(p), makeArticle(whole, p, kTotal, QStringLiteral("mid.bin")));
+    server.setHoldArticle(messageIdFor(2));
+    const quint16 port = server.start();
+    QVERIFY(port != 0);
+
+    eMule::testing::TempDir tmp;
+    thePrefs.setConfigDir(tmp.path());
+    thePrefs.setTempDirs({tmp.filePath(QStringLiteral("temp"))});
+    thePrefs.setIncomingDir(tmp.filePath(QStringLiteral("incoming")));
+    thePrefs.setSharedDirs({});
+
+    UsenetQueue queue;
+    bool held = true;
+    queue.setMoveHold([&held](const QString&) { return held; });
+    queue.applyServers({serverConfig(port, 1)}, 60);
+    queue.start();
+    QSignalSpy finished(&queue, &UsenetQueue::itemFinished);
+    QSignalSpy moved(&queue, &UsenetQueue::itemMoved);
+    QSignalSpy decoded(&queue, &UsenetQueue::articleDecoded);
+    QString error;
+    const QString id = queue.addNzb(makeNzb(QStringLiteral("mid.bin"), kTotal), QStringLiteral("mid"), error);
+    QVERIFY(!id.isEmpty());
+    QTRY_VERIFY_WITH_TIMEOUT(decoded.count() == 1, 20000);
+
+    QCOMPARE(queue.moveItem(id, tmp.filePath(QStringLiteral("elsewhere"))), QString());
+    {
+        QFile f(queue.findItem(id)->files.at(0).tempPath);
+        QVERIFY(f.open(QIODevice::ReadWrite));
+        QVERIFY(f.seek(kPartSize));
+        QCOMPARE(f.write(whole.mid(kPartSize)), qint64(whole.size()) - kPartSize);
+    }
+    server.releaseHeld();
+    const auto allDone = [&] {
+        (void)queue.acceptExternalRange(id, 0, kPartSize, whole.size() - kPartSize);
+        return queue.findItem(id)->files.at(0).allSegmentsDone();
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(allDone(), 20000);
+    QVERIFY(!queue.findItem(id)->files.at(0).finalized);
+    QCOMPARE(moved.count(), 0);
+
+    held = false;
+    QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 30000);
+    QCOMPARE(moved.count(), 1);
+    QVERIFY(finished.at(0).at(1).toBool());
+    QFile f(QDir(thePrefs.incomingDir()).filePath(QStringLiteral("mid.bin")));
+    QVERIFY(f.open(QIODevice::ReadOnly));
+    QCOMPARE(f.readAll(), whole);
     queue.stop();
 }
 

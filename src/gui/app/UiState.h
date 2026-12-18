@@ -153,6 +153,14 @@ public:
         scheduleSave();   // a session that never exits cleanly still keeps it
     }
 
+    /// Epoch seconds of the last "newer peers" notice (thePrefs.newerPeersNotice()); 0 = never.
+    [[nodiscard]] int64_t lastPeerNotice() const { return m_lastPeerNotice; }
+    void setLastPeerNotice(int64_t secs)
+    {
+        m_lastPeerNotice = secs;
+        scheduleSave();
+    }
+
     /// Claim .nzb with the desktop at every start, and give it up when off.
     ///
     /// GUI-only, and here rather than in preferences.yml for exactly the reason
@@ -518,6 +526,19 @@ public:
             scheduleSave();
     }
 
+    /// ed3k room @p room (hex) whose tab the user closed: still joined, only in the rooms list.
+    [[nodiscard]] bool roomTabClosed(const QString& room) const { return m_closedRoomTabs.contains(room); }
+    void setRoomTabClosed(const QString& room, bool closed)
+    {
+        if (room.isEmpty() || closed == m_closedRoomTabs.contains(room))
+            return;
+        if (closed)
+            m_closedRoomTabs << room;
+        else
+            m_closedRoomTabs.removeAll(room);
+        scheduleSave();
+    }
+
     /// Where the last .torrent/.nzb from a search result was saved (empty = Downloads).
     [[nodiscard]] const QString& metaFileSaveDir() const { return m_metaFileSaveDir; }
     void setMetaFileSaveDir(const QString& dir)
@@ -711,6 +732,7 @@ private:
     bool m_windowMaximized = false;
     int  m_optionsLastPage = 0;
     int64_t m_lastVersionCheck = 0;
+    int64_t m_lastPeerNotice = 0;
     bool m_associateNzbFiles = true;
     bool m_associateTorrentFiles = true;
     bool m_associateDlcFiles = false;
@@ -773,6 +795,7 @@ private:
     QMap<QString, QSize> m_dialogSizes;
     QMap<QString, QString> m_torrentCreator;
     QMap<QString, qint64> m_roomReadUpTo;   ///< ed3k room hex → newest read post sent
+    QStringList m_closedRoomTabs;           ///< ed3k rooms (hex) without a tab
     QSet<QString> m_statsTreeExpanded;
     QString m_configDir;   ///< Remembered by load() so save() can run without it.
     std::unique_ptr<QTimer> m_saveTimer;   ///< Debounce for scheduleSave().

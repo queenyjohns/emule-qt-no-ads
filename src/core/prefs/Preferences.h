@@ -217,6 +217,7 @@ struct Ed3kHosterUploadPrefs {
     bool reupload = true;          ///< ed3kHosterUploadReupload: dead own links uploaded again
     bool withdraw = true;          ///< ed3kHosterUploadWithdraw: links withdrawn when the file is unshared
     bool direct = false;           ///< ed3kHosterUploadDirect: lockerup skips the bound interface (VPN)
+    bool plainHttp = true;         ///< ed3kHosterUploadPlainHttp: http:// upload servers a hoster names; off = https only (YAML only for now)
     bool autoUpload = false;       ///< ed3kHosterUploadAuto: automatic uploads
     bool autoChosen = true;        ///< ed3kHosterUploadAutoChosen: files marked "Keep on hosters"
     QStringList autoCategories;    ///< ed3kHosterUploadAutoCategories: files completing there are uploaded
@@ -415,6 +416,10 @@ public:
     void setConnectionChecker(bool val);
     [[nodiscard]] QString connectionCheckerUrl() const;
     void setConnectionCheckerUrl(const QString& val);
+    /// New shared files are gathered this long before the next OFFERFILES, 0 = off.
+    /// YAML only (server.offerBatchSecs), no GUI.
+    [[nodiscard]] uint32 serverOfferBatchSecs() const;
+
     /// Seconds between URL checks. YAML only (network.connectionCheckInterval), no GUI.
     [[nodiscard]] uint32 connectionCheckInterval() const;
     void setConnectionCheckInterval(uint32 val);
@@ -681,8 +686,13 @@ public:
     /// that completes then must still land somewhere.
     [[nodiscard]] QString incomingDirForCategory(int index) const;
 
+    /// Where a finished Usenet release of category @p index lands: the category's
+    /// own folder, else usenetDownloadDir(), else the incoming dir. Same existence
+    /// fallback as incomingDirForCategory().
+    [[nodiscard]] QString usenetDirForCategory(int index) const;
+
     /// Every distinct directory a completed download can land in: the global
-    /// incoming dir plus every category that overrides it. The shared-file
+    /// incoming dir, usenetDownloadDir() and every category that overrides it. The shared-file
     /// scan roots, in other words (MFC: srchybrid/SharedFileList.cpp:577-580).
     [[nodiscard]] QStringList allIncomingDirs() const;
 
@@ -1593,6 +1603,12 @@ public:
     [[nodiscard]] QString usenetWatchDir() const;
     void setUsenetWatchDir(const QString& val);
 
+    /// Folder finished Usenet releases land in; empty = the incoming folder. A
+    /// category's own folder wins. Always shared like incoming (usenetShareFiles
+    /// still decides for the releases). Refused inside temp or config.
+    [[nodiscard]] QString usenetDownloadDir() const;
+    void setUsenetDownloadDir(const QString& val);
+
     /// Rules for reading a yEnc subject line. Empty means the compiled-in set,
     /// which is what every installation runs until somebody edits the file.
     ///
@@ -1783,6 +1799,42 @@ public:
     [[nodiscard]] int btSeedChokingAlgorithm() const;
     /// YAML only (bittorrent.mixedModeAlgorithm): TCP next to uTP; 0 prefer TCP, 1 peer proportional
     [[nodiscard]] int btMixedModeAlgorithm() const;
+    /// YAML only (bittorrent.stopTrackerTimeoutSecs): a stop waits this long (0–30 s) for trackers
+    /// to answer "stopped"; 0 = they are not told.
+    [[nodiscard]] int btStopTrackerTimeoutSecs() const;
+
+    /// <config>/BT: session state, resume files, the torrents-only IP list
+    [[nodiscard]] QString btStateDir() const;
+
+    // -- Anti-leech: a hit gets no upload, its connection stays
+
+    /// Ban peers that take much more than the progress they report
+    [[nodiscard]] bool btAntiLeech() const;
+    void setBtAntiLeech(bool val);
+    /// Ban known leecher clients (peer ID, client name)
+    [[nodiscard]] bool btBanLeecherClients() const;
+    void setBtBanLeecherClients(bool val);
+    /// Private tracker torrents (ALT): none of the checks, the IP list included. Default on.
+    [[nodiscard]] bool btAntiLeechSkipPrivate() const;
+    void setBtAntiLeechSkipPrivate(bool val);
+    /// Torrents-only IP list, <config>/BT/ipfilter.dat. YAML `bittorrent: ipFilter:`
+    [[nodiscard]] bool btIpFilter() const;
+    void setBtIpFilter(bool val);
+    /// Never empty: falls back to kDefaultBtIpFilterUrl
+    [[nodiscard]] QString btIpFilterUrl() const;
+    void setBtIpFilterUrl(const QString& val);
+    static constexpr QLatin1StringView kDefaultBtIpFilterUrl{
+        "https://raw.githubusercontent.com/PBH-BTN/BTN-Collected-Rules/main/combine/all.txt"};
+    [[nodiscard]] bool btIpFilterAutoUpdate() const;
+    void setBtIpFilterAutoUpdate(bool val);
+    /// 1..365
+    static constexpr int kDefaultBtIpFilterUpdateDays = 7;
+    static constexpr int kMaxBtIpFilterUpdateDays = 365;
+    [[nodiscard]] int btIpFilterUpdateDays() const;
+    void setBtIpFilterUpdateDays(int val);
+    /// Secs since epoch of the last successful check, 0 = never. Written by the core.
+    [[nodiscard]] qint64 btIpFilterLastUpdate() const;
+    void setBtIpFilterLastUpdate(qint64 val);
 
     /// Map the listen port through the app's PortMapper (needs enableUPnP).
     [[nodiscard]] bool btPortMapping() const;
@@ -1911,7 +1963,8 @@ public:
     void setEd3kHashRamMiB(int val);
     static constexpr int kMaxEd3kHashRamMiB = 65536;
     /// RAM of the ed3k engine for the Kad records it stores for other nodes, MiB; over it a
-    /// store is answered BUSY. 0 = default (128 MiB). Next node start (ed3k.kadStoreMiB).
+    /// store is answered BUSY. 0 = not chosen yet: the node start sets it by the RAM (256 over
+    /// 40 GiB, else 128). Next node start (ed3k.kadStoreMiB, no GUI).
     [[nodiscard]] int ed3kKadStoreMiB() const;
     void setEd3kKadStoreMiB(int val);
     static constexpr int kMaxEd3kKadStoreMiB = 65536;
@@ -2689,6 +2742,10 @@ public:
 
     [[nodiscard]] uint32 startVersion() const;
     void setStartVersion(uint32 val);
+
+    /// YAML only (general: newerPeersNotice): hint when ed3k nodes run a newer eMule Qt
+    /// and no version check worked for 30 days. Sends nothing.
+    [[nodiscard]] bool newerPeersNotice() const;
 
     [[nodiscard]] bool versionCheckEnabled() const;
     void setVersionCheckEnabled(bool val);

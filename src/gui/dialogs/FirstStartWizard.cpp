@@ -350,7 +350,7 @@ QWidget* FirstStartWizard::setupDesktopRow(QWidget* parent)
     layout->addWidget(new QLabel(tr("Open with eMule Qt:"), group));
 
     m_assocEd2kCheck = new QCheckBox(tr("eD2K/ed3k links"), group);
-    m_assocEd2kCheck->setToolTip(tr("ed2k:// and ed3k: links in the browser"));
+    m_assocEd2kCheck->setToolTip(tr("ed2k:// and ed3k: links in the browser, .emulecollection files"));
     m_assocTorrentCheck = new QCheckBox(tr("Torrents"), group);
     m_assocTorrentCheck->setToolTip(tr(".torrent files and magnet: links"));
     m_assocNzbCheck = new QCheckBox(tr("NZB files"), group);
@@ -621,7 +621,7 @@ void FirstStartWizard::fillFromSettings(const QCborMap& prefs)
     m_ed3kCheck->setChecked(prefs.value(QLatin1StringView("ed3kEnabled")).toBool(true));
     m_hosterCheck->setChecked(prefs.value(QLatin1StringView("ed3kHosterEnabled")).toBool(true));
     m_hosterCheck->setEnabled(m_ed3kCheck->isChecked());
-    m_extControlsCheck->setChecked(prefs.value(QLatin1StringView("showExtControls")).toBool(true));
+    m_extControlsCheck->setChecked(prefs.value(QLatin1StringView("showExtControls")).toBool(false));
     syncFileTypeBoxes();
 
     m_currentMaxConnections = number(QLatin1StringView("maxConnections"));

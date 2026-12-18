@@ -196,6 +196,11 @@ signals:
 private:
     static bool parseFilterDatLine(const std::string& line, uint32& ip1,
                                    uint32& ip2, uint32& level, std::string& desc);
+    /// "1.2.3.0/24" or a bare "1.2.3.4", optionally ", level , description" after it.
+    static bool parseIPv4SpecLine(const std::string& line, uint32& ip1,
+                                  uint32& ip2, uint32& level, std::string& desc);
+    /// " , level , description" from @p from on; kDefaultFilterLevel without one.
+    static void parseLevelTail(const std::string& line, size_t from, uint32& level, std::string& desc);
     static bool parsePeerGuardianLine(const std::string& line, uint32& ip1,
                                       uint32& ip2, uint32& level, std::string& desc);
     /// Recognises an IPv6 entry in any of the shapes real lists use — `2001:db8::/32`,
@@ -213,6 +218,8 @@ private:
     mutable const IPFilterEntry6* m_lastHit6 = nullptr;
     mutable Address m_lastHitAddress;
     bool m_modified = false;
+    quint64 m_loadGen = 0;   ///< newest loadFromDefaultFileAsync or clear
+    quint64 m_imports = 0;   ///< loadFromFile() that read ranges: a load still out keeps them
 };
 
 } // namespace eMule

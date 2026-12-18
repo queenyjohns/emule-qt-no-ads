@@ -126,11 +126,17 @@ void UiState::load(const QString& configDir)
         if (auto rr = root["roomReadUpTo"]; rr && rr.IsMap())
             for (const auto& pair : rr)
                 m_roomReadUpTo[QString::fromStdString(pair.first.as<std::string>())] = pair.second.as<int64_t>(0);
+        if (auto ct = root["closedRoomTabs"]; ct && ct.IsSequence()) {
+            m_closedRoomTabs.clear();
+            for (const auto& item : ct)
+                m_closedRoomTabs << QString::fromStdString(item.as<std::string>(std::string{}));
+        }
         // Older builds kept only the options dialog's size, under keys of its own
         if (const QSize legacy(root["optionsWidth"].as<int>(0), root["optionsHeight"].as<int>(0));
             legacy.width() > 0 && legacy.height() > 0 && !m_dialogSizes.contains(QStringLiteral("OptionsDialog")))
             m_dialogSizes.insert(QStringLiteral("OptionsDialog"), legacy);
         m_lastVersionCheck = root["lastVersionCheck"].as<int64_t>(m_lastVersionCheck);
+        m_lastPeerNotice = root["lastPeerNotice"].as<int64_t>(m_lastPeerNotice);
         m_associateNzbFiles = root["associateNzbFiles"].as<bool>(m_associateNzbFiles);
         m_associateTorrentFiles = root["associateTorrentFiles"].as<bool>(m_associateTorrentFiles);
         m_associateDlcFiles = root["associateDlcFiles"].as<bool>(m_associateDlcFiles);
@@ -293,6 +299,7 @@ void UiState::save(const QString& configDir)
     out << YAML::Key << "windowMaximized"  << YAML::Value << m_windowMaximized;
     out << YAML::Key << "optionsLastPage"  << YAML::Value << m_optionsLastPage;
     out << YAML::Key << "lastVersionCheck" << YAML::Value << m_lastVersionCheck;
+    out << YAML::Key << "lastPeerNotice" << YAML::Value << m_lastPeerNotice;
     out << YAML::Key << "associateNzbFiles" << YAML::Value << m_associateNzbFiles;
     out << YAML::Key << "associateTorrentFiles" << YAML::Value << m_associateTorrentFiles;
     out << YAML::Key << "associateDlcFiles" << YAML::Value << m_associateDlcFiles;
@@ -409,6 +416,13 @@ void UiState::save(const QString& configDir)
         for (auto it = m_roomReadUpTo.cbegin(); it != m_roomReadUpTo.cend(); ++it)
             out << YAML::Key << it.key().toStdString() << YAML::Value << static_cast<int64_t>(it.value());
         out << YAML::EndMap;
+    }
+
+    if (!m_closedRoomTabs.isEmpty()) {
+        out << YAML::Key << "closedRoomTabs" << YAML::Value << YAML::BeginSeq;
+        for (const QString& room : m_closedRoomTabs)
+            out << room.toStdString();
+        out << YAML::EndSeq;
     }
 
     if (!m_sortValues.isEmpty()) {

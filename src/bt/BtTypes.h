@@ -22,6 +22,18 @@ namespace eMule::bt {
     return QDir::toNativeSeparators(dir).toStdString();
 }
 
+/// When the behaviour check calls a peer a leecher (BtProgressLedger).
+struct BtLeechLimits {
+    /// smaller torrents are not checked, bytes
+    qint64 minTorrentSize = 50'000'000;
+    /// time a peer gets to report what it took
+    qint64 graceMs = 30'000;
+    /// how long its address gets no upload
+    qint64 banMs = 24 * 3600 * 1000;
+    /// peers of the local network too (tests)
+    bool localPeers = false;
+};
+
 /// The session's settings, resolved by the daemon from Preferences.
 struct BtSettings {
     quint16 listenPort = 6881;
@@ -58,6 +70,8 @@ struct BtSettings {
     int seedChokingAlgorithm = 1;
     /// TCP next to uTP: 0 prefer TCP, 1 peer proportional (throttles TCP)
     int mixedModeAlgorithm = 0;
+    /// longest wait for trackers to answer "stopped" when the session ends; 0 = not told
+    int stopTrackerTimeoutSecs = 2;
     /// stop seeding at this ratio, percent; 0 = no limit
     int seedRatioPercent = 100;
     /// stop seeding after this long; 0 = no limit
@@ -105,6 +119,15 @@ struct BtSettings {
     /// that needs its tail to play (video, archives, ...) at top priority
     bool previewPiecesFirst = false;
 
+    // -- Anti-leech (BtUploadGuard): no upload to a hit, the connection stays --
+    /// compare what a peer took with the progress it reports
+    bool antiLeech = false;
+    /// known leecher clients by peer ID and client name
+    bool banLeecherClients = false;
+    /// none of it, the IP list included, for private tracker torrents (ALT)
+    bool antiLeechSkipPrivate = true;
+    BtLeechLimits leechLimits;
+
     /// A SAM bridge to use now: I2P on and the router reachable.
     [[nodiscard]] bool hasSam() const { return i2pEnabled && i2pSamPort != 0 && !i2pSamHost.isEmpty(); }
 };
@@ -131,6 +154,8 @@ struct BtStreamSpan {
     /// incomplete and priority 0: nothing more of it comes (its bytes are in libtorrent's
     /// part file, not at path)
     bool skipped = false;
+    /// a piece of it is on disk, so its path must exist
+    bool hasBytes = false;
 };
 
 /// One file of a torrent as the archive preview reads it (BtSession::filePreview).
@@ -197,6 +222,9 @@ struct BtTorrentRow {
     int queuePosition = -1;
     /// part map: up to 256 buckets, each 0..255 = share of its pieces done
     QByteArray pieceMap;
+    /// per bucket of pieceMap: 1 = (most of) its missing pieces are with no connected peer.
+    /// Empty: none lack, or unknown
+    QByteArray lackMap;
     int pieces = 0;
     int pieceLength = 0;
     int numFiles = 0;
@@ -243,6 +271,12 @@ struct BtFileRow {
     /// share of the file's pieces some connected peer has, 0..1 (qBittorrent's
     /// Availability); -1 = N/A (libtorrent sends no piece counts while seeding)
     double availability = -1.0;
+    /// some piece missing here is with no connected peer
+    bool lacking = false;
+    /// BtTorrentRow::pieceMap / lackMap of the file's own pieces: BtSession::filesWithPieces()
+    /// only, for unfinished files
+    QByteArray pieceMap;
+    QByteArray lackMap;
 };
 
 /// A torrent of the last run, read from its resume data without a session (BT off)

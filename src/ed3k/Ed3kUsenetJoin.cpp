@@ -10,6 +10,7 @@
 #include "queue/UsenetQueue.h"
 #include "queue/UsenetQueueItem.h"
 
+#include "utils/BackgroundFileWriter.h"
 #include "utils/Log.h"
 #include "utils/ArgStr.h"
 
@@ -77,6 +78,7 @@ public:
     }
     void setSealHold(SealHold hold) override { m_q.setSealHold(std::move(hold)); }
     void releaseSealHold(const QString& itemId, int fileIndex) override { m_q.releaseSealHold(itemId, fileIndex); }
+    void setMoveHold(MoveHold hold) override { m_q.setMoveHold(std::move(hold)); }
     bool checkArticles(const QString& checkId, const QStringList& messageIds, const QStringList& groups, qint64 date) override
     {
         return m_q.checkArticles(checkId, messageIds, groups, date);
@@ -96,6 +98,7 @@ struct Ed3kUsenetJoin::Post {
     struct Member {
         ffi::Bytes hashes;     ///< block values: own hash, or of a download's Hashes event
         bool hashing = false;
+        bool hashAfterMove = false;   ///< due while its item was moved: onItemMoved()
         quint64 generation = 0;
         std::optional<QDeadlineTimer> holdUntil;
         bool readHeld = false;   ///< sealing waited for reads of the item
@@ -115,6 +118,8 @@ struct Ed3kUsenetJoin::Post {
     bool reaccept = false;
     std::deque<int> claimQueue;
     int claimsRunning = 0;
+    int batches = 0;   ///< reads out of readBatch()
+    std::vector<ffi::TorrentRead> movedReads;   ///< due while the item was moved: onItemMoved()
     bool finished = false;   ///< the item finished; dropped once no hash is pending
     /// §4.1: the post root of <meta type="ed3k">
     std::optional<ffi::Root> link;
@@ -149,6 +154,7 @@ void Ed3kUsenetJoin::connectQueue(usenet::UsenetQueue& queue)
     connect(&queue, &Q::itemAdded, this, &Ed3kUsenetJoin::onItemAdded);
     connect(&queue, &Q::itemRemoved, this, &Ed3kUsenetJoin::onItemRemoved);
     connect(&queue, &Q::itemFinished, this, &Ed3kUsenetJoin::onItemFinished);
+    connect(&queue, &Q::itemMoved, this, &Ed3kUsenetJoin::onItemMoved);
     connect(&queue, &Q::articleDecoded, this, &Ed3kUsenetJoin::onArticleDecoded);
     connect(&queue, &Q::filesRepaired, this, &Ed3kUsenetJoin::onFilesRepaired);
     connect(&queue, &Q::articlesChecked, this, &Ed3kUsenetJoin::onArticlesChecked);
@@ -161,6 +167,12 @@ void Ed3kUsenetJoin::start()
     beginStart();
     QDir().mkpath(usenetDir());
     m_queue.setSealHold([this](const QString& itemId, int fileIndex) { return sealHold(itemId, fileIndex); });
+    m_queue.setMoveHold([this](const QString& itemId) {
+        const auto post = findPost(itemId);
+        // none of them begins anew while it moves (moving()), so this ends
+        return post && (post->batches > 0
+                        || std::ranges::any_of(post->members, [](const Post::Member& m) { return !m.writing.empty() || m.hashing; }));
+    });
     for (const QString& id : m_queue.itemIds())
         (void)ensurePost(id);
     // deleted volumes first: their records go out with the kept ones
@@ -203,6 +215,7 @@ void Ed3kUsenetJoin::stop()
     m_deletedChecking.clear();
     m_deletedRetryAt.clear();
     m_queue.setSealHold({});
+    m_queue.setMoveHold({});
     for (const auto& [id, f] : held)
         m_queue.releaseSealHold(id, f);
     pumpSession();
@@ -387,6 +400,23 @@ void Ed3kUsenetJoin::onItemRemoved(const QString& itemId, bool deleteFiles)
     // its files are gone or the user does not want them: not shared any more
     unshareOwner(itemId);
     dropKept(itemId);
+    pumpSession();
+}
+
+void Ed3kUsenetJoin::onItemMoved(const QString& itemId)
+{
+    const auto post = findPost(itemId);
+    if (!post)
+        return;
+    for (std::size_t f = 0; f < post->members.size(); ++f)
+        if (const auto m = post->join.member(f); m && m->root && downloading(*m->root))
+            requestBlocks(*m->root);
+    // reads and hashes that waited for the move
+    for (std::size_t f = 0; f < post->members.size(); ++f)
+        if (std::exchange(post->members[f].hashAfterMove, false))
+            onMemberComplete(itemId, int(f));
+    if (auto reads = std::exchange(post->movedReads, {}); !reads.empty())
+        serveReads(itemId, std::move(reads));
     pumpSession();
 }
 
@@ -828,10 +858,8 @@ void Ed3kUsenetJoin::dropPost(const QString& itemId, bool keepBlob)
         m_posts.erase(it);
     }
     dropDirty(itemId);
-    if (!keepBlob) {
-        forgetBlobWrites(joinPath(itemId));
-        QFile::remove(joinPath(itemId));
-    }
+    if (!keepBlob)   // was: forgetBlobWrites + remove; it waited for a save under way (fsync, ~1 s on a busy disk)
+        BackgroundFileWriter::instance().removeLater(joinPath(itemId));
 }
 
 void Ed3kUsenetJoin::serveReads(const QString& itemId, std::vector<ffi::TorrentRead> reads)
@@ -847,6 +875,15 @@ void Ed3kUsenetJoin::serveReads(const QString& itemId, std::vector<ffi::TorrentR
 
 void Ed3kUsenetJoin::readBatch(const QString& itemId, std::vector<ffi::TorrentRead> reads, bool again)
 {
+    const auto owner = findPost(itemId);
+    if (!owner)
+        return;
+    if (moving(itemId)) {
+        // an open file holds up the move (Windows), and the path is about to change
+        owner->movedReads.insert(owner->movedReads.end(), reads.begin(), reads.end());
+        return;
+    }
+    ++owner->batches;
     std::vector<FileRead> files;
     files.reserve(reads.size());
     for (const auto& r : reads)
@@ -854,7 +891,9 @@ void Ed3kUsenetJoin::readBatch(const QString& itemId, std::vector<ffi::TorrentRe
     std::vector<QString> paths;
     for (const auto& f : files)
         paths.push_back(f.path);
-    readInBackground(itemId, std::move(files), [this, itemId, again, paths = std::move(paths), reads = std::move(reads)](ReadResults bytes) {
+    readInBackground(itemId, std::move(files), [this, itemId, again, of = std::weak_ptr(owner), paths = std::move(paths), reads = std::move(reads)](ReadResults bytes) {
+        if (const auto p = of.lock())
+            --p->batches;
         // runs after any next batch was queued
         const auto release = qScopeGuard([this, itemId] { releaseReadHolds(itemId); });
         std::vector<ffi::TorrentRead> more;
@@ -974,6 +1013,10 @@ void Ed3kUsenetJoin::onMemberComplete(const QString& itemId, int fileIndex)
     Post::Member& m = post->members[std::size_t(fileIndex)];
     if (m.hashing)
         return;
+    if (moving(itemId)) {
+        m.hashAfterMove = true;
+        return;
+    }
     m.hashing = true;
     m.generation = ++m_hashGeneration;
     const QString path = memberPath(itemId, fileIndex);
@@ -1192,6 +1235,13 @@ void Ed3kUsenetJoin::reportProblem(const QString& itemId, int fileIndex, const Q
     emit memberProblem(itemId, fileIndex, message);
 }
 
+bool Ed3kUsenetJoin::moving(const QString& itemId) const
+{
+    // a completed item's move is of its published files, without itemMoved()
+    const auto* item = m_queue.findItem(itemId);
+    return item && item->movePermille >= 0 && item->status != usenet::UsenetItemStatus::Complete;
+}
+
 bool Ed3kUsenetJoin::sealHold(const QString& itemId, int fileIndex)
 {
     if (!m_started || !m_session.isRunning())
@@ -1310,6 +1360,8 @@ std::vector<std::uint64_t> Ed3kUsenetJoin::wantedBlocks(const Download& d) const
     const auto* item = m_queue.findItem(d.owner);
     if (!post || !item || d.member >= item->files.size() || item->files.at(d.member).finalized)
         return {};
+    if (item->movePermille >= 0)
+        return {};   // being moved: asked again from onItemMoved()
     const auto missing = post->join.missing(std::uint64_t(d.member));
     if (!missing)
         return {};
@@ -1345,7 +1397,8 @@ bool Ed3kUsenetJoin::writeBlock(QString itemId, int fileIndex, std::uint64_t off
         return false;
     const auto& st = item->files.at(fileIndex);
     // a sealed file is the queue's and post-processing's now
-    if (st.finalized || st.tempPath.isEmpty())
+    // being moved: the copy would miss it; still wanted afterwards
+    if (st.finalized || st.tempPath.isEmpty() || item->movePermille >= 0)
         return false;
     if (fileIndex >= int(post->members.size()))
         return false;

@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(eMuleQt
-    VERSION 0.8.20
+    VERSION 0.8.23
     DESCRIPTION "eMule P2P file sharing client — Qt 6 port"
     LANGUAGES CXX
 )
@@ -585,6 +585,14 @@ vcpkg, or set BOOST_ROOT) or pass -DEMULE_BITTORRENT=OFF")
             # upload slots per torrent: a lowered limit closes open slots (docs/BitTorrentModule.md)
             COMMAND ${CMAKE_COMMAND}
                 -DPATCH=${CMAKE_SOURCE_DIR}/src/vcpkg-ports/libtorrent/fix-upload-slot-limits.patch
+                -P ${CMAKE_SOURCE_DIR}/cmake/ApplyPatch.cmake
+            # outgoing_interfaces "<v4>,<v6>": connects bind to an address of the peer's family
+            COMMAND ${CMAKE_COMMAND}
+                -DPATCH=${CMAKE_SOURCE_DIR}/src/vcpkg-ports/libtorrent/fix-outgoing-interface-family.patch
+                -P ${CMAKE_SOURCE_DIR}/cmake/ApplyPatch.cmake
+            # macOS: one failed IPv6 send ended all reads of that UDP socket (DHT, uTP)
+            COMMAND ${CMAKE_COMMAND}
+                -DPATCH=${CMAKE_SOURCE_DIR}/src/vcpkg-ports/libtorrent/fix-udp-read-addr-not-available.patch
                 -P ${CMAKE_SOURCE_DIR}/cmake/ApplyPatch.cmake
         )
         FetchContent_MakeAvailable(libtorrent)

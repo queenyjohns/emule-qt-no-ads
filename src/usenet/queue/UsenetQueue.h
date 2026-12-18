@@ -50,6 +50,7 @@
 #include "stream/UsenetStreamIndex.h"
 #include "utils/Types.h"
 
+#include <QDateTime>
 #include <QElapsedTimer>
 #include <QHash>
 #include <QList>
@@ -57,6 +58,7 @@
 #include <QObject>
 #include <QSet>
 #include <QPair>
+#include <QSemaphore>
 #include <QString>
 
 #include <algorithm>
@@ -161,6 +163,11 @@ public:
     void waitForRestore();
     /// start() reads the stored items on a worker (the daemon); off: inline (tests).
     void setBackgroundRestore(bool on) { m_backgroundRestore = on; }
+
+    /// Deletes the `.usenetpart` files no item has any more (a crash, a removed sidecar), in
+    /// the Usenet folders and the work folders; untouched since @p before. Off this thread;
+    /// tried again later while an item is being finished. start() does it once, some minutes in.
+    void sweepOrphanedParts(const QDateTime& before);
 
     /// Block until every posted `.nzbstate` write is on disk. stop() does this;
     /// tests that read a sidecar mid-run call it first.
@@ -296,13 +303,24 @@ public:
     /// The hold on @p fileIndex is over: seal it now if every article resolved.
     void releaseSealHold(const QString& itemId, int fileIndex);
 
+    /// Asked before a move to another folder copies an item's files: true while writes of
+    /// ed3k blocks to them are still queued. No new ones while item.movePermille >= 0.
+    using MoveHold = std::function<bool(const QString& itemId)>;
+    void setMoveHold(MoveHold hold) { m_moveHold = std::move(hold); }
+
     /// Move @p id into category @p category, or out of one with 0.
     bool setItemCategory(const QString& id, int category);
 
     /// "Move to" (#187): the item's work folder to `<dir>/<id>`, off the main thread once
     /// nothing is in flight. Paused meanwhile; running (or failed on a full disk) items
-    /// start again there. Empty: started; else why not (English).
+    /// start again there. A complete item moves its published files into @p dir instead
+    /// (subfolders under its landing folder kept); the history follows. Empty: started;
+    /// else why not (English).
     [[nodiscard]] QString moveItem(const QString& id, const QString& dir);
+
+    /// A published file is at @p to now (the share scan found it moved, or a move):
+    /// every item that published @p from names @p to. True: one did.
+    bool relocatePublished(const QString& from, const QString& to);
 
     /// Renumber every item's category after the list was reordered or trimmed.
     ///
@@ -599,6 +617,8 @@ signals:
     /// can broadcast it *uncoalesced*: this is a transition, not a latest value,
     /// and collapsing it inside a coalescing window loses it entirely.
     void itemFinished(const QString& id, bool success, const QString& message);
+    /// A move of its unfinished files ended, also one that failed.
+    void itemMoved(const QString& id);
     /// checkArticles() done: @p present held by an account, @p missing refused by every
     /// account, @p unknown no answer (transport, nothing leasable for long).
     void articlesChecked(const QString& checkId, int present, int missing, int unknown);
@@ -606,6 +626,9 @@ signals:
     /// Files a release just put into incoming under their final names (the daemon
     /// remembers them for usenetShareFiles, #177)
     void filesPublished(const QStringList& paths);
+
+    /// Move to of a complete release moved @p from to @p to (the share follows it)
+    void fileRelocated(const QString& from, const QString& to);
 
     /// setEnginePaused() changed the answer.
     void enginePausedChanged(bool paused);
@@ -724,6 +747,8 @@ private:
         bool rerunWanted = false;
     };
 
+    struct PublishJob;
+
     struct ItemRuntime {
         std::unique_ptr<UsenetQueueItem> item;
         QHash<quint64, SegmentAttempt> attempts;
@@ -745,6 +770,11 @@ private:
         /// A job is with the post-processing thread. Nothing may dispatch for
         /// this item, and no second job may start, until it comes back.
         bool postRunning = false;
+
+        /// The job is back and its files are being renamed into place on the
+        /// disk pool. postRunning stays set; the processor is free already.
+        bool publishing = false;
+        std::shared_ptr<PublishJob> publishJob;   ///< set while publishing
 
         /// The stage the running job last reported, and since when — the
         /// statistics' time per stage. Runtime only.
@@ -848,7 +878,7 @@ private:
         // only be a second thing that can disagree with the first — the call
         // articleDigest already makes for itself. The *names* it produces are
         // persisted; the list is not.
-        enum class Par2NamesState { Unread, Loaded, Unavailable };
+        enum class Par2NamesState { Unread, Reading, Loaded, Unavailable };
         Par2NamesState par2NamesState = Par2NamesState::Unread;
         Par2NameIndex par2Names;
 
@@ -906,6 +936,14 @@ private:
     /// @p items into the queue (m_itemsRestored). @p announce: itemAdded each, and dispatched
     /// when running (start()'s read, done after the queue started).
     void adoptRestored(std::vector<std::unique_ptr<UsenetQueueItem>> items, bool announce);
+    struct PartLeftover {
+        QString path;
+        qint64 size = 0;
+        QDateTime modified;
+    };
+    /// Those of @p found without an item are deleted on a pool thread. @p stateIds: the items
+    /// on disk before the listing.
+    void removeOrphanedParts(std::vector<PartLeftover> found, const QSet<QString>& stateIds, const QDateTime& before);
     /// start()'s read of generation @p gen is done: adoptRestored().
     void finishRestore(quint64 gen);
     void startWorkers();
@@ -998,10 +1036,12 @@ private:
     /// Whether @p dir has room to receive a release, for the publish gate.
     /// Unknown reads as "no" for the same reason it does at dispatch: a volume
     /// nobody can measure is not one to copy gigabytes onto.
-    [[nodiscard]] bool volumeHasRoom(const QString& dir) const;
+    [[nodiscard]] std::optional<bool> volumeHasRoom(const QString& dir) const;   ///< nullopt: not measured yet
     /// The disk floor for one item: the shared stall for the default folder, a measured
-    /// (cached) answer for a folder it was moved to (#187).
+    /// (cached) answer for a folder it was moved to (#187). Measured on the pool only;
+    /// blocked until the first answer.
     [[nodiscard]] bool itemDiskBlocked(const ItemRuntime& rt);
+    void applyRootProbe(const QString& root, const DiskProbe& probe);
     [[nodiscard]] static bool rootBlocked(const DiskProbe& probe);
     /// Ends @p rt's extractions without waiting for them and, with @p dir, deletes that folder
     /// on the pool once they are out of it. The folder is renamed aside now.
@@ -1013,6 +1053,12 @@ private:
     void finishMove(const QString& id, const QString& from, const QString& to, const QString& error);
     /// Copies the move's progress into the item while it runs (every 500 ms).
     void pollMoveProgress(const QString& id);
+    /// moveItem() of a complete item: its published files into @p dir on a worker.
+    [[nodiscard]] QString moveCompleted(ItemRuntime& rt, const QString& dir);
+    void finishCompletedMove(const QString& id, const QList<QPair<QString, QString>>& moved,
+                             const QString& error);
+    /// @p from → @p to in @p item's publishedPaths and finalPaths. True: it named @p from.
+    static bool rebasePublished(UsenetQueueItem& item, const QString& from, const QString& to);
 
     /// A connection died at the proxy. Parks the whole queue for the retry
     /// interval, and re-asks noteWaitReason() for every item — never a statement
@@ -1078,6 +1124,16 @@ private:
     /// state either way: a read that failed must not be retried once per
     /// article.
     void learnPar2Names(ItemRuntime& rt);
+
+    /// What learnPar2Names() read on the disk pool.
+    struct Par2NamesRead {
+        enum class Outcome { NotLanded, TooLarge, Read };
+        Outcome outcome = Outcome::NotLanded;
+        eMule::usenet::Par2FileList list;
+        qint64 ms = 0;
+    };
+    [[nodiscard]] static Par2NamesRead readPar2Names(const QStringList& candidates);
+    void onPar2NamesRead(const QString& itemId, const Par2NamesRead& read);
 
     /// Give @p fileIndex the name the PAR2 set has for it, if its first 16 KiB
     /// are readable and the match is unambiguous.
@@ -1232,8 +1288,34 @@ private:
     /// False when there is nothing left to add, which is what ends the cycle.
     bool requestPar2Volumes(ItemRuntime& rt, int blocks);
 
-    /// Rename the staged files into place and offer them to the share.
-    void publishStaged(ItemRuntime& rt, const eMule::usenet::UsenetPostResult& result);
+    /// Offer the staged files publishOnDisk() renamed into place to the share.
+    void publishStaged(ItemRuntime& rt, const eMule::usenet::UsenetPostResult& result,
+                       const QList<bool>& renamed);
+
+    /// The disk side of a publish, run on the disk pool: renames, then which of
+    /// the probe exist, then the consumed volumes removed.
+    struct PublishDisk {
+        QList<bool> renamed;      ///< per result.staged
+        QSet<QString> existing;   ///< of probe
+    };
+    struct PublishJob {
+        eMule::usenet::UsenetPostResult result;
+        QStringList probe;
+        std::atomic<bool> cancel = false;   ///< item removed with its files: undo
+        QSemaphore done;                    ///< released once `disk` is filled
+        PublishDisk disk;
+        bool undone = false;
+    };
+    /// Puts the staged files in place on the disk pool; onPublished() completes the item.
+    void startPublish(ItemRuntime& rt, const eMule::usenet::UsenetPostResult& result, const QStringList& probe);
+    /// A restored item whose publish a stop cut off: goes on with it.
+    void resumePublish(ItemRuntime& rt);
+    /// stop(): takes in the publishes under way, with a bounded wait.
+    void finishPublishes();
+    static void publishOnDisk(PublishJob& job);
+    /// Any thread: removes what @p job put into incoming.
+    static void undoPublish(PublishJob& job);
+    void onPublished(const std::shared_ptr<PublishJob>& job);
 
     void failItem(ItemRuntime& rt, const QString& message);
 
@@ -1501,6 +1583,7 @@ private:
     UsenetPostProcessor* m_postProcessor = nullptr;
     /// ed3k join: keeps a file unsealed while ed3k fills its holes
     SealHold m_sealHold;
+    MoveHold m_moveHold;
 
     bool m_par2Enabled    = true;
     bool m_renameEnabled  = true;
@@ -1560,8 +1643,8 @@ private:
     QElapsedTimer m_diskCheckClock;
     /// itemDiskBlocked() for moved items: per folder, measured each kDiskCheckIntervalMs.
     struct RootRoom {
-        QElapsedTimer clock;
-        bool blocked = false;
+        QElapsedTimer clock;    ///< last answer; invalid: none yet
+        bool blocked = true;
         bool probing = false;   ///< a measure is on the pool
     };
     QHash<QString, RootRoom> m_rootRoom;
@@ -1595,6 +1678,7 @@ private:
 
     bool m_running = false;
     bool m_itemsRestored = false;   ///< m_items holds what is on disk
+    bool m_partsSwept = false;      ///< sweepOrphanedParts() is planned, once a run
     /// start()'s read of the stored items (was: on this thread, a YAML parse per item)
     std::thread m_restoreThread;
     std::vector<std::unique_ptr<UsenetQueueItem>> m_restored;   ///< its result, read after the join

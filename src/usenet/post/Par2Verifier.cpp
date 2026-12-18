@@ -123,6 +123,11 @@ QList<Par2FoundBlock> Par2Verifier::locate(const QString& par2Path, const QStrin
 
 namespace {
 
+/// Repair buffer limit, par2cmdline's own floor. In bytes: only the par2 command
+/// line takes megabytes. 256 here once meant 8-byte chunks, so a repair read the
+/// whole release once per 8 bytes of block size.
+constexpr size_t kPar2MemoryLimit = size_t(256) * 1024 * 1024;
+
 /// The 16 raw bytes, in natural order.
 ///
 /// Not MD5Hash::print(): it prints hash[15] first (md5.cpp:53), so anything
@@ -180,7 +185,9 @@ class RepairerBridge final : public Par2::Par2Repairer {
 public:
     RepairerBridge(std::ostream& sout, std::ostream& serr,
                    Par2Verifier::ProgressFn progress, Par2Verifier::CancelFn cancelCheck)
-        : Par2::Par2Repairer(sout, serr, Par2::nlQuiet)
+        // nlNormal when watched: par2 calls SigProgress (our only cancel point) only
+        // above nlQuiet. Quiet ignored every stop: a shutdown waited out a whole scan
+        : Par2::Par2Repairer(sout, serr, (progress || cancelCheck) ? Par2::nlNormal : Par2::nlQuiet)
         , m_progress(std::move(progress))
         , m_cancelCheck(std::move(cancelCheck))
     {
@@ -223,6 +230,7 @@ public:
         r.missingFiles    = int(missingfilecount);
         r.renamedFiles    = int(renamedfilecount);
         r.repairedBlocks  = m_repairRan ? m_blocksAtRepair : 0;
+        r.repairPasses    = m_repairRan && chunksize > 0 ? qint64((blocksize + chunksize - 1) / chunksize) : 0;
         r.backupFiles     = backupFiles();
 
         // Only once a scan ran: a failed PreProcess() snapshots before the source
@@ -429,7 +437,8 @@ Par2Result Par2Verifier::run(const QString& par2Path, const QString& basePath,
     if (!base.endsWith(QDir::separator()))
         base += QDir::separator();
 
-    std::ostringstream sout;
+    // Discards: nlNormal prints a progress line per 0.1 %, nobody reads it
+    std::ostream sout(nullptr);
     std::ostringstream serr;
 
     // PreProcess() is not optional. It is what loads the packets and builds
@@ -481,9 +490,13 @@ Par2Result Par2Verifier::run(const QString& par2Path, const QString& basePath,
 
         if (const Par2::Result pre = repairer.PreProcess(commandline); pre != Par2::eSuccess) {
             result = repairer.snapshot();
-            result.outcome = pre == Par2::eInsufficientCriticalData ? Par2Outcome::NoPar2Files
-                                                                   : Par2Outcome::Error;
+            // a stop while loading the volumes' packets fails PreProcess too
+            result.outcome = repairer.wasCancelled() ? Par2Outcome::Cancelled
+                : pre == Par2::eInsufficientCriticalData ? Par2Outcome::NoPar2Files
+                                                         : Par2Outcome::Error;
             result.message = QString::fromStdString(serr.str()).trimmed();
+            if (result.outcome == Par2Outcome::Cancelled)
+                return result;
             return logged(std::move(result));
         }
 
@@ -497,7 +510,7 @@ Par2Result Par2Verifier::run(const QString& par2Path, const QString& basePath,
         // which is what lets a re-run pick up volumes fetched after the first
         // pass without being told about them.
         const Par2::Result rc = repairer.Process(
-            /*memorylimit*/ 256,                       // megabytes; par2cmdline's own floor
+            kPar2MemoryLimit,
             base.toStdString(),                        // ignored; see the note above
             /*nthreads*/ quint32(qMax(1, QThread::idealThreadCount())),
             /*filethreads*/ 2,

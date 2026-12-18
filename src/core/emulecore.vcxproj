@@ -242,6 +242,7 @@
     <ClCompile Include="friends\FriendList.cpp" />
     <ClCompile Include="net\HttpClientReqSocket.cpp" />
     <ClCompile Include="ipfilter\IPFilter.cpp" />
+    <ClCompile Include="ipfilter\BtIpFilterUpdater.cpp" />
     <ClCompile Include="ipfilter\IpFilterUpdater.cpp" />
     <ClCompile Include="geo\CdnRanges.cpp" />
     <ClCompile Include="geo\GeoIpUpdater.cpp" />
@@ -286,6 +287,7 @@
     <ClCompile Include="net\LastCommonRouteFinder.cpp" />
     <ClCompile Include="net\ListenSocket.cpp" />
     <ClCompile Include="net\DefaultGateway.cpp" />
+    <ClCompile Include="net\ProxiedPeerCheck.cpp" />
     <ClCompile Include="net\RouterLocator.cpp" />
     <ClCompile Include="portmap\PortMapTypes.cpp" />
     <ClCompile Include="portmap\PortMapWire.cpp" />
@@ -335,6 +337,7 @@
     <ClCompile Include="utils\BackgroundFileWriter.cpp" />
     <ClCompile Include="utils\BlockFileWriter.cpp" />
     <ClCompile Include="utils\DiskLoadLimiter.cpp" />
+    <ClCompile Include="utils\DiskPool.cpp" />
     <ClCompile Include="utils\ReadOnceHint.cpp" />
     <ClCompile Include="utils\StallWatchdog.cpp" />
     <ClCompile Include="utils\FileDate.cpp" />
@@ -572,6 +575,7 @@
     <QtMoc Include="portmap\UPnPWorker.h" />
     <QtMoc Include="net\HttpClientReqSocket.h" />
     <QtMoc Include="ipfilter\IPFilter.h" />
+    <QtMoc Include="ipfilter\BtIpFilterUpdater.h" />
     <QtMoc Include="ipfilter\IpFilterUpdater.h" />
     <QtMoc Include="net\ScheduledUpdater.h" />
     <QtMoc Include="geo\GeoIpUpdater.h" />
@@ -663,6 +667,7 @@
     <ClInclude Include="utils\BlockRuns.h" />
     <ClInclude Include="utils\OtherFunctions.h" />
     <ClInclude Include="net\DefaultGateway.h" />
+    <ClInclude Include="net\ProxiedPeerCheck.h" />
     <ClInclude Include="net\RouterLocator.h" />
     <ClInclude Include="portmap\PortMapTypes.h" />
     <ClInclude Include="portmap\PortMapWire.h" />

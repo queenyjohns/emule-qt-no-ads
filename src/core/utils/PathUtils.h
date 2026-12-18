@@ -58,6 +58,10 @@ enum class AppDir {
 /// cleaned, separators normalised, case-insensitive on Windows and macOS.
 [[nodiscard]] bool samePath(const QString& a, const QString& b);
 
+/// @p path relative to @p base when it lies strictly inside it, else empty.
+/// Same rules as samePath() (no disk access); a drive root like "D:/" works.
+[[nodiscard]] QString pathUnder(const QString& base, const QString& path);
+
 /// Free disk space in bytes on the volume containing @p path.
 /// Returns 0 on error.
 ///
@@ -72,6 +76,22 @@ enum class AppDir {
 /// is unreadable is a different decision from pausing them because the disk is
 /// full, and only the caller knows which way it wants to be wrong.
 [[nodiscard]] std::optional<std::uint64_t> tryFreeDiskSpace(const QString& path);
+
+/// Whether folder @p dir exists. On the main thread and a mounted volume (network, cloud,
+/// external) no stat: the last answer, refreshed on a pool thread every 15 s, true until
+/// the first. Elsewhere asked at once. Any thread.
+[[nodiscard]] bool cachedDirExists(const QString& dir);
+
+/// tryFreeDiskSpace() kept like cachedDirExists(); @c known false until the first answer.
+struct CachedFreeSpace {
+    bool known = false;
+    std::optional<std::uint64_t> free;
+};
+[[nodiscard]] CachedFreeSpace cachedFreeDiskSpace(const QString& path);
+
+/// @p path is on a volume whose stat may block: a mounted one (network, cloud, external),
+/// on Windows a share, network/removable/optical drive. Judged without asking the disk.
+[[nodiscard]] bool onSlowVolume(const QString& path);
 
 /// The volume of @p path is gone: an external disk unplugged (/Volumes/X, /media/user/X,
 /// /mnt/X), a drive letter or share missing. A folder not made yet on a present volume is not.

@@ -719,10 +719,7 @@ void detailsOf(const QString& hexRoot, bool generalOnly, QObject* guard,
         MediaInfo mi;
         if (media && extractMediaInfo(path, mi))
             insertMediaInfoFields(m, mi);
-        QCoreApplication* const app = QCoreApplication::instance();
-        if (!app)
-            return;
-        QMetaObject::invokeMethod(app, [m = std::optional(std::move(m)), reply, guard] {
+        postToMainThread([m = std::optional(std::move(m)), reply, guard] {
             if (guard)
                 reply(m);
         });
@@ -742,6 +739,10 @@ UsenetStreamSource streamFrom([[maybe_unused]] const QString& hexRoot, [[maybe_u
         return src;
     const auto info = s_downloads->info(*r);
     if (!info || info->state == ed3k::Ed3kDownloadInfo::State::Failed || info->path.isEmpty())
+        return src;
+    // had bytes (running or complete), file moved or deleted: 404, the GUI tells it
+    if ((info->done > 0 || info->state == ed3k::Ed3kDownloadInfo::State::Complete)
+        && !QFileInfo::exists(info->path))
         return src;
     const auto held = s_downloads->playFrom(*r, std::uint64_t(offset), steer);
     if (!held)

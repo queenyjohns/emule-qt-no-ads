@@ -9,6 +9,7 @@
 #include "utils/PathUtils.h"
 #include "dialogs/OptionsDialog.h"
 #include "dialogs/BtI2pPage.h"
+#include "dialogs/BtSecurityPage.h"
 #include "dialogs/TrackerListDialog.h"
 #include "utils/Log.h"
 #include "utils/MenuUtils.h"
@@ -828,6 +829,7 @@ void OptionsDialog::setupSidebar()
     static constexpr PageDef kBitTorrentPages[] = {
         {PageBitTorrent,    QT_TR_NOOP("BitTorrent"),    QStyle::SP_DriveNetIcon,           "Torrent.ico"},
         {PageBtConnection,  QT_TR_NOOP("Connection"), QStyle::SP_DirLinkIcon,           "Connection.ico"},
+        {PageBtSecurity,    QT_TR_NOOP("Security"),   QStyle::SP_CustomBase,            "Security.ico"},
         // own icon in both modes (no MFC original, no standard one)
         {PageBtI2p,         QT_TR_NOOP("I2P"),        QStyle::SP_CustomBase,            "I2P.ico"},
     };
@@ -1000,6 +1002,13 @@ void OptionsDialog::setupPages()
 #else
     addPage(PageEd3kHosterUpload, new QWidget(this));   // empty slot, not in the sidebar (hasPage)
 #endif
+#ifdef EMULE_HAVE_BITTORRENT
+    m_btSecurityPage = new BtSecurityPage(m_ipc, this);
+    connect(m_btSecurityPage, &BtSecurityPage::changed, this, &OptionsDialog::markDirty);
+    addPage(PageBtSecurity,     m_btSecurityPage);
+#else
+    addPage(PageBtSecurity,     new QWidget(this));
+#endif
     connect(m_ed3kPages, &Ed3kOptionsPages::changed, this, &OptionsDialog::markDirty);
     // single transfer mode (ed3k only): greyed while ed3k or the network is off
     for (QCheckBox* check : {m_ed3kPages->nodeEnabledCheck(), m_usenetEnabledCheck, m_btEnabledCheck})
@@ -1098,13 +1107,13 @@ QWidget* OptionsDialog::createGeneralPage()
     // no MFC original to match here, and LaunchServices can give the scheme back
     m_associateEd2kCheck = new QCheckBox(tr("Open eD2K and ed3k links with eMule Qt"), miscGroup);
     m_associateEd2kCheck->setToolTip(
-        tr("Makes eMule Qt the default app for ed2k:// and ed3k: links. Turning it off "
+        tr("Makes eMule Qt the default app for ed2k:// and ed3k: links and .emulecollection files. Turning it off "
            "hands them to another app that opens them, if there is one."));
     miscLayout->addWidget(m_associateEd2kCheck);
     connect(m_associateEd2kCheck, &QCheckBox::toggled, this, &OptionsDialog::markDirty);
 #else
     auto* ed2kLinksBtn = new QPushButton(tr("Handle eD2K Links"), miscGroup);
-    ed2kLinksBtn->setToolTip(tr("Makes eMule Qt the handler for ed2k:// and ed3k: links."));
+    ed2kLinksBtn->setToolTip(tr("Makes eMule Qt the handler for ed2k:// and ed3k: links and .emulecollection files."));
     connect(ed2kLinksBtn, &QPushButton::clicked, this, [] {
         eMule::registerEd2kUrlScheme();
     });
@@ -1134,8 +1143,8 @@ QWidget* OptionsDialog::createGeneralPage()
 
     auto* versionCheckRow = new QHBoxLayout;
     m_versionCheckBox = new QCheckBox(tr("Check for new version"), startupGroup);
-    m_versionCheckBox->setToolTip(tr("When off, eMule Qt still checks once a week, but only "
-                                     "tells you about an update that is required."));
+    m_versionCheckBox->setToolTip(tr("When off, eMule Qt never checks by itself, not even for a "
+                                     "required update. You can still check from the Tools menu."));
     versionCheckRow->addWidget(m_versionCheckBox);
     m_versionCheckDaysSpin = new QSpinBox(startupGroup);
     m_versionCheckDaysSpin->setRange(1, 14);
@@ -4363,6 +4372,31 @@ QWidget* OptionsDialog::createUsenetPage()
 
     advancedLayout->addWidget(addGroup);
 
+    // -- Download folder (usenetDownloadDir) --------------------------------
+    auto* dlDirGroup = new QGroupBox(tr("Download folder"), page);
+    auto* dlDirLayout = new QVBoxLayout(dlDirGroup);
+    auto* dlDirRow = new QHBoxLayout;
+    dlDirLayout->addLayout(dlDirRow);
+    m_usenetDownloadDirEdit = new QLineEdit(dlDirGroup);
+    m_usenetDownloadDirEdit->setPlaceholderText(tr("Incoming folder"));
+    m_usenetDownloadDirEdit->setToolTip(
+        tr("Leave empty to save Usenet downloads to the incoming folder. A category "
+           "with a folder of its own still uses that one.\n\n"
+           "This folder is shared like the incoming folder."));
+    dlDirRow->addWidget(m_usenetDownloadDirEdit, 1);
+    m_usenetDownloadDirBrowse = new QPushButton(tr("Browse…"), dlDirGroup);
+    dlDirRow->addWidget(m_usenetDownloadDirBrowse);
+    advancedLayout->addWidget(dlDirGroup);
+    connect(m_usenetDownloadDirEdit, &QLineEdit::textEdited, this, &OptionsDialog::markDirty);
+    connect(m_usenetDownloadDirBrowse, &QPushButton::clicked, this, [this] {
+        const QString dir = FolderPickerDialog::getExistingDirectory(
+            this, m_ipc, tr("Usenet download folder"), m_usenetDownloadDirEdit->text());
+        if (dir.isEmpty())
+            return;
+        m_usenetDownloadDirEdit->setText(dir);
+        markDirty();
+    });
+
     // -- Watch folder -------------------------------------------------------
     auto* watchGroup = new QGroupBox(tr("Watch folder"), page);
     auto* watchLayout = new QVBoxLayout(watchGroup);
@@ -4510,8 +4544,9 @@ QWidget* OptionsDialog::createUsenetPage()
 
     m_usenetShareCheck = new QCheckBox(tr("Share finished downloads on eD2K and Kad"), postGroup);
     m_usenetShareCheck->setToolTip(
-        tr("Finished Usenet downloads land in the incoming folder, which is always "
-           "shared, and ed3k shares them too when it is on.\n\n"
+        tr("Finished Usenet downloads land in the incoming folder (or the Usenet "
+           "download folder), which is always shared, and ed3k shares them too when "
+           "it is on.\n\n"
            "With this off they stay out of the share, also the ones downloaded "
            "before."));
     m_usenetShareCheck->setChecked(true);
@@ -8541,6 +8576,8 @@ void OptionsDialog::saveSettings()
         req.append(m_usenetSelectedFileOnlyCheck->isChecked());
         req.append(QStringLiteral("usenetWatchDir"));
         req.append(m_usenetWatchDirEdit->text().trimmed());
+        req.append(QStringLiteral("usenetDownloadDir"));
+        req.append(m_usenetDownloadDirEdit->text().trimmed());
 
         // Indexers page. The account list goes over SetIndexers=701 instead --
         // it carries API keys and has its own keep-the-stored-key rule.
@@ -8614,6 +8651,7 @@ void OptionsDialog::saveSettings()
         req.append(QStringLiteral("btUploadSharePercent"));
         req.append(static_cast<qint64>(m_btUpShareSpin->value()));
         m_btI2pPage->appendTo(req);
+        m_btSecurityPage->appendTo(req);
 #endif
 
         m_integrationsPage->appendTo(req);
@@ -9595,6 +9633,8 @@ void OptionsDialog::fillDaemonSettings(const QCborMap& prefs)
     }
     if (m_usenetWatchDirEdit)
         m_usenetWatchDirEdit->setText(prefs.value(QStringLiteral("usenetWatchDir")).toString());
+    if (m_usenetDownloadDirEdit)
+        m_usenetDownloadDirEdit->setText(prefs.value(QStringLiteral("usenetDownloadDir")).toString());
 #ifdef Q_OS_MACOS
     // the live default app, not a stored setting: Finder's "Change All…" shows here too
     m_claimedTypes = gui::FileAssociation::claimedTypes();
@@ -9677,6 +9717,7 @@ void OptionsDialog::fillDaemonSettings(const QCborMap& prefs)
     m_btSeedMinSeedsSpin->setValue(int(prefs.value(QStringLiteral("btSeedMinSeeds")).toInteger(0)));
     m_btPortMappingCheck->setChecked(prefs.value(QStringLiteral("btPortMapping")).toBool(true));
     m_btI2pPage->load(prefs);
+    m_btSecurityPage->load(prefs);
 #endif
     m_integrationsPage->load(prefs);
     m_uploadsPage->load(prefs);
@@ -9752,7 +9793,7 @@ void OptionsDialog::fillDaemonSettings(const QCborMap& prefs)
         prefs.value(QStringLiteral("rememberUploadQueue")).toBool(true));
     m_filterLANIPsCheck->setChecked(prefs.value(QStringLiteral("filterLANIPs")).toBool(true));
     m_disableEd2kCheck->setChecked(prefs.value(QStringLiteral("disableEd2k")).toBool());
-    m_showExtControlsCheck->setChecked(prefs.value(QStringLiteral("showExtControls")).toBool(true));
+    m_showExtControlsCheck->setChecked(prefs.value(QStringLiteral("showExtControls")).toBool(false));
     m_a4afSaveCpuCheck->setChecked(prefs.value(QStringLiteral("a4afSaveCpu")).toBool());
     m_disableArchPreviewCheck->setChecked(!prefs.value(QStringLiteral("autoArchivePreviewStart")).toBool(true));
     m_ed2kHostnameEdit->setText(prefs.value(QStringLiteral("ed2kHostname")).toString());
@@ -10440,7 +10481,8 @@ bool OptionsDialog::hasPage(int page) const
     // The stack, not PageCount: a stored or --options index may name a page this
     // build leaves out
 #ifndef EMULE_HAVE_BITTORRENT
-    if (page == PageBitTorrent || page == PageBtConnection || page == PageBtI2p)
+    if (page == PageBitTorrent || page == PageBtConnection || page == PageBtI2p
+        || page == PageBtSecurity)
         return false;   // empty slots
 #endif
     // ToDo: credits page hidden until it is decided how credits are used

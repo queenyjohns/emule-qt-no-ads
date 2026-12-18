@@ -802,6 +802,14 @@ private slots:
             prefs.setBtSeedRatioPercent(250);
             prefs.setBtSeedTimeLimitMinutes(1440);
             prefs.setBtSeedMinSeeds(2);
+            prefs.setBtAntiLeech(true);
+            prefs.setBtAntiLeechSkipPrivate(false);
+            prefs.setBtBanLeecherClients(true);
+            prefs.setBtIpFilter(true);
+            prefs.setBtIpFilterUrl(QStringLiteral(" https://example.org/bt.txt "));
+            prefs.setBtIpFilterAutoUpdate(true);
+            prefs.setBtIpFilterUpdateDays(12);
+            prefs.setBtIpFilterLastUpdate(1'700'000'000);
             prefs.setBtI2pMode(Preferences::kBtI2pExternal);
             prefs.setBtI2pHost(QStringLiteral("10.0.0.5"));
             prefs.setBtI2pPort(7660);
@@ -847,6 +855,14 @@ private slots:
             QCOMPARE(p.btSeedRatioPercent(), 250);
             QCOMPARE(p.btSeedTimeLimitMinutes(), 1440);
             QCOMPARE(p.btSeedMinSeeds(), 2);
+            QCOMPARE(p.btAntiLeech(), true);
+            QCOMPARE(p.btBanLeecherClients(), true);
+            QCOMPARE(p.btAntiLeechSkipPrivate(), false);
+            QCOMPARE(p.btIpFilter(), true);
+            QCOMPARE(p.btIpFilterUrl(), QStringLiteral("https://example.org/bt.txt"));
+            QCOMPARE(p.btIpFilterAutoUpdate(), true);
+            QCOMPARE(p.btIpFilterUpdateDays(), 12);
+            QCOMPARE(p.btIpFilterLastUpdate(), qint64{1'700'000'000});
             QCOMPARE(p.btI2pMode(), Preferences::kBtI2pExternal);
             QCOMPARE(p.btI2pHost(), QStringLiteral("10.0.0.5"));
             QCOMPARE(p.btI2pPort(), uint16{7660});
@@ -892,6 +908,13 @@ private slots:
         QCOMPARE(gui.btMaxActiveDownloads(), 3);
         QCOMPARE(gui.btSeedRatioPercent(), 100);
         QCOMPARE(gui.btI2pMode(), Preferences::kBtI2pOff);
+        // anti-leech: all off, the list's URL filled in
+        QCOMPARE(gui.btAntiLeech(), false);
+        QCOMPARE(gui.btBanLeecherClients(), false);
+        QCOMPARE(gui.btAntiLeechSkipPrivate(), true);
+        QCOMPARE(gui.btIpFilter(), false);
+        QCOMPARE(gui.btIpFilterAutoUpdate(), false);
+        QCOMPARE(gui.btIpFilterUrl(), QString(Preferences::kDefaultBtIpFilterUrl));
         QCOMPARE(gui.btI2pEd3kJoin(), true);
         QCOMPARE(gui.btI2pTrackers(), Preferences::defaultBtI2pTrackers());
         QCOMPARE(gui.btPublicTrackers(), Preferences::defaultBtPublicTrackers());
@@ -1097,6 +1120,24 @@ private slots:
         mirror.updateFromCbor(up);
         QVERIFY(mirror.ed3kHoster().upload.direct);
         QVERIFY(mirror.toIpcMap().value(QStringLiteral("ed3kHosterUploadDirect")).toBool());
+    }
+
+    // http:// upload servers: allowed unless switched off
+    void hosterUploadPlainHttp_roundTrip()
+    {
+        QVERIFY(Ed3kHosterPrefs{}.upload.plainHttp);
+        TempDir tmp;
+        const auto file = tmp.filePath(QStringLiteral("plain.yaml"));
+        Preferences prefs;
+        QCborMap off;
+        off.insert(QStringLiteral("ed3kHosterUploadPlainHttp"), false);
+        prefs.updateFromCbor(off);
+        QVERIFY(!prefs.ed3kHoster().upload.plainHttp);
+        QVERIFY(prefs.saveTo(file));
+        Preferences loaded;
+        QVERIFY(loaded.load(file));
+        QVERIFY(!loaded.ed3kHoster().upload.plainHttp);
+        QVERIFY(!loaded.toIpcMap().value(QStringLiteral("ed3kHosterUploadPlainHttp")).toBool(true));
     }
 
     // buying through hoster proxies: nothing is spent by itself unless the user says so
@@ -1501,8 +1542,9 @@ private slots:
         QVERIFY(defaults.load(file));
         QCOMPARE(defaults.btSeedChokingAlgorithm(), 1);
         QCOMPARE(defaults.btMixedModeAlgorithm(), 0);
+        QCOMPARE(defaults.btStopTrackerTimeoutSecs(), 2);
 
-        QVERIFY(write("bittorrent:\n  seedChokingAlgorithm: 2\n  mixedModeAlgorithm: 1\n"));
+        QVERIFY(write("bittorrent:\n  seedChokingAlgorithm: 2\n  mixedModeAlgorithm: 1\n  stopTrackerTimeoutSecs: 7\n"));
         Preferences edited;
         QVERIFY(edited.load(file));
         QVERIFY(edited.saveTo(file));
@@ -1510,12 +1552,60 @@ private slots:
         QVERIFY(again.load(file));
         QCOMPARE(again.btSeedChokingAlgorithm(), 2);
         QCOMPARE(again.btMixedModeAlgorithm(), 1);
+        QCOMPARE(again.btStopTrackerTimeoutSecs(), 7);
 
-        QVERIFY(write("bittorrent:\n  seedChokingAlgorithm: 9\n  mixedModeAlgorithm: -4\n"));
+        QVERIFY(write("bittorrent:\n  seedChokingAlgorithm: 9\n  mixedModeAlgorithm: -4\n  stopTrackerTimeoutSecs: 999\n"));
         Preferences bad;
         QVERIFY(bad.load(file));
         QCOMPARE(bad.btSeedChokingAlgorithm(), 2);
         QCOMPARE(bad.btMixedModeAlgorithm(), 0);
+        QCOMPARE(bad.btStopTrackerTimeoutSecs(), 30);
+    }
+
+    // usenetDownloadDir: category > Usenet folder > incoming; a share root; temp refused; YAML
+    void usenetDownloadDir_resolvesSharesAndPersists()
+    {
+        TempDir tmp;
+        const QString incoming = tmp.filePath(QStringLiteral("in"));
+        const QString un = tmp.filePath(QStringLiteral("usenet"));
+        const QString cat = tmp.filePath(QStringLiteral("cat"));
+        const QString temp = tmp.filePath(QStringLiteral("temp"));
+        for (const QString& d : {incoming, un, cat, temp})
+            QVERIFY(QDir().mkpath(d));
+        const auto file = tmp.filePath(QStringLiteral("usenet.yaml"));
+        {
+            Preferences prefs;
+            prefs.setIncomingDir(incoming);
+            prefs.setTempDirs({temp});
+            prefs.setCategories({DownloadCategory{.title = QStringLiteral("All")},
+                                 DownloadCategory{.title = QStringLiteral("Cat"), .incomingPath = cat},
+                                 DownloadCategory{.title = QStringLiteral("Plain")}});
+            QCOMPARE(prefs.usenetDirForCategory(0), incoming);
+            QVERIFY(!prefs.allIncomingDirs().contains(un));
+
+            prefs.setUsenetDownloadDir(QStringLiteral(" %1 ").arg(un));
+            QCOMPARE(prefs.usenetDownloadDir(), un);
+            QCOMPARE(prefs.usenetDirForCategory(0), un);
+            QCOMPARE(prefs.usenetDirForCategory(2), un);    // no folder of its own
+            QCOMPARE(prefs.usenetDirForCategory(1), cat);   // own folder wins
+            QCOMPARE(prefs.incomingDirForCategory(0), incoming);   // eD2K unaffected
+            QVERIFY(prefs.allIncomingDirs().contains(un));   // shared like incoming
+            QVERIFY(prefs.toIpcMap().contains(QStringLiteral("usenetDownloadDir")));
+            QVERIFY(findPreferenceSpec(QStringLiteral("usenetDownloadDir")));
+            QVERIFY(prefs.saveTo(file));
+
+            // gone (unmounted): back to incoming
+            QVERIFY(QDir(un).removeRecursively());
+            QCOMPARE(prefs.usenetDirForCategory(0), incoming);
+            QVERIFY(!QFileInfo::exists(un));   // not recreated
+
+            // inside temp: refused, would never be shared
+            prefs.setUsenetDownloadDir(temp + QStringLiteral("/sub"));
+            QVERIFY(prefs.usenetDownloadDir().isEmpty());
+        }
+        Preferences loaded;
+        QVERIFY(loaded.load(file));
+        QCOMPARE(loaded.usenetDownloadDir(), un);
     }
 
     // Schema holds REST/IPC writes to the documented ranges
@@ -2462,8 +2552,10 @@ private slots:
         QCOMPARE(prefs.msgSecure(), false);                  // MFC on, other meaning
         QCOMPARE(prefs.checkDiskspace(), true);              // MFC off
         QCOMPARE(prefs.verbose(), true);                     // MFC off
-        QCOMPARE(prefs.showExtControls(), true);             // MFC off
+        QCOMPARE(prefs.showExtControls(), false);
         QCOMPARE(prefs.versionCheckDays(), 2);               // MFC 5
+        QCOMPARE(prefs.versionCheckEnabled(), true);
+        QCOMPARE(prefs.newerPeersNotice(), true);            // YAML only
         QCOMPARE(prefs.enableUPnP(), true);                  // MFC off
         QCOMPARE(prefs.notifyEmailSmtpPort(), uint16{25});   // MFC 0
         QCOMPARE(prefs.viewSharedFilesAccess(), 1);          // friends; MFC nobody

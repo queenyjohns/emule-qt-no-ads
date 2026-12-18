@@ -4,6 +4,7 @@
 
 #include "PathUtils.h"
 #include "FolderMounts.h"
+#include "utils/DiskPool.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -16,6 +17,10 @@
 #include <QStandardPaths>
 #include <QRegularExpression>
 #include <QStorageInfo>
+#include <QThread>
+#include <QThreadPool>
+
+#include <utility>
 
 #if defined(Q_OS_WIN)
 #include <fcntl.h>
@@ -239,6 +244,24 @@ bool samePath(const QString& a, const QString& b)
 #endif
 }
 
+QString pathUnder(const QString& base, const QString& path)
+{
+    if (base.isEmpty() || path.isEmpty())
+        return {};
+    QString prefix = QDir::cleanPath(QDir::fromNativeSeparators(base));
+    if (!prefix.endsWith(u'/'))   // a root keeps its slash: "D:/", "/"
+        prefix += u'/';
+    const QString p = QDir::cleanPath(QDir::fromNativeSeparators(path));
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+    constexpr auto cs = Qt::CaseInsensitive;
+#else
+    constexpr auto cs = Qt::CaseSensitive;
+#endif
+    if (p.size() <= prefix.size() || !p.startsWith(prefix, cs))
+        return {};
+    return p.mid(prefix.size());
+}
+
 std::uint64_t freeDiskSpace(const QString& path)
 {
     return tryFreeDiskSpace(path).value_or(0);
@@ -317,6 +340,114 @@ std::optional<std::uint64_t> tryFreeDiskSpace(const QString& path)
     return std::nullopt;
 }
 
+namespace {
+
+template <class T>
+struct DiskAnswers {
+    struct Entry {
+        T value{};
+        qint64 atMs = 0;
+        bool known = false;
+        bool running = false;
+    };
+    QMutex mutex;
+    QHash<QString, Entry> map;
+};
+
+bool onMainThread()
+{
+    const QCoreApplication* app = QCoreApplication::instance();
+    return app && QThread::currentThread() == app->thread();
+}
+
+/// Last answer of @p probe for @p key, remembered @p maxAgeMs and refreshed on the
+/// pool; nothing before the first. For the main thread.
+template <class T, class Probe>
+std::optional<T> cachedAnswer(DiskAnswers<T>& cache, const QString& key, qint64 maxAgeMs, Probe probe)
+{
+    QMutexLocker locker(&cache.mutex);
+    auto& e = cache.map[key];
+    if ((!e.known || QDateTime::currentMSecsSinceEpoch() - e.atMs >= maxAgeMs)
+        && !std::exchange(e.running, true)) {
+        diskPool().start([&cache, key, probe] {
+            const T v = probe(key);   // may take seconds on a stuck network drive
+            QMutexLocker l(&cache.mutex);
+            auto& done = cache.map[key];
+            done.value = v;
+            done.atMs = QDateTime::currentMSecsSinceEpoch();
+            done.known = true;
+            done.running = false;
+        });
+    }
+    return e.known ? std::optional<T>(std::in_place, e.value) : std::nullopt;
+}
+
+/// Asked at once: off the main thread, or on a local disk. A mounted volume (network,
+/// cloud, external) can block for minutes.
+bool askDirectly(const QString& path)
+{
+    return !onMainThread() || !onSlowVolume(path);
+}
+
+constexpr qint64 kDiskAnswerMs = 15'000;
+
+} // namespace
+
+bool cachedDirExists(const QString& dir)
+{
+    if (dir.isEmpty())
+        return false;
+    const QString key = QDir::cleanPath(dir);
+    if (askDirectly(key))
+        return QDir(key).exists();
+    // leaked: a pool job may still write it during static destruction
+    static auto* cache = new DiskAnswers<bool>;
+    // taken as there until the first answer
+    return cachedAnswer(*cache, key, kDiskAnswerMs, [](const QString& d) { return QDir(d).exists(); })
+        .value_or(true);
+}
+
+CachedFreeSpace cachedFreeDiskSpace(const QString& path)
+{
+    if (path.isEmpty())
+        return {true, std::nullopt};
+    const QString key = QDir::cleanPath(path);
+    if (askDirectly(key))
+        return {true, tryFreeDiskSpace(key)};
+    static auto* cache = new DiskAnswers<std::optional<std::uint64_t>>;
+    const auto known = cachedAnswer(*cache, key, kDiskAnswerMs,
+                                    [](const QString& p) { return tryFreeDiskSpace(p); });
+    return known ? CachedFreeSpace{true, *known} : CachedFreeSpace{};
+}
+
+bool onSlowVolume(const QString& path)
+{
+    if (path.isEmpty())
+        return false;
+    const QString abs = QFileInfo(path).absoluteFilePath();
+    // listed by the user, or a cloud mount in a folder of a local drive
+    if (const auto mount = folderMountOf(abs); mount && mount->remote)
+        return true;
+#if defined(Q_OS_WIN)
+    // no mount table there: a share, mapped drive, USB stick or disc is the slow case
+    if (abs.startsWith(QLatin1String("//")))
+        return true;
+    if (abs.size() < 2 || abs.at(1) != u':' || !abs.at(0).isLetter())
+        return false;
+    const std::wstring root = QStringLiteral("%1:\\").arg(abs.at(0)).toStdWString();
+    switch (GetDriveTypeW(root.c_str())) {   // from the drive table, the disk is not asked
+    case DRIVE_REMOTE:
+    case DRIVE_REMOVABLE:
+    case DRIVE_CDROM:
+        return true;
+    default:
+        return false;
+    }
+#else
+    return !mountedVolumeOf(abs).isEmpty();
+#endif
+}
+
 QString cachedVolumeRoot(const QString& dir)
 {
     // Not mounted: remembered a short while only, the volume may come back
@@ -349,6 +480,9 @@ QString volumeRootOfPath(const QString& path)
 {
     if (path.isEmpty())
         return {};
+    // a folder mount first, as cachedVolumeRoot(): the mount table only knows what it sits on
+    if (const auto mount = folderMountOf(path))
+        return volumeMissing(path) ? QString() : mount->root;
     // the mount table answers for an external disk: no stat on the main thread
     if (QString mp = mountedVolumeOf(QFileInfo(path).absoluteFilePath()); !mp.isEmpty())
         return mp;

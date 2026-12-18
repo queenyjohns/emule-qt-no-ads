@@ -173,6 +173,7 @@ TorrentRow torrentRowFromCbor(const QCborMap& m)
     r.seedingSeconds = i64("seedingSeconds");
     r.queuePosition = i32("queuePosition", -1);
     r.pieceMap = m.value(QLatin1StringView("pieceMap")).toByteArray();
+    r.lackMap = m.value(QLatin1StringView("lackMap")).toByteArray();
     r.pieces = i32("pieces");
     r.pieceLength = i32("pieceLength");
     r.numFiles = i32("numFiles");
@@ -344,7 +345,7 @@ QVariant TorrentListModel::headerData(int section, Qt::Orientation orientation, 
     case ColSeeds:     return tr("Seeds");
     case ColPeers:     return tr("Peers");
     case ColRatio:     return tr("Ratio");
-    case ColEta:       return tr("Remaining Time");
+    case ColEta:       return tr("Remaining");
     case ColAdded:     return tr("Added");
     case ColUploaded:  return tr("Uploaded");
     case ColSessionUploaded: return tr("Uploaded (Session)");
@@ -515,6 +516,7 @@ void TorrentListModel::setFiles(const QString& id, const QCborArray& files)
         f.path = m.value(QStringLiteral("path")).toString();
         f.size = m.value(QStringLiteral("size")).toInteger();
         f.done = m.value(QStringLiteral("done")).toInteger();
+        f.lacking = m.value(QStringLiteral("lacking")).toBool();
         set.files.push_back(std::move(f));
     }
 
@@ -580,9 +582,10 @@ QVariant TorrentListModel::displayData(const TorrentRow& r, int column) const
         return ratio < 0 ? QStringLiteral("—") : QLocale().toString(ratio, 'f', 2);
     }
     case ColEta:
-        if (r.isComplete() || r.state == TorrentState::Paused || r.eta < 0)
+        // "ETA (bytes)" as Transfers; "?" without speed or while paused
+        if (r.isComplete() || !r.hasMetadata)
             return QString();
-        return formatSecondsHM(r.eta);
+        return formatRemaining(r.state == TorrentState::Paused ? -1 : r.eta, r.size - r.done);
     case ColAdded:
         return r.addedAt > 0
                    ? toDisplayString(QDateTime::fromSecsSinceEpoch(r.addedAt))
@@ -615,7 +618,7 @@ QVariant TorrentListModel::sortData(const TorrentRow& r, int column) const
     }
     case ColEta:
         // unknown sorts after every known time
-        return QVariant::fromValue(r.eta < 0 || r.isComplete() ? std::numeric_limits<qint64>::max()
+        return QVariant::fromValue(r.eta < 0 || r.isComplete() || r.state == TorrentState::Paused ? std::numeric_limits<qint64>::max()
                                                                : r.eta);
     case ColAdded:     return QVariant::fromValue(r.addedAt);
     case ColUploaded:        return QVariant::fromValue(r.uploaded);
@@ -635,6 +638,7 @@ QVariant TorrentListModel::barData(const TorrentRow& r, int role) const
                                          || r.state == TorrentState::Error;
     case kTorrentBarCompleteRole: return r.isComplete();
     case kTorrentBarSourcesRole:  return r.peers + r.seeds;
+    case kTorrentBarLackRole:     return r.lackMap;
     case kTorrentBarMoveRole:
         if (r.state != TorrentState::Moving)
             return {};
@@ -670,7 +674,7 @@ QVariant TorrentListModel::fileData(const TorrentRow& r, const TorrentFileRow& f
         case kTorrentBarPausedRole:   return r.state == TorrentState::Paused
                                              || r.state == TorrentState::Error || f.priority == 0;
         case kTorrentBarCompleteRole: return complete;
-        case kTorrentBarSourcesRole:  return r.peers + r.seeds;
+        case kTorrentBarSourcesRole:  return f.lacking ? 0 : r.peers + r.seeds;   // red: cannot complete now
         default: break;
         }
     }

@@ -21,12 +21,17 @@
 #include "net/HttpDefaults.h"
 #include "net/ProxySettings.h"
 #include "prefs/Preferences.h"
+#include "utils/DiskPool.h"
 #include "utils/Log.h"
+#include "utils/PathUtils.h"
 
 #include <QCborArray>
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QHash>
+#include <QThreadPool>
+#include <QSet>
+#include <QMutex>
 #include <QNetworkReply>
 #include <QPointer>
 #include <QCoreApplication>
@@ -219,23 +224,55 @@ QStringList jobIds(bool downloadingOnly)
 
 namespace {
 
-/// Size of a published file, read again after 30 s: a list push stats no finished release
-/// each time. Core thread
+/// Size of a published file, from a cache a worker refreshes after 30 s: the queue is
+/// polled and a stat on a cloud/NAS folder can hang for seconds. 0 until first read
 qint64 publishedSize(const QString& path)
 {
     struct Seen {
         qint64 size = 0;
         qint64 at = 0;
     };
-    static QHash<QString, Seen> s_seen;
+    struct Cache {
+        QMutex mutex;
+        QHash<QString, Seen> seen;
+        QSet<QString> pending;
+        bool running = false;
+    };
+    static Cache& c = *new Cache;   // leaked: a hung job may outlive the statics
+
     const qint64 now = QDateTime::currentSecsSinceEpoch();
-    if (const auto it = s_seen.constFind(path); it != s_seen.constEnd() && qAbs(now - it->at) < 30)
-        return it->size;
-    if (s_seen.size() >= 1000)
-        s_seen.clear();
-    const qint64 size = QFileInfo(path).size();
-    s_seen.insert(path, {size, now});
-    return size;
+    QMutexLocker lock(&c.mutex);
+    const auto it = c.seen.constFind(path);
+    const qint64 known = it != c.seen.constEnd() ? it->size : 0;
+    if (it != c.seen.constEnd() && qAbs(now - it->at) < 30)
+        return known;
+    c.pending.insert(path);
+    if (!c.running) {
+        c.running = true;
+        diskPool().start([] {
+            for (;;) {
+                QSet<QString> batch;
+                {
+                    QMutexLocker l(&c.mutex);
+                    if (c.pending.isEmpty()) {
+                        c.running = false;
+                        return;
+                    }
+                    batch.swap(c.pending);
+                }
+                QHash<QString, qint64> sizes;
+                for (const QString& p : std::as_const(batch))
+                    sizes.insert(p, QFileInfo(p).size());
+                const qint64 at = QDateTime::currentSecsSinceEpoch();
+                QMutexLocker l(&c.mutex);
+                if (c.seen.size() + sizes.size() >= 1000)
+                    c.seen.clear();
+                for (auto s = sizes.cbegin(); s != sizes.cend(); ++s)
+                    c.seen.insert(s.key(), {s.value(), at});
+            }
+        });
+    }
+    return known;
 }
 
 } // namespace
@@ -306,6 +343,9 @@ QCborMap itemToCbor(const usenet::UsenetQueueItem& item)
         const usenet::UsenetQueue::FileView view =
             i < views.size() ? views.at(i) : usenet::UsenetQueue::FileView{};
         fileMap.insert(QStringLiteral("state"), int(view.state));
+        // finished release: a file made whole without all its articles is at 100 %, too
+        if (item.status == usenet::UsenetItemStatus::Complete && view.state == usenet::UsenetFileWireState::Complete)
+            fileMap.insert(QStringLiteral("percent"), 100);
         fileMap.insert(QStringLiteral("skipped"), st.skipped);
         if (!view.segmentMap.isEmpty())
             fileMap.insert(QStringLiteral("segmentMap"), view.segmentMap);
@@ -321,9 +361,11 @@ QCborMap itemToCbor(const usenet::UsenetQueueItem& item)
     }
     if (progress.isEmpty())
         progressBytes = item.doneEncodedBytes();
-    progressBytes = std::min(progressBytes, totalBytes);
-    const double percent = totalBytes > 0 ? double(progressBytes) * 100.0 / double(totalBytes)
-                           : item.status == usenet::UsenetItemStatus::Complete ? 100.0 : 0.0;
+    // Complete = verified, unpacked, published: recovery volumes nobody needed are not left to do
+    const bool complete = item.status == usenet::UsenetItemStatus::Complete;
+    progressBytes = complete ? totalBytes : std::min(progressBytes, totalBytes);
+    const double percent = complete         ? 100.0
+                           : totalBytes > 0 ? double(progressBytes) * 100.0 / double(totalBytes) : 0.0;
 
     int missing = 0;
     for (const auto& st : item.files) {
@@ -338,16 +380,27 @@ QCborMap itemToCbor(const usenet::UsenetQueueItem& item)
     // relPath is resolved here rather than in the GUI because the daemon's
     // incoming directory is the authoritative one — against a remote core the
     // GUI's own copy is somebody else's setting.
-    const QDir incoming(thePrefs.incomingDir());
+    // browse roots: the item's category ("!N"), the Usenet folder ("!u"), incoming ("")
+    QList<QPair<QDir, QString>> roots;
+    if (const auto cat = thePrefs.category(item.category); item.category > 0 && !cat.incomingPath.isEmpty())
+        roots.append({QDir(cat.incomingPath), QStringLiteral("!%1/").arg(item.category)});
+    if (const QString un = thePrefs.usenetDownloadDir(); !un.isEmpty() && !samePath(un, thePrefs.incomingDir()))   // as WebServer
+        roots.append({QDir(un), QStringLiteral("!u/")});
+    roots.append({QDir(thePrefs.incomingDir()), QString()});
     QCborArray publishedFiles;
     for (const QString& path : item.publishedPaths) {
         const QFileInfo fi(path);
-        QString rel = incoming.relativeFilePath(path);
-        // A result that escapes the incoming root cannot be addressed by the
-        // browse route at all; say so with an empty string rather than a
-        // traversal the web server would refuse anyway.
-        if (rel.startsWith(QLatin1String("..")) || QDir::isAbsolutePath(rel))
-            rel.clear();
+        // A result that escapes every root cannot be addressed by the browse
+        // route at all; say so with an empty string rather than a traversal
+        // the web server would refuse anyway.
+        QString rel;
+        for (const auto& [dir, prefix] : roots) {
+            const QString r = dir.relativeFilePath(path);
+            if (!r.startsWith(QLatin1String("..")) && !QDir::isAbsolutePath(r)) {
+                rel = prefix + r;
+                break;
+            }
+        }
         publishedFiles.append(QCborMap{
             {QStringLiteral("name"),    fi.fileName()},
             {QStringLiteral("path"),    path},

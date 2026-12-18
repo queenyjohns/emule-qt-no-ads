@@ -281,6 +281,28 @@ struct LineScan {
         return true;
     }
 
+    /// "a.b.c.d" or "a.b.c.d/n" → an inclusive range
+    bool v4Spec(uint32& ip1, uint32& ip2)
+    {
+        uint32 ip = 0;
+        for (int i = 0; i < 4; ++i) {
+            unsigned u = 0;
+            if ((i > 0 && !lit('.')) || !num3(u) || u > 255)
+                return false;
+            ip = (ip << 8) | u;
+        }
+        unsigned bits = 32;
+        if (*p == '/') {
+            ++p;
+            if (!num3(bits) || bits > 32)
+                return false;
+        }
+        const uint32 host = bits == 0 ? UINT32_MAX : (uint32{1} << (32 - bits)) - 1;
+        ip1 = ip & ~host;
+        ip2 = ip | host;
+        return true;
+    }
+
     [[nodiscard]] size_t pos() const { return static_cast<size_t>(p - begin); }
 };
 
@@ -315,7 +337,8 @@ int IPFilter::loadFromDefaultFile(const QString& configDir)
 void IPFilter::loadFromDefaultFileAsync(const QString& configDir, std::function<void(int entries)> done)
 {
     QPointer<IPFilter> self(this);
-    QThreadPool::globalInstance()->start([self, configDir, done = std::move(done)]() mutable {
+    const quint64 gen = ++m_loadGen;
+    QThreadPool::globalInstance()->start([self, gen, imports = m_imports, configDir, done = std::move(done)]() mutable {
         // parsed into a filter of the worker's own; its ranges are moved over
         struct Parsed {
             std::vector<IPFilterEntry> v4;
@@ -332,15 +355,29 @@ void IPFilter::loadFromDefaultFileAsync(const QString& configDir, std::function<
             parsed->v6 = std::move(tmp.m_entries6);
             parsed->modified = tmp.m_modified;
         }
-        QMetaObject::invokeMethod(qApp, [self, parsed, done = std::move(done)] {
+        QMetaObject::invokeMethod(qApp, [self, gen, imports, parsed, done = std::move(done)] {
             if (!self)
                 return;
-            self->removeAllFilters();
-            self->m_entries = std::move(parsed->v4);
-            self->m_entries6 = std::move(parsed->v6);
-            self->m_modified = parsed->modified;
-            if (parsed->loaded) {
-                emit self->filterLoaded(self->entryCount());
+            if (gen == self->m_loadGen) {   // else a newer load or a clear decides
+                // a list imported meanwhile stays (was: lost with the swap)
+                const bool imported = imports != self->m_imports;
+                if (imported) {
+                    parsed->v4.insert(parsed->v4.end(), self->m_entries.begin(), self->m_entries.end());
+                    parsed->v6.insert(parsed->v6.end(), self->m_entries6.begin(), self->m_entries6.end());
+                    parsed->loaded = true;
+                }
+                // swapped, not cleared first: peers would go unfiltered until the list is back
+                self->m_entries = std::move(parsed->v4);
+                self->m_entries6 = std::move(parsed->v6);
+                self->m_lastHit = nullptr;
+                self->m_lastHit6 = nullptr;
+                self->m_modified = parsed->modified;
+                if (imported)
+                    self->sortAndMerge();
+                if (parsed->loaded)
+                    emit self->filterLoaded(self->entryCount());
+                else
+                    emit self->filterCleared();   // no file, or not readable
                 emit self->filterChanged();
             }
             if (done)
@@ -468,6 +505,18 @@ int IPFilter::loadFromFile(const QString& filePath)
                 }
             }
 
+            // "1.2.3.0/24" or "1.2.3.4", alone or with ", level , description" or a comment:
+            // any list may hold them, they decide no format
+            {
+                uint32 start = 0, end = 0, level = 0;
+                std::string desc;
+                if (parseIPv4SpecLine(line, start, end, level, desc)) {
+                    addIPRange(start, end, level, desc);
+                    ++foundRanges;
+                    continue;
+                }
+            }
+
             // Skip lines too short to hold an IPv4 range
             if (line.size() < 15)
                 continue;
@@ -522,6 +571,7 @@ int IPFilter::loadFromFile(const QString& filePath)
     }
 
     sortAndMerge();
+    ++m_imports;
 
     const auto elapsed = getTickCount() - startTime;
     logInfo(QStringLiteral("IP filter loaded: %1 entries from \"%2\" (%3 ranges found, %4 lines, %5 ms)")
@@ -824,6 +874,7 @@ bool IPFilter::removeFilter(int index)
 
 void IPFilter::removeAllFilters()
 {
+    ++m_loadGen;   // a load still out must not bring them back
     m_entries.clear();
     m_entries6.clear();
     m_lastHit = nullptr;
@@ -897,12 +948,33 @@ bool IPFilter::parseFilterDatLine(const std::string& line, uint32& ip1,
     // Store in host byte order (big-endian IP to uint32)
     if (!sc.v4Range(ip1, ip2))
         return false;
+    parseLevelTail(line, sc.pos(), level, desc);
+    return true;
+}
+
+bool IPFilter::parseIPv4SpecLine(const std::string& line, uint32& ip1,
+                                 uint32& ip2, uint32& level, std::string& desc)
+{
+    LineScan sc(line.c_str());
+    if (!sc.v4Spec(ip1, ip2))
+        return false;
+    sc.skipWs();
+    if (*sc.p != '\0' && *sc.p != ',' && *sc.p != '#')
+        return false;   // "a - b", or text
+    parseLevelTail(line, sc.pos(), level, desc);
+    return true;
+}
+
+void IPFilter::parseLevelTail(const std::string& line, size_t from, uint32& level, std::string& desc)
+{
+    LineScan sc(line.c_str());
+    sc.p += from;
 
     unsigned uLevel = kDefaultFilterLevel;
     sc.skipWs();
     if (!sc.lit(',') || !sc.num3(uLevel)) {
         level = kDefaultFilterLevel;
-        return true;
+        return;
     }
 
     level = uLevel;
@@ -920,8 +992,6 @@ bool IPFilter::parseFilterDatLine(const std::string& line, uint32& ip1,
         while (!desc.empty() && static_cast<unsigned char>(desc.back()) < ' ')
             desc.pop_back();
     }
-
-    return true;
 }
 
 bool IPFilter::parseIPv6Line(const std::string& line, std::array<uint8, 16>& start,
@@ -955,6 +1025,11 @@ bool IPFilter::parseIPv6Line(const std::string& line, std::array<uint8, 16>& sta
     }
 
     if (parseV6RangeSpec(spec, start, end))
+        return true;
+
+    // "<range> # note"; a PeerGuardian description may hold a '#' too, so only when this parses
+    if (const auto hash = spec.find('#'); hash != std::string::npos
+        && parseV6RangeSpec(trimmed(spec.substr(0, hash)), start, end))
         return true;
 
     // PeerGuardian style, "description:<range>". The description itself may contain

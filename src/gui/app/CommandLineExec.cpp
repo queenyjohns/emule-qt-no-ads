@@ -14,6 +14,7 @@
 #include "app/IpcClient.h"
 #include "app/SingleInstance.h"
 #include "dialogs/DetailDialog.h"
+#include "files/Collection.h"
 #include "dialogs/Ed3kSetsDialog.h"
 #include "dialogs/FileDetailDialog.h"
 #include "panels/SharedFilesPanel.h"
@@ -181,6 +182,7 @@ void CommandLineExec::parse(QApplication& app)
             {QStringLiteral("btconnection"), OptionsDialog::PageBtConnection},
             {QStringLiteral("btbandwidth"),  OptionsDialog::PageBtConnection},
             {QStringLiteral("i2p"),          OptionsDialog::PageBtI2p},
+            {QStringLiteral("btsecurity"),   OptionsDialog::PageBtSecurity},
 #endif
             {QStringLiteral("ed3k"),           OptionsDialog::PageEd3k},
             {QStringLiteral("ed3kconnection"), OptionsDialog::PageEd3kConnection},
@@ -426,7 +428,7 @@ void CommandLineExec::openArguments(QStringList args, ExternalLinkHandler& linkH
 
         const bool isTorrent = gui::kBitTorrentBuilt && gui::isTorrentFilePath(path);
         if (!path.endsWith(QStringLiteral(".nzb"), Qt::CaseInsensitive) && !isTorrent && !gui::isContainerFilePath(path)
-            && !gui::isEd3kFolderPath(path))
+            && !gui::isEd3kFolderPath(path) && !Collection::hasCollectionExtension(path))
             continue;
         if (!QFileInfo(path).isFile())
             continue;

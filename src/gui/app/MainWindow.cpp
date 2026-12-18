@@ -64,6 +64,7 @@
 #include "utils/PanelPoller.h"
 #include "utils/PreviewLauncher.h"
 #include "utils/NzbDrop.h"
+#include "utils/LinkDrop.h"
 #ifdef EMULE_HAVE_BITTORRENT
 #include "utils/TorrentLinks.h"
 #endif
@@ -133,6 +134,7 @@ namespace eMule {
 
 namespace {
 bool s_quitWithoutPrompt = false;   // set by quitWithoutPrompt()
+bool s_exitConfirmed = false;       // closeEvent accepted: exitConfirmed()
 
 #ifdef Q_OS_MACOS
 // Qt's Cocoa tray deletes the entry from Notification Center after msecs; 0 keeps it (#303)
@@ -1215,6 +1217,33 @@ void MainWindow::dropEvent(QDropEvent* event)
         });
         return;
     }
+    if (const QStringList collections = gui::collectionDropFiles(event->mimeData()); !collections.isEmpty()) {
+        event->acceptProposedAction();
+        QTimer::singleShot(0, this, [this, collections] {
+            for (const QString& path : collections)
+                emit fileDropped(path);
+        });
+        return;
+    }
+    if (QStringList links = droppedLinks(event->mimeData()); !links.isEmpty()) {
+        event->acceptProposedAction();
+        // eD2K links in one go: one question for the lot
+        QStringList ed2k;
+        links.removeIf([&ed2k](const QString& link) {
+            const bool isEd2k = link.startsWith(QStringLiteral("ed2k:"), Qt::CaseInsensitive);
+            if (isEd2k)
+                ed2k << link;
+            return isEd2k;
+        });
+        if (!ed2k.isEmpty())
+            links.prepend(ed2k.join(QLatin1Char('\n')));
+        // not modal inside the drop: the drag source waits for it
+        QTimer::singleShot(0, this, [this, links] {
+            for (const QString& link : links)
+                emit linkDropped(link);
+        });
+        return;
+    }
 #ifdef EMULE_HAVE_HOSTER_JD
     // Hoster downloads off: the drop is taken, and the prompt names the switch
     if (m_hosterPanel && !gui::containerDropFiles(event->mimeData()).isEmpty() && !thePrefs.hosterDownloadsOn()) {
@@ -1272,7 +1301,7 @@ void MainWindow::closeEvent(QCloseEvent* event)
         hide();
         return;
     }
-    if (thePrefs.promptOnExit() && !s_quitWithoutPrompt) {
+    if (thePrefs.promptOnExit() && !s_quitWithoutPrompt && !s_exitConfirmed) {
         // MFC restores the window before asking, so the question is never hidden
         if (!isVisible() || isMinimized()) {
             restoreWindow();
@@ -1296,6 +1325,7 @@ void MainWindow::closeEvent(QCloseEvent* event)
             return;
         }
     }
+    s_exitConfirmed = true;
     theUiState.captureMainWindow(this);
     // Flush here as well as after exec() returns: anything that ends the process
     // another way (crash, kill, logout) would otherwise lose the whole session's
@@ -1398,6 +1428,11 @@ void MainWindow::forceQuit()
 void MainWindow::quitWithoutPrompt()
 {
     s_quitWithoutPrompt = true;
+}
+
+bool MainWindow::exitConfirmed()
+{
+    return s_exitConfirmed;
 }
 
 void MainWindow::setRelatedSearchSupported(bool supported)
@@ -1555,6 +1590,51 @@ void MainWindow::startVersionChecks()
     // may have been rewritten since the last tick.
     m_versionChecker->setLastCheck(theUiState.lastVersionCheck());
     m_versionChecker->startPeriodicChecks();
+
+    // Not now: the core learns peers' versions as it connects to them
+    if (!m_peerNoticeTimer) {
+        constexpr int kPeerNoticeTickMs = 10 * 60 * 1000;
+        m_peerNoticeTimer = new QTimer(this);
+        connect(m_peerNoticeTimer, &QTimer::timeout, this, &MainWindow::checkPeerVersions);
+        m_peerNoticeTimer->start(kPeerNoticeTickMs);
+    }
+}
+
+void MainWindow::checkPeerVersions()
+{
+    const auto due = [this] {
+        return thePrefs.newerPeersNotice() && thePrefs.ed3kEnabled() && m_ipc && m_ipc->isConnected()
+            && !m_ipc->coreAutoUpdates() && !m_peerNoticeBox
+            && VersionChecker::isPeerNoticeDue(VersionManifest::buildDate(), theUiState.lastVersionCheck(),
+                                               theUiState.lastPeerNotice(), QDateTime::currentSecsSinceEpoch());
+    };
+    if (!due())
+        return;
+    m_ipc->sendPoll(this, Ipc::IpcMessage(Ipc::IpcMsgType::GetEd3kKadContacts), [this, due](const Ipc::IpcMessage& resp) {
+        if (resp.type() != Ipc::IpcMsgType::Result || !resp.fieldBool(0) || !due())
+            return;
+        const QString current = QCoreApplication::applicationVersion();
+        const QString newer = VersionChecker::newerPeerVersion(resp.fieldArray(1), current);
+        if (newer.isEmpty())
+            return;
+        theUiState.setLastPeerNotice(QDateTime::currentSecsSinceEpoch());
+        logInfo(QStringLiteral("ed3k nodes run eMule Qt %1 or newer (current: %2)").arg(newer, current));
+
+        // Peers name their own version: only a hint, never the "Update Required" dialog
+        auto* box = new QMessageBox(QMessageBox::Information, tr("Newer Version in Use"),
+                                    tr("Other nodes on the ed3k network run eMule Qt %1 or newer. You are running %2, "
+                                       "and there was no version check in the last %3 days.")
+                                        .arg(newer, current, argStr(VersionChecker::kPeerNoticeDays)),
+                                    QMessageBox::NoButton, this);
+        box->setAttribute(Qt::WA_DeleteOnClose);
+        box->setModal(false);
+        box->setInformativeText(tr("Check for a new version now?"));
+        auto* check = box->addButton(tr("Check Now"), QMessageBox::AcceptRole);
+        box->setEscapeButton(box->addButton(tr("Later"), QMessageBox::RejectRole));
+        connect(check, &QAbstractButton::clicked, this, [this] { checkForUpdates(true); });
+        m_peerNoticeBox = box;
+        ModalHost::show(box);
+    });
 }
 
 #ifdef Q_OS_WIN
@@ -1631,7 +1711,7 @@ bool MainWindow::eventFilter(QObject* obj, QEvent* event)
 }
 
 // ---------------------------------------------------------------------------
-// Clipboard monitoring — prompt user when ed2k file links are copied
+// Clipboard monitoring — prompt user when ed2k/ed3k file links are copied
 // ---------------------------------------------------------------------------
 
 void MainWindow::onClipboardChanged()
@@ -1671,8 +1751,10 @@ void MainWindow::onClipboardChanged()
     // Check if any line contains a link we act on. HTTP Cache configuration links
     // count: copying one off a server's install page is how it is meant to be
     // used, and Ed2kLinkImporter always confirms before storing anything.
+    // ed3k file links too (the importer hands them to ExternalLinkHandler, which asks)
     const auto kinds = Ed2kLinkImporter::linkKindsIn(text);
-    if (!(kinds & (Ed2kLinkImporter::LinkKind::File | Ed2kLinkImporter::LinkKind::HttpCache))) {
+    const bool ed3kFiles = thePrefs.ed3kEnabled() && Ed2kLinkImporter::hasEd3kClipboardFileLink(text);
+    if (!(kinds & (Ed2kLinkImporter::LinkKind::File | Ed2kLinkImporter::LinkKind::HttpCache)) && !ed3kFiles) {
         m_lastClipboardContents = text;  // nothing here for us; never look at it again
         return;
     }
@@ -2051,6 +2133,7 @@ void MainWindow::onSubmitBugReport()
             if (resp.isValid())
                 *netInfo = RichTextCopy::plainText(NetworkInfoDialog::infoHtml(resp.fieldMap(1), true, false));
         });
+        m_ipc->fetchAllLogs();   // tabs not on screen hold no new lines
     }
     BugReportDialog dlg(m_serverPanel->logWidget(), m_ipc ? m_ipc->coreVersion() : QString(),
                         [stats] { return stats ? stats->treeText(false) : QString(); },
@@ -3497,8 +3580,18 @@ void MainWindow::setStatusRole(QLabel* label, int role)
         : QStringLiteral("color: %1;").arg(roleColorName(static_cast<TextRole>(role))));
 }
 
+QStringList MainWindow::droppedLinks(const QMimeData* mime)
+{
+    QStringList links = gui::linkDropLinks(mime);
+    if (!thePrefs.ed3kEnabled())
+        links.removeIf([](const QString& link) { return link.startsWith(QStringLiteral("ed3k:"), Qt::CaseInsensitive); });
+    return links;
+}
+
 bool MainWindow::isOurDrop(const QMimeData* mime)
 {
+    if (!gui::collectionDropFiles(mime).isEmpty() || !droppedLinks(mime).isEmpty())
+        return true;
     if (!gui::nzbDropCandidates(mime).isEmpty())
         return true;
     if (thePrefs.ed3kEnabled() && !gui::ed3kFolderDropFiles(mime).isEmpty())

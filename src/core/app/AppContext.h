@@ -91,6 +91,9 @@ struct AppContext {
     IP2Country*      ip2Country     = nullptr;
     GeoIpUpdater*    geoIpUpdater   = nullptr;
     IpFilterUpdater* ipFilterUpdater = nullptr;
+    /// Torrents only, uploads only (daemon's BtUploadFilter); null without BitTorrent.
+    IPFilter*        btIpFilter     = nullptr;
+    IpFilterUpdater* btIpFilterUpdater = nullptr;
     ListenSocket*    listenSocket   = nullptr;
     FriendList*      friendList     = nullptr;
     ServerConnect*   serverConnect  = nullptr;
@@ -337,7 +340,7 @@ struct AppContext {
     std::function<void(PartFile& file, uint32 part, bool ok)> partVerdict;
     /// Bytes/s ed3k brings into @p file (joint download, §14.4): PartFile::shownDatarate().
     std::function<uint32(const PartFile& file)> jointDatarate;
-    /// The eD2K peer waits or holds a slot on ed3k and file @p fileHash is shared on ed3k
+    /// The eD2K peer waits or holds a slot here on ed3k, or this client there, and file @p fileHash is shared on ed3k
     /// (§14.4: a dual peer is served over ed3k only). Matched by derived user hash @p hash
     /// (null: none valid); without one, by a public address in @p addrs queued on ed3k for
     /// the same file.
@@ -433,8 +436,6 @@ private:
     std::optional<uint16> m_listenUdpPort;
     /// Last effective address reported by noteEffectiveIPv6Change().
     Address m_publicIPv6Announced;
-    /// The IPv6 the Kad source records went out with, as noteKadSourceIPv6() saw it.
-    Address m_kadSourceIPv6;
 
     /// Peer-corroboration (tier 3): a candidate v6 is adopted once the number of distinct
     /// fresh peers claiming it reaches the configured threshold. Reelect mode — peer hellos

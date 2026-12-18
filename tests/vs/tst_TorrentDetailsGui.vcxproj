@@ -185,10 +185,13 @@
     <ClCompile Include="..\..\src\gui\utils\ClientIcons.cpp" />
     <ClCompile Include="..\..\src\gui\controls\TorrentFileTree.cpp" />
     <ClCompile Include="..\..\src\gui\controls\TorrentPieceGrid.cpp" />
+    <ClCompile Include="..\..\src\gui\controls\TorrentProgressDelegate.cpp" />
+    <ClCompile Include="..\..\src\gui\controls\BarShader.cpp" />
     <ClCompile Include="..\..\src\gui\dialogs\TorrentDetailsDialog.cpp" />
     <ClCompile Include="..\..\src\gui\dialogs\EditTrackersDialog.cpp" />
     <ClCompile Include="..\..\src\gui\dialogs\TorrentCreatorDialog.cpp" />
     <ClCompile Include="..\..\src\gui\dialogs\FolderPickerDialog.cpp" />
+    <ClCompile Include="..\..\src\gui\controls\TreeLoadSpinner.cpp" />
     <ClCompile Include="..\..\src\gui\controls\FolderTreeModel.cpp" />
     <ClCompile Include="..\..\src\gui\utils\FolderLister.cpp" />
     <ClCompile Include="..\..\src\gui\dialogs\TorrentOptionsDialog.cpp" />
@@ -227,6 +230,9 @@
     <QtMoc Include="..\..\src\gui\controls\TorrentPieceGrid.h">
       <QtMocFileName>moc_%(Filename).cpp</QtMocFileName>
     </QtMoc>
+    <QtMoc Include="..\..\src\gui\controls\TorrentProgressDelegate.h">
+      <QtMocFileName>moc_%(Filename).cpp</QtMocFileName>
+    </QtMoc>
     <QtMoc Include="..\..\src\gui\dialogs\TorrentDetailsDialog.h">
       <QtMocFileName>moc_%(Filename).cpp</QtMocFileName>
     </QtMoc>
@@ -237,6 +243,9 @@
       <QtMocFileName>moc_%(Filename).cpp</QtMocFileName>
     </QtMoc>
     <QtMoc Include="..\..\src\gui\dialogs\FolderPickerDialog.h">
+      <QtMocFileName>moc_%(Filename).cpp</QtMocFileName>
+    </QtMoc>
+    <QtMoc Include="..\..\src\gui\controls\TreeLoadSpinner.h">
       <QtMocFileName>moc_%(Filename).cpp</QtMocFileName>
     </QtMoc>
     <QtMoc Include="..\..\src\gui\controls\FolderTreeModel.h">

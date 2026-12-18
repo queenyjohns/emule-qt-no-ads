@@ -7,6 +7,7 @@
 /// Manages startup and shutdown sequence.
 
 #include "BtShareGuard.h"
+#include "BtUploadFilter.h"
 #include "LandedFiles.h"
 #include "LogRelay.h"
 #include "SharedFileOrigins.h"
@@ -18,6 +19,7 @@
 #include <QSet>
 #include <QTimer>
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -120,7 +122,10 @@ public:
     }
 
     /// Return all buffered log entries with id > @p lastLogId.
-    [[nodiscard]] static std::vector<Ipc::LogEntry> logsSince(int64_t lastLogId);
+    [[nodiscard]] static std::vector<Ipc::LogEntry> logsSince(int64_t lastLogId,
+                                                              int channels = Ipc::kAllLogChannels);
+    /// Id of the newest line per Ipc::LogChannel.
+    [[nodiscard]] static std::array<int64_t, Ipc::kLogChannelCount> newestLogIds();
 
     /// Random token generated once per daemon process. GUI uses this to detect
     /// daemon restarts and reset its log checkpoints accordingly.
@@ -271,6 +276,8 @@ private:
     std::unique_ptr<bt::BtWatchFolder> m_btWatchFolder;
     /// files of unfinished torrents stay out of the share (#124)
     BtShareGuard m_btShareGuard;
+    /// the torrents-only IP list (btIpFilter); before the session goes
+    std::unique_ptr<BtUploadFilter> m_btUploadFilter;
     /// the bundled i2pd (btI2pMode 1); stopped after the session
     std::unique_ptr<I2pRouter> m_i2pRouter;
 #endif

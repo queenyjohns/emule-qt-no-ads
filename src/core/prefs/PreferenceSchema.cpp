@@ -233,6 +233,8 @@ using Kind = PrefSpec::Kind;
     t << flag("usenetCleanupAfterUnpack", "Delete archives and PAR2 files after a good unpack.");
     t << flag("usenetAutoAddPaused", "Add automatically grabbed releases paused.");
     t << flag("usenetMetaSelectedFileOnly", "A search result row for one file of an NZB downloads only that file.");
+    t << text("usenetDownloadDir", 4096, "Folder finished Usenet downloads are saved to. Empty = the "
+              "incoming folder. A category's own folder wins. Shared like incoming unless usenetShareFiles is off.");
     t << flag("usenetShareFiles", "Share finished Usenet downloads on eD2K/Kad (and ed3k). Off keeps them out, also ones already done.");
     t << number("usenetDownloadSharePercent", 1, 99, "%", "Share of the download limit Usenet may "
                 "use while eD2K is downloading too.");
@@ -285,6 +287,15 @@ using Kind = PrefSpec::Kind;
                 "BitTorrent upload slots (unchoked peers), all torrents together. 0 = no limit.");
     t << number("btMaxUploadsPerTorrent", 0, Preferences::kMaxBtConnections, "",
                 "BitTorrent upload slots (unchoked peers) per torrent. 0 = no limit.");
+    t << flag("btAntiLeech", "Stop uploading for a day to torrent peers that take much more than the progress they report. "
+              "They stay connected.");
+    t << flag("btBanLeecherClients", "No upload to known torrent leecher clients (peer ID, client name).");
+    t << flag("btAntiLeechSkipPrivate", "Private tracker torrents (ALT): none of these checks, btIpFilter included.");
+    t << flag("btIpFilter", "No upload to torrent peers in the list of btIpFilterUrl. Torrents only.");
+    t << text("btIpFilterUrl", 2048, "Address of the torrent IP filter list. Empty = the default list.");
+    t << flag("btIpFilterAutoUpdate", "Check btIpFilterUrl every btIpFilterUpdateDays days.");
+    t << number("btIpFilterUpdateDays", 1, Preferences::kMaxBtIpFilterUpdateDays, "days",
+                "How often the torrent IP filter is checked automatically.");
     t << flag("btPortMapping", "Map the BitTorrent port with UPnP/NAT-PMP (needs port mapping on).");
     t << number("btI2pMode", 0, 2, "", "I2P for BitTorrent: 0 = off, 1 = bundled i2pd router, "
                 "2 = external router (SAM bridge at btI2pHost:btI2pPort).");
@@ -320,7 +331,8 @@ using Kind = PrefSpec::Kind;
                          "again when needed. 0 = auto (2 % of RAM, 64-512 MiB)."));
     t << advanced(number("ed3kKadStoreMiB", 0, Preferences::kMaxEd3kKadStoreMiB, "MiB",
                          "RAM for the Kad records this node stores for other nodes; over it new ones are "
-                         "refused (BUSY). 0 = default (128 MiB). Applies at the next node start."));
+                         "refused (BUSY). 0 = chosen at the next node start: 256 MiB with more than 40 GiB of RAM, "
+                         "else 128. Applies at the next node start."));
     t << flag("ed3kRoomHistoryStore", "Keep the recent posts of ed3k rooms on disk, shown again after a restart.");
     t << advanced(number("ed3kRoomHistoryMax", Preferences::kMinEd3kRoomHistoryMax, Preferences::kMaxEd3kRoomHistoryMax, "",
                          "Posts kept per ed3k room, in memory and on disk."));
@@ -456,6 +468,7 @@ using Kind = PrefSpec::Kind;
     t << flag("ed3kHosterUploadWithdraw", "Withdraw the links of a file that is no longer shared.");
     t << flag("ed3kHosterUploadDirect", "Hoster uploads skip the bound network interface (e.g. a VPN) and leave "
                                        "directly. The hoster sees this computer's own address.");
+    t << flag("ed3kHosterUploadPlainHttp", "Upload to unencrypted http:// servers when a hoster names one; off = https only.");
     t << flag("ed3kHosterUploadAuto", "Upload files automatically by the rules below.");
     t << flag("ed3kHosterUploadAutoChosen", "Automatic: files marked Keep on hosters.");
     t << flag("ed3kHosterUploadAutoPopular", "Automatic: often requested files with few complete sources.");

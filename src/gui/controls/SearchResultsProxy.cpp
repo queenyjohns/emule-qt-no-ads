@@ -25,13 +25,17 @@ void SearchResultsProxy::setSourceModel(QAbstractItemModel* model)
         m_sourceConnections = {connect(model, &QAbstractItemModel::rowsInserted, this, recheck),
                                connect(model, &QAbstractItemModel::rowsRemoved, this, recheck),
                                connect(model, &QAbstractItemModel::modelReset, this, recheck)};
-        // #300: a torrent row shown in its eD2K row leaves the list
-        if (const auto* results = qobject_cast<const SearchResultsModel*>(model))
-            m_sourceConnections.push_back(connect(results, &SearchResultsModel::twinsChanged, this, [this] {
+        // #300: a torrent row shown in its eD2K row leaves the list; so does a
+        // PAR2 row shown under its release's main row
+        if (const auto* results = qobject_cast<const SearchResultsModel*>(model)) {
+            const auto refilter = [this] {
                 beginFilterChange();
                 endFilterChange(Direction::Rows);
                 updateRelatedFallback();
-            }));
+            };
+            m_sourceConnections.push_back(connect(results, &SearchResultsModel::twinsChanged, this, refilter));
+            m_sourceConnections.push_back(connect(results, &SearchResultsModel::parGroupsChanged, this, refilter));
+        }
     }
     updateRelatedFallback();
 }
@@ -134,9 +138,10 @@ int SearchResultsProxy::hiddenCount() const
 {
     if (!sourceModel())
         return 0;
-    // torrent rows shown in their eD2K row are not hidden
+    // torrent rows shown in their eD2K row, PAR2 rows under their main row: not hidden
     const auto* results = qobject_cast<const SearchResultsModel*>(sourceModel());
-    return sourceModel()->rowCount() - rowCount() - (results ? results->mergedTwinCount() : 0);
+    return sourceModel()->rowCount() - rowCount()
+        - (results ? results->mergedTwinCount() + results->groupedParCount() : 0);
 }
 
 bool SearchResultsProxy::filterAcceptsRow(int sourceRow, const QModelIndex& sourceParent) const
@@ -152,6 +157,17 @@ bool SearchResultsProxy::lessThan(const QModelIndex& left, const QModelIndex& ri
     if (!qobject_cast<const SearchResultsModel*>(sourceModel()))
         return SortValueProxy::lessThan(left, right);
 
+    // PAR2 rows under their main row: by name, the index file first
+    const bool leftName = left.data(SearchResultsModel::ChildRole).toBool();
+    const bool rightName = right.data(SearchResultsModel::ChildRole).toBool();
+    if (left.parent().isValid() && leftName != rightName)   // name rows before them, either direction
+        return leftName == (sortOrder() == Qt::AscendingOrder);
+    if (left.parent().isValid() && !leftName) {
+        const QString l = left.siblingAtColumn(SearchResultsModel::ColFileName).data(Qt::UserRole).toString();
+        const QString r = right.siblingAtColumn(SearchResultsModel::ColFileName).data(Qt::UserRole).toString();
+        const int cmp = QString::compare(l, r, Qt::CaseInsensitive);
+        return sortOrder() == Qt::AscendingOrder ? cmp < 0 : cmp > 0;
+    }
     // Name rows: by name or AICH when that is the sort column, otherwise the most
     // available first (MFC CompareChild, SearchListCtrl.cpp:604-618).
     if (left.parent().isValid()) {
@@ -191,13 +207,15 @@ bool SearchResultsProxy::accepts(int sourceRow, bool hideRelated) const
     const SearchResultRow* row = model ? model->resultAt(sourceRow) : nullptr;
     if (!row)
         return true;
-    if (model->isMergedTwin(sourceRow))
+    if (model->isMergedTwin(sourceRow) || model->isGroupedPar(sourceRow))
         return false;
 
     if (m_filter.completeOnly && row->knownIncomplete())
         return false;
 
-    // a release's file without the keywords: listed only for its release's name
+    // a release's file without the keywords: listed only for its release's name.
+    // Release rows always stay, even when only one keyword matched (catalogue ORs);
+    // the user opens Details on one to browse its files and see the match.
     if (hideRelated && !m_keywords.isEmpty() && row->isMetaFileRow()) {
         const QString name = foldForMatch(row->fileName);
         for (const QString& kw : m_keywords) {

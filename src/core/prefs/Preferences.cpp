@@ -8,6 +8,7 @@
 #include "utils/AtomicFile.h"
 #include "utils/OtherFunctions.h"
 #include "utils/OwnerOnly.h"
+#include "utils/PathUtils.h"
 
 #include "app/AppConfig.h"
 #include "client/BuddyRelayBudget.h"
@@ -122,7 +123,7 @@ sanitizeHttpCacheServers(const QList<HttpCacheServerConfig>& servers)
 /// one are the same folder whether or not one of them carries a trailing
 /// separator or a "..". An empty string matches nothing, so an unset category
 /// path never collides with a real directory.
-[[nodiscard]] bool samePath(const QString& a, const QString& b)
+[[nodiscard]] bool sameDirText(const QString& a, const QString& b)
 {
     if (a.isEmpty() || b.isEmpty())
         return false;
@@ -232,6 +233,7 @@ void readHosterUpload(const YAML::Node& up, Ed3kHosterUploadPrefs& u)
     u.reupload = up["reupload"].as<bool>(u.reupload);
     u.withdraw = up["withdraw"].as<bool>(u.withdraw);
     u.direct = up["direct"].as<bool>(u.direct);
+    u.plainHttp = up["plainHttp"].as<bool>(u.plainHttp);
     u.autoUpload = up["auto"].as<bool>(u.autoUpload);
     u.autoChosen = up["autoChosen"].as<bool>(u.autoChosen);
     u.autoCategories = yamlStrings(up["autoCategories"], u.autoCategories);
@@ -271,6 +273,7 @@ void writeHosterUpload(YAML::Emitter& out, const Ed3kHosterUploadPrefs& u)
     out << YAML::Key << "reupload" << YAML::Value << u.reupload;
     out << YAML::Key << "withdraw" << YAML::Value << u.withdraw;
     out << YAML::Key << "direct" << YAML::Value << u.direct;
+    out << YAML::Key << "plainHttp" << YAML::Value << u.plainHttp;
     out << YAML::Key << "auto" << YAML::Value << u.autoUpload;
     out << YAML::Key << "autoChosen" << YAML::Value << u.autoChosen;
     strings("autoCategories", u.autoCategories);
@@ -312,6 +315,7 @@ struct Preferences::Data {
     bool useServerPriorities = true;    // Sort servers by priority before connecting
     bool addServersFromServer = true;   // Request server list from connected server. MFC off; deliberate, 2026-10: a new install knows few servers
     bool useUserSortedServerList = false; // Honor the user's manual server order at auto-connect
+    uint32 serverOfferBatchSecs = 30;   // s, YAML only
     uint32 serverKeepAliveTimeout = 0;  // Keep-alive interval (ms), 0 = disabled
 
     // Network
@@ -478,7 +482,7 @@ struct Preferences::Data {
     bool autoArchivePreviewStart = true; // Auto-scan archive contents in file details
     QString ed2kHostname;            // Hostname (or IPv6 literal) for own eD2K links
     bool ed2kLinkAdvertiseIPv6 = true; // Add our public IPv6 as an s6= source hint
-    bool showExtControls = true;     // Show advanced mode controls in context menus. MFC off; deliberate, 2026-10
+    bool showExtControls = false;    // Show advanced mode controls in context menus. MFC off
     int commitFiles = 1;             // 0=never, 1=on shutdown, 2=always
     int hashingDiskLoad = 80;        // % of the time hashing may keep a disk busy (10-100, 100 = no limit)
     int extractMetaData = 1;         // 0=never, 1=MediaInfo library
@@ -802,6 +806,7 @@ struct Preferences::Data {
     uint32 startVersion = 0;  // Migration counter: 0=first run, 1+=migrations applied
     bool versionCheckEnabled = true;
     int versionCheckDays = 2;          // Check interval in days (1-14). MFC 5; deliberate, 2026-10: releases are frequent
+    bool newerPeersNotice = true;      // YAML only, see newerPeersNotice()
     bool bringToFrontOnLinkClick = true;
 
     // GUI (Display page)
@@ -931,6 +936,7 @@ struct Preferences::Data {
     int usenetUnwantedAction = 1;
     QString usenetUnwantedExtensions{Preferences::kDefaultUsenetUnwantedExtensions};
     QString usenetWatchDir;
+    QString usenetDownloadDir;         // empty = incomingDir
     QList<UsenetSubjectPattern> usenetSubjectPatterns;   ///< empty = the built-ins
 
     // -- Indexers (newznab / torznab), a shared module's settings -------------
@@ -974,6 +980,15 @@ struct Preferences::Data {
     int btMaxUploadsPerTorrent = Preferences::kDefaultBtMaxUploadsPerTorrent;     // 0 = no limit
     int btSeedChokingAlgorithm = 1;    // YAML only: 0 round robin, 1 fastest upload, 2 anti-leech
     int btMixedModeAlgorithm = 0;      // YAML only: 0 prefer TCP, 1 peer proportional
+    int btStopTrackerTimeoutSecs = 2;  // YAML only: wait for trackers at stop, 0 = tell none
+    bool btAntiLeech = false;
+    bool btBanLeecherClients = false;
+    bool btAntiLeechSkipPrivate = true;
+    bool btIpFilter = false;
+    QString btIpFilterUrl = Preferences::kDefaultBtIpFilterUrl;
+    bool btIpFilterAutoUpdate = false;
+    int btIpFilterUpdateDays = Preferences::kDefaultBtIpFilterUpdateDays;
+    qint64 btIpFilterLastUpdate = 0;   // secs since epoch, last successful check
     bool btPortMapping = true;
     QStringList btPublicTrackers = Preferences::defaultBtPublicTrackers();   // Torrent Creator drop-down
     // added to new public torrents (#302) and candidates; was: empty. One so a torrent without
@@ -1005,7 +1020,7 @@ struct Preferences::Data {
     bool ed3kShareFiles = true;        // eMule's shared files over ed3k
     int ed3kHashCacheLowRamPercent = 20;  // free RAM below: the engine keeps only block hashes in use
     int ed3kHashRamMiB = 0;               // the engine's RAM for block hashes; 0 = auto
-    int ed3kKadStoreMiB = 0;              // the engine's RAM for Kad records of others; 0 = default (128)
+    int ed3kKadStoreMiB = 0;              // the engine's RAM for Kad records of others; 0 = by RAM at the node start
     int ed3kDeletedFileDays = 365;        // deleted volumes' ALIAS records kept out (alias.md §3)
     bool ed3kRoomHistoryStore = true;     // recent room posts kept on disk across restarts
     int ed3kRoomHistoryMax = 5000;        // posts kept per room (memory + disk)
@@ -1189,6 +1204,7 @@ bool Preferences::useUserSortedServerList() const { return get(&Data::useUserSor
 
 void Preferences::setUseUserSortedServerList(bool val) { set(&Data::useUserSortedServerList, val); }
 
+uint32 Preferences::serverOfferBatchSecs() const { return get(&Data::serverOfferBatchSecs); }
 uint32 Preferences::serverKeepAliveTimeout() const { return get(&Data::serverKeepAliveTimeout); }
 
 void Preferences::setServerKeepAliveTimeout(uint32 val) { set(&Data::serverKeepAliveTimeout, val); }
@@ -1556,10 +1572,26 @@ QString Preferences::incomingDirForCategory(int index) const
     return incomingDir();
 }
 
+QString Preferences::usenetDirForCategory(int index) const
+{
+    // a category's own folder; category 0 mirrors the global incoming dir
+    const QString cat = category(index).incomingPath;
+    // cached: asked by IPC polls on the main thread, a stat on a stuck network drive blocks
+    if (index > 0 && !cat.isEmpty() && cachedDirExists(cat))
+        return cat;
+    // gone (unmounted disk): incoming, no mkpath on a bare mount point
+    if (const QString dir = usenetDownloadDir(); !dir.isEmpty() && cachedDirExists(dir))
+        return dir;
+    return incomingDir();
+}
+
 QStringList Preferences::allIncomingDirs() const
 {
     QStringList dirs;
     dirs.append(incomingDir());
+    // the Usenet folder is shared like incoming (finished releases, all networks)
+    if (const QString un = usenetDownloadDir(); !un.isEmpty() && !sameDirText(un, incomingDir()))
+        dirs.append(un);
 
     for (const auto& cat : categories()) {
         if (cat.incomingPath.isEmpty())
@@ -1570,7 +1602,7 @@ QStringList Preferences::allIncomingDirs() const
         // identity, not by string equality: "~/Movies" and "~/Movies/" are one
         // directory and scanning it twice would hash every file twice.
         const bool seen = std::ranges::any_of(dirs, [&cat](const QString& known) {
-            return samePath(known, cat.incomingPath);
+            return sameDirText(known, cat.incomingPath);
         });
         if (!seen)
             dirs.append(cat.incomingPath);
@@ -2653,6 +2685,20 @@ void Preferences::setUsenetWatchDir(const QString& val)
     set(&Data::usenetWatchDir, sanitizeWatchDir(val, configDir(), incomingDir(), tempDirs()));
 }
 
+QString Preferences::usenetDownloadDir() const
+{
+    return get(&Data::usenetDownloadDir);
+}
+
+void Preferences::setUsenetDownloadDir(const QString& val)
+{
+    // inside temp/config: the share walk skips those, so it would never be shared
+    const QString dir = sanitizeWatchDir(val, configDir(), {}, tempDirs());
+    if (dir.isEmpty() && !val.trimmed().isEmpty())
+        logWarning(QStringLiteral("Usenet download folder refused (inside temp or config): %1").arg(val));
+    set(&Data::usenetDownloadDir, dir);
+}
+
 QList<UsenetSubjectPattern> Preferences::usenetSubjectPatterns() const
 {
     return get(&Data::usenetSubjectPatterns);
@@ -2928,6 +2974,7 @@ void Preferences::setBtMaxUploadsPerTorrent(int val)
 
 int Preferences::btSeedChokingAlgorithm() const { return get(&Data::btSeedChokingAlgorithm); }
 int Preferences::btMixedModeAlgorithm() const { return get(&Data::btMixedModeAlgorithm); }
+int Preferences::btStopTrackerTimeoutSecs() const { return get(&Data::btStopTrackerTimeoutSecs); }
 
 bool Preferences::btPortMapping() const { return get(&Data::btPortMapping); }
 void Preferences::setBtPortMapping(bool val) { set(&Data::btPortMapping, val); }
@@ -2944,6 +2991,35 @@ void Preferences::setBtI2pHost(const QString& val)
 
 uint16 Preferences::btI2pPort() const { return get(&Data::btI2pPort); }
 void Preferences::setBtI2pPort(uint16 val) { set(&Data::btI2pPort, val == 0 ? kDefaultBtI2pSamPort : val); }
+
+QString Preferences::btStateDir() const { return QDir(configDir()).filePath(QStringLiteral("BT")); }
+
+bool Preferences::btAntiLeech() const { return get(&Data::btAntiLeech); }
+void Preferences::setBtAntiLeech(bool val) { set(&Data::btAntiLeech, val); }
+
+bool Preferences::btBanLeecherClients() const { return get(&Data::btBanLeecherClients); }
+void Preferences::setBtBanLeecherClients(bool val) { set(&Data::btBanLeecherClients, val); }
+
+bool Preferences::btAntiLeechSkipPrivate() const { return get(&Data::btAntiLeechSkipPrivate); }
+void Preferences::setBtAntiLeechSkipPrivate(bool val) { set(&Data::btAntiLeechSkipPrivate, val); }
+
+bool Preferences::btIpFilter() const { return get(&Data::btIpFilter); }
+void Preferences::setBtIpFilter(bool val) { set(&Data::btIpFilter, val); }
+
+QString Preferences::btIpFilterUrl() const { return get(&Data::btIpFilterUrl); }
+void Preferences::setBtIpFilterUrl(const QString& val) { set(&Data::btIpFilterUrl, urlOrDefault(val, kDefaultBtIpFilterUrl)); }
+
+bool Preferences::btIpFilterAutoUpdate() const { return get(&Data::btIpFilterAutoUpdate); }
+void Preferences::setBtIpFilterAutoUpdate(bool val) { set(&Data::btIpFilterAutoUpdate, val); }
+
+int Preferences::btIpFilterUpdateDays() const { return get(&Data::btIpFilterUpdateDays); }
+void Preferences::setBtIpFilterUpdateDays(int val)
+{
+    set(&Data::btIpFilterUpdateDays, std::clamp(val, 1, kMaxBtIpFilterUpdateDays));
+}
+
+qint64 Preferences::btIpFilterLastUpdate() const { return get(&Data::btIpFilterLastUpdate); }
+void Preferences::setBtIpFilterLastUpdate(qint64 val) { set(&Data::btIpFilterLastUpdate, val); }
 
 bool Preferences::btI2pMixed() const { return get(&Data::btI2pMixed); }
 void Preferences::setBtI2pMixed(bool val) { set(&Data::btI2pMixed, val); }
@@ -3492,6 +3568,8 @@ bool applyHosterUploadKey(Ed3kHosterUploadPrefs& u, QStringView key, const QCbor
         u.withdraw = val.toBool(u.withdraw);
     else if (key == u"Direct")
         u.direct = val.toBool(u.direct);
+    else if (key == u"PlainHttp")
+        u.plainHttp = val.toBool(u.plainHttp);
     else if (key == u"Auto")
         u.autoUpload = val.toBool(u.autoUpload);
     else if (key == u"AutoChosen")
@@ -3542,6 +3620,7 @@ void insertHosterUploadPrefs(QCborMap& prefs, const Ed3kHosterUploadPrefs& u)
     put("Reupload", u.reupload);
     put("Withdraw", u.withdraw);
     put("Direct", u.direct);
+    put("PlainHttp", u.plainHttp);
     put("Auto", u.autoUpload);
     put("AutoChosen", u.autoChosen);
     put("AutoCategories", stringsToCbor(u.autoCategories));
@@ -4719,6 +4798,8 @@ uint32 Preferences::startVersion() const { return get(&Data::startVersion); }
 
 void Preferences::setStartVersion(uint32 val) { set(&Data::startVersion, val); }
 
+bool Preferences::newerPeersNotice() const { return get(&Data::newerPeersNotice); }
+
 bool Preferences::versionCheckEnabled() const { return get(&Data::versionCheckEnabled); }
 
 void Preferences::setVersionCheckEnabled(bool val) { set(&Data::versionCheckEnabled, val); }
@@ -5035,6 +5116,9 @@ QCborMap Preferences::toIpcMap() const
     prefs.insert(QStringLiteral("enableUPnP"), enableUPnP());
     prefs.insert(QStringLiteral("separateIPv6Queue"), separateIPv6Queue());
     prefs.insert(QStringLiteral("ipv6UsePrivacyAddress"), ipv6UsePrivacyAddress());
+    // the GUI runs the check, also one on a remote core
+    prefs.insert(QStringLiteral("versionCheckEnabled"), versionCheckEnabled());
+    prefs.insert(QStringLiteral("versionCheckDays"), static_cast<qint64>(versionCheckDays()));
 
     // Server
     prefs.insert(QStringLiteral("safeServerConnect"), safeServerConnect());
@@ -5178,6 +5262,7 @@ QCborMap Preferences::toIpcMap() const
                  static_cast<qint64>(usenetUnwantedAction()));
     prefs.insert(QStringLiteral("usenetUnwantedExtensions"), usenetUnwantedExtensions());
     prefs.insert(QStringLiteral("usenetWatchDir"), usenetWatchDir());
+    prefs.insert(QStringLiteral("usenetDownloadDir"), usenetDownloadDir());
 
     // Indexers — the four search settings only. The account list travels over
     // GetIndexers=700 instead, because it carries API keys and needs the
@@ -5223,6 +5308,14 @@ QCborMap Preferences::toIpcMap() const
     prefs.insert(QStringLiteral("btMaxUploadsPerTorrent"),
                  static_cast<qint64>(btMaxUploadsPerTorrent()));
     prefs.insert(QStringLiteral("btPortMapping"), btPortMapping());
+    prefs.insert(QStringLiteral("btAntiLeech"), btAntiLeech());
+    prefs.insert(QStringLiteral("btBanLeecherClients"), btBanLeecherClients());
+    prefs.insert(QStringLiteral("btAntiLeechSkipPrivate"), btAntiLeechSkipPrivate());
+    prefs.insert(QStringLiteral("btIpFilter"), btIpFilter());
+    prefs.insert(QStringLiteral("btIpFilterUrl"), btIpFilterUrl());
+    prefs.insert(QStringLiteral("btIpFilterAutoUpdate"), btIpFilterAutoUpdate());
+    prefs.insert(QStringLiteral("btIpFilterUpdateDays"), static_cast<qint64>(btIpFilterUpdateDays()));
+    prefs.insert(QStringLiteral("btIpFilterLastUpdate"), btIpFilterLastUpdate());
     prefs.insert(QStringLiteral("btI2pMode"), static_cast<qint64>(btI2pMode()));
     prefs.insert(QStringLiteral("btI2pHost"), btI2pHost());
     prefs.insert(QStringLiteral("btI2pPort"), static_cast<qint64>(btI2pPort()));
@@ -5523,6 +5616,11 @@ void Preferences::updateFromCbor(const QCborMap& p)
     // Defaults to true, so a missing key (older daemon) must NOT read back as false.
     m_data->separateIPv6Queue = p.value(QStringLiteral("separateIPv6Queue")).toBool(false);
     m_data->ipv6UsePrivacyAddress = p.value(QStringLiteral("ipv6UsePrivacyAddress")).toBool(false);
+    // missing key (older daemon): keep the local value
+    m_data->versionCheckEnabled = p.value(QStringLiteral("versionCheckEnabled")).toBool(m_data->versionCheckEnabled);
+    m_data->versionCheckDays = static_cast<int>(
+        std::clamp<qint64>(p.value(QStringLiteral("versionCheckDays")).toInteger(m_data->versionCheckDays), 1, 14));
+    m_data->newerPeersNotice = p.value(QStringLiteral("newerPeersNotice")).toBool(m_data->newerPeersNotice);
 
     // Server
     m_data->safeServerConnect       = p.value(QStringLiteral("safeServerConnect")).toBool();
@@ -5664,6 +5762,8 @@ void Preferences::updateFromCbor(const QCborMap& p)
     m_data->usenetMetaSelectedFileOnly =
         p.value(QStringLiteral("usenetMetaSelectedFileOnly")).toBool(true);
     m_data->usenetShareFiles          = p.value(QStringLiteral("usenetShareFiles")).toBool(true);
+    m_data->usenetDownloadDir         = p.value(QStringLiteral("usenetDownloadDir")).toString();
+    m_data->usenetDirect              = p.value(QStringLiteral("usenetDirect")).toBool(false);
 
     // BitTorrent. Defaults for a key an older daemon does not send.
     {
@@ -5677,6 +5777,7 @@ void Preferences::updateFromCbor(const QCborMap& p)
         m_data->btListenPort  = static_cast<uint16>(
             num("btListenPort", kDefaultBtListenPort, 1, 65535));
         m_data->btDownloadDir = p.value(QStringLiteral("btDownloadDir")).toString();
+        m_data->btWatchDir = p.value(QStringLiteral("btWatchDir")).toString();
         m_data->btMaxDownloadKb = static_cast<uint32>(num("btMaxDownloadKb", 0, 0, kMaxU32));
         m_data->btMaxUploadKb   = static_cast<uint32>(num("btMaxUploadKb", 0, 0, kMaxU32));
         m_data->btStopAfterMetadata = p.value(QStringLiteral("btStopAfterMetadata")).toBool(false);
@@ -5708,6 +5809,15 @@ void Preferences::updateFromCbor(const QCborMap& p)
         m_data->btMaxUploadsPerTorrent = int(num("btMaxUploadsPerTorrent",
             kDefaultBtMaxUploadsPerTorrent, 0, kMaxBtConnections));
         m_data->btPortMapping = p.value(QStringLiteral("btPortMapping")).toBool(true);
+        m_data->btAntiLeech = p.value(QStringLiteral("btAntiLeech")).toBool(false);
+        m_data->btBanLeecherClients = p.value(QStringLiteral("btBanLeecherClients")).toBool(false);
+        m_data->btAntiLeechSkipPrivate = p.value(QStringLiteral("btAntiLeechSkipPrivate")).toBool(true);
+        m_data->btIpFilter = p.value(QStringLiteral("btIpFilter")).toBool(false);
+        m_data->btIpFilterUrl = urlOrDefault(p.value(QStringLiteral("btIpFilterUrl")).toString(), kDefaultBtIpFilterUrl);
+        m_data->btIpFilterAutoUpdate = p.value(QStringLiteral("btIpFilterAutoUpdate")).toBool(false);
+        m_data->btIpFilterUpdateDays =
+            int(num("btIpFilterUpdateDays", kDefaultBtIpFilterUpdateDays, 1, kMaxBtIpFilterUpdateDays));
+        m_data->btIpFilterLastUpdate = p.value(QStringLiteral("btIpFilterLastUpdate")).toInteger();
         m_data->btI2pMode = int(num("btI2pMode", kBtI2pOff, kBtI2pOff, kBtI2pExternal));
         m_data->btI2pHost = p.value(QStringLiteral("btI2pHost")).toString(QStringLiteral("127.0.0.1"));
         m_data->btI2pPort = static_cast<uint16>(num("btI2pPort", kDefaultBtI2pSamPort, 1, 65535));
@@ -6050,6 +6160,7 @@ void Preferences::validate()
     m_data->powerShareStopCopies = std::min<uint32>(m_data->powerShareStopCopies, 1000);
     m_data->powerShareSlotPercent = std::clamp<uint32>(m_data->powerShareSlotPercent, 10, 100);
 
+    m_data->serverOfferBatchSecs = std::min<uint32>(m_data->serverOfferBatchSecs, 600);
     // deadServerRetries: max 99 (the Options spin box); 0 = never disable, left alone
     m_data->deadServerRetries = std::min<uint32>(m_data->deadServerRetries, 99);
 
@@ -6242,6 +6353,7 @@ bool Preferences::load(const QString& filePath)
             m_data->startVersion = g["startVersion"].as<uint32>(m_data->startVersion);
             m_data->versionCheckEnabled = g["versionCheckEnabled"].as<bool>(m_data->versionCheckEnabled);
             m_data->versionCheckDays = std::clamp(g["versionCheckDays"].as<int>(m_data->versionCheckDays), 1, 14);
+            m_data->newerPeersNotice = g["newerPeersNotice"].as<bool>(m_data->newerPeersNotice);
             m_data->bringToFrontOnLinkClick = g["bringToFrontOnLinkClick"].as<bool>(m_data->bringToFrontOnLinkClick);
             if (g["appToken"])
                 m_data->appToken = QString::fromStdString(g["appToken"].as<std::string>());
@@ -6266,6 +6378,7 @@ bool Preferences::load(const QString& filePath)
             m_data->useServerPriorities = s["useServerPriorities"].as<bool>(m_data->useServerPriorities);
             m_data->addServersFromServer = s["addServersFromServer"].as<bool>(m_data->addServersFromServer);
             m_data->useUserSortedServerList = s["useUserSortedServerList"].as<bool>(m_data->useUserSortedServerList);
+            m_data->serverOfferBatchSecs = s["offerBatchSecs"].as<uint32>(m_data->serverOfferBatchSecs);
             m_data->serverKeepAliveTimeout = s["serverKeepAliveTimeout"].as<uint32>(m_data->serverKeepAliveTimeout);
             m_data->addServersFromClients = s["addServersFromClients"].as<bool>(m_data->addServersFromClients);
             m_data->filterServerByIP = s["filterServerByIP"].as<bool>(m_data->filterServerByIP);
@@ -7134,6 +7247,11 @@ bool Preferences::load(const QString& filePath)
                     resolveConfigDir(m_data->configDir), m_data->incomingDir,
                     m_data->tempDirs);
             }
+            if (un["downloadDir"]) {
+                m_data->usenetDownloadDir = sanitizeWatchDir(
+                    QString::fromStdString(un["downloadDir"].as<std::string>("")),
+                    resolveConfigDir(m_data->configDir), {}, m_data->tempDirs);
+            }
 
             if (const auto servers = un["servers"]; servers && servers.IsSequence()) {
                 QList<NewsServer> list;
@@ -7280,7 +7398,21 @@ bool Preferences::load(const QString& filePath)
                 bt["seedChokingAlgorithm"].as<int>(m_data->btSeedChokingAlgorithm), 0, 2);
             m_data->btMixedModeAlgorithm = std::clamp(
                 bt["mixedModeAlgorithm"].as<int>(m_data->btMixedModeAlgorithm), 0, 1);
+            m_data->btStopTrackerTimeoutSecs = std::clamp(
+                bt["stopTrackerTimeoutSecs"].as<int>(m_data->btStopTrackerTimeoutSecs), 0, 30);
             m_data->btPortMapping = bt["portMapping"].as<bool>(m_data->btPortMapping);
+            m_data->btAntiLeech = bt["antiLeech"].as<bool>(m_data->btAntiLeech);
+            m_data->btBanLeecherClients = bt["banLeecherClients"].as<bool>(m_data->btBanLeecherClients);
+            m_data->btAntiLeechSkipPrivate = bt["antiLeechSkipPrivate"].as<bool>(m_data->btAntiLeechSkipPrivate);
+            if (auto list = bt["ipFilter"]; list && list.IsMap()) {
+                m_data->btIpFilter = list["enabled"].as<bool>(m_data->btIpFilter);
+                m_data->btIpFilterUrl = urlOrDefault(QString::fromStdString(list["url"].as<std::string>("")),
+                                                     kDefaultBtIpFilterUrl);
+                m_data->btIpFilterAutoUpdate = list["autoUpdate"].as<bool>(m_data->btIpFilterAutoUpdate);
+                m_data->btIpFilterUpdateDays = std::clamp(list["updateDays"].as<int>(m_data->btIpFilterUpdateDays),
+                                                          1, kMaxBtIpFilterUpdateDays);
+                m_data->btIpFilterLastUpdate = list["lastUpdate"].as<qint64>(m_data->btIpFilterLastUpdate);
+            }
             if (auto list = bt["publicTrackers"]; list && list.IsSequence()) {
                 QStringList urls;
                 for (const auto& item : list)
@@ -8163,6 +8295,7 @@ QByteArray Preferences::encode(const QString& filePath) const
     out << YAML::Key << "startVersion" << YAML::Value << m_data->startVersion;
     out << YAML::Key << "versionCheckEnabled" << YAML::Value << m_data->versionCheckEnabled;
     out << YAML::Key << "versionCheckDays" << YAML::Value << m_data->versionCheckDays;
+    out << YAML::Key << "newerPeersNotice" << YAML::Value << m_data->newerPeersNotice;
     out << YAML::Key << "bringToFrontOnLinkClick" << YAML::Value << m_data->bringToFrontOnLinkClick;
     if (!m_data->appToken.isEmpty())
         out << YAML::Key << "appToken" << YAML::Value << m_data->appToken.toStdString();
@@ -8177,6 +8310,7 @@ QByteArray Preferences::encode(const QString& filePath) const
     out << YAML::Key << "useServerPriorities" << YAML::Value << m_data->useServerPriorities;
     out << YAML::Key << "addServersFromServer" << YAML::Value << m_data->addServersFromServer;
     out << YAML::Key << "useUserSortedServerList" << YAML::Value << m_data->useUserSortedServerList;
+    out << YAML::Key << "offerBatchSecs" << YAML::Value << m_data->serverOfferBatchSecs;
     out << YAML::Key << "serverKeepAliveTimeout" << YAML::Value << m_data->serverKeepAliveTimeout;
     out << YAML::Key << "addServersFromClients" << YAML::Value << m_data->addServersFromClients;
     out << YAML::Key << "filterServerByIP" << YAML::Value << m_data->filterServerByIP;
@@ -8925,6 +9059,8 @@ QByteArray Preferences::encode(const QString& filePath) const
         << m_data->usenetUnwantedExtensions.toStdString();
     if (!m_data->usenetWatchDir.isEmpty())
         out << YAML::Key << "watchDir" << YAML::Value << m_data->usenetWatchDir.toStdString();
+    if (!m_data->usenetDownloadDir.isEmpty())
+        out << YAML::Key << "downloadDir" << YAML::Value << m_data->usenetDownloadDir.toStdString();
 
     // Only when the user has actually set some. Writing the built-ins out would
     // change every existing preferences.yml for nothing, and would freeze this
@@ -9032,7 +9168,18 @@ QByteArray Preferences::encode(const QString& filePath) const
     out << YAML::Key << "maxUploadsPerTorrent" << YAML::Value << m_data->btMaxUploadsPerTorrent;
     out << YAML::Key << "seedChokingAlgorithm" << YAML::Value << m_data->btSeedChokingAlgorithm;
     out << YAML::Key << "mixedModeAlgorithm" << YAML::Value << m_data->btMixedModeAlgorithm;
+    out << YAML::Key << "stopTrackerTimeoutSecs" << YAML::Value << m_data->btStopTrackerTimeoutSecs;
     out << YAML::Key << "portMapping" << YAML::Value << m_data->btPortMapping;
+    out << YAML::Key << "antiLeech" << YAML::Value << m_data->btAntiLeech;
+    out << YAML::Key << "banLeecherClients" << YAML::Value << m_data->btBanLeecherClients;
+    out << YAML::Key << "antiLeechSkipPrivate" << YAML::Value << m_data->btAntiLeechSkipPrivate;
+    out << YAML::Key << "ipFilter" << YAML::Value << YAML::BeginMap;
+    out << YAML::Key << "enabled" << YAML::Value << m_data->btIpFilter;
+    out << YAML::Key << "url" << YAML::Value << m_data->btIpFilterUrl.toStdString();
+    out << YAML::Key << "autoUpdate" << YAML::Value << m_data->btIpFilterAutoUpdate;
+    out << YAML::Key << "updateDays" << YAML::Value << m_data->btIpFilterUpdateDays;
+    out << YAML::Key << "lastUpdate" << YAML::Value << m_data->btIpFilterLastUpdate;
+    out << YAML::EndMap;
     out << YAML::Key << "publicTrackers" << YAML::Value << YAML::BeginSeq;
     for (const QString& u : m_data->btPublicTrackers)
         out << u.toStdString();
@@ -9440,12 +9587,12 @@ bool Preferences::isShareableDirectory(const QString& dir, const QString& config
     if (dir.isEmpty())
         return false;
 
-    if (samePath(dir, configDir))
+    if (sameDirText(dir, configDir))
         return false;
-    if (samePath(dir, incomingDir))
+    if (sameDirText(dir, incomingDir))
         return false;
     for (const QString& tmp : tempDirs)
-        if (samePath(dir, tmp))
+        if (sameDirText(dir, tmp))
             return false;
 
     // Deliberately *not* rejecting the category incoming dirs, though they are

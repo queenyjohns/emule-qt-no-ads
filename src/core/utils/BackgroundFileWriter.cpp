@@ -93,8 +93,15 @@ void BackgroundFileWriter::discard(const QString& path)
     std::unique_lock lock(m_mutex);
     dropQueued(path);
     // the caller may save it itself next, with a new .bak
-    laneOf(path).late.forgetIf([beside = path + u'.'](const QString& p) { return p.startsWith(beside); });
-    waitNotWriting(lock, [&path](const QString& p) { return p == path; });
+    const QString beside = path + u'.';
+    Lane& lane = laneOf(path);
+    lane.late.forgetIf([&beside](const QString& p) { return p.startsWith(beside); });
+    // such a removal being tried right now: waited for, not tried again
+    if (lane.writing && lane.writingJob.removesPath && lane.writing->startsWith(beside))
+        lane.dropped = true;
+    waitNotWriting(lock, [&](const QString& p) {
+        return p == path || (p.startsWith(beside) && lane.writing == p && lane.writingJob.removesPath);
+    });
 }
 
 void BackgroundFileWriter::removeLater(const QString& path, QStringList others)
@@ -301,6 +308,15 @@ void BackgroundFileWriter::run(Lane& lane)
         }
         if (!job.removesPath)
             ok = writeWithRetries(lock, lane, path, job);
+        if (job.fn) {
+            // what it holds may take a while to go (a lock file): not under the mutex, and before
+            // a flush() goes on
+            WriteFn done = std::exchange(lane.writingJob.fn, {});
+            lock.unlock();
+            job.fn = {};
+            done = {};
+            lock.lock();
+        }
         // newer data queued meanwhile: that write decides
         if (ok || lane.dropped || m_jobs.contains(path))
             m_failed.erase(path);
@@ -340,7 +356,13 @@ bool BackgroundFileWriter::writeWithRetries(std::unique_lock<std::mutex>& lock, 
     const QByteArray data = job.produce ? job.produce() : job.data;
     const WriteFn fn = job.fn ? job.fn : WriteFn(&BackgroundFileWriter::saveFile);
     bool ok = fn(path, data);
+    // folder gone (deleted, drive away): no lock to wait out, the tries only hold up the lane
+    const bool folderGone = !ok && !QFileInfo::exists(QFileInfo(path).absolutePath());
     lock.lock();
+    if (folderGone) {
+        logDebug([&]() -> QString { return QStringLiteral("Cannot write %1: folder gone").arg(argStr(path)); });
+        return false;
+    }
     for (const auto delay : kRetryDelays) {
         if (ok)
             return true;
@@ -365,6 +387,9 @@ void BackgroundFileWriter::enqueue(const QString& path, Job job)
             // a new file now, and what its save puts beside it (.bak, .tmp)
             const QString beside = path + u'.';
             lane.late.forgetIf([&](const QString& p) { return p == path || p.startsWith(beside); });
+            // one being tried right now: not tried again
+            if (lane.writing && lane.writingJob.removesPath && lane.writing->startsWith(beside))
+                lane.dropped = true;
         }
         if (const auto it = m_jobs.find(path); it != m_jobs.end()) {
             // what a removal queued before takes along still goes

@@ -13,6 +13,7 @@
 #include "geo/IP2Country.h"
 #include "ipfilter/IPFilter.h"
 #include "net/BindAddress.h"
+#include "net/GuardedNetworkAccessManager.h"
 #include "net/I2pRouter.h"
 #include "net/ProxySettings.h"
 #include "prefs/Preferences.h"
@@ -25,6 +26,7 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
+#include <QFileInfo>
 #include <QHostAddress>
 #include <QUrl>
 #include <QStringList>
@@ -108,7 +110,7 @@ QString peerCountry(const QString& host)
 QString trackerCountry(const QString& url)
 {
     const QString host = QUrl(url).host();
-    if (host.isEmpty() || host.endsWith(QLatin1String(".i2p"), Qt::CaseInsensitive))
+    if (host.isEmpty() || GuardedNetworkAccessManager::isI2pHost(host))
         return {};
     if (QHostAddress literal(host); !literal.isNull())
         return isCdnAddress(literal) ? QString() : countryCodeOf(literal);
@@ -196,6 +198,7 @@ QCborMap toCbor(const bt::BtTorrentRow& r)
         {QStringLiteral("seedingSeconds"), r.seedingSeconds},
         {QStringLiteral("queuePosition"), r.queuePosition},
         {QStringLiteral("pieceMap"), r.pieceMap},
+        {QStringLiteral("lackMap"), r.lackMap},
         {QStringLiteral("pieces"), r.pieces},
         {QStringLiteral("pieceLength"), r.pieceLength},
         {QStringLiteral("numFiles"), r.numFiles},
@@ -316,11 +319,11 @@ QCborMap addResultToCbor(const bt::BtAddResult& r)
     };
 }
 
-QCborMap detailsToCbor(const QString& id)
+QCborMap detailsToCbor(const QString& id, bool withPieces)
 {
     QCborArray files;
-    for (const auto& f : s_session->files(id))
-        files.append(QCborMap{
+    for (const auto& f : withPieces ? s_session->filesWithPieces(id) : s_session->files(id)) {
+        QCborMap m{
             {QStringLiteral("index"), f.index},
             {QStringLiteral("path"), f.path},
             {QStringLiteral("size"), f.size},
@@ -328,7 +331,14 @@ QCborMap detailsToCbor(const QString& id)
             {QStringLiteral("priority"), f.priority},
             {QStringLiteral("pad"), f.pad},
             {QStringLiteral("availability"), f.availability},
-        });
+            {QStringLiteral("lacking"), f.lacking},
+        };
+        if (!f.pieceMap.isEmpty())
+            m.insert(QStringLiteral("pieceMap"), f.pieceMap);
+        if (!f.lackMap.isEmpty())
+            m.insert(QStringLiteral("lackMap"), f.lackMap);
+        files.append(m);
+    }
     QCborArray peers;
     for (const auto& p : s_session->peers(id))
         peers.append(QCborMap{
@@ -718,6 +728,9 @@ UsenetStreamSource streamFrom([[maybe_unused]] const QString& id, [[maybe_unused
     const auto span = s_session->streamFrom(id, fileIndex, offset, fetch);
     if (!span)
         return src;
+    // had bytes (running or complete), file moved or deleted: 404, the GUI tells it
+    if (span->hasBytes && !QFileInfo::exists(span->path))
+        return src;
     src.found = true;
     src.fileName = span->name;
     src.totalSize = span->size;
@@ -1095,7 +1108,7 @@ bt::BtSettings settingsFromPrefs()
     if (theApp.connectionOffline)
         s.networkBlocked = true;
     s.downloadDir = thePrefs.btDownloadDir().isEmpty() ? thePrefs.incomingDir() : thePrefs.btDownloadDir();
-    s.stateDir = QDir(thePrefs.configDir()).filePath(QStringLiteral("BT"));
+    s.stateDir = thePrefs.btStateDir();
     s.maxDownloadKb = thePrefs.btMaxDownloadKb();
     s.maxUploadKb = thePrefs.btMaxUploadKb();
     s.dht = thePrefs.btDht();
@@ -1112,6 +1125,10 @@ bt::BtSettings settingsFromPrefs()
     s.maxUploadsPerTorrent = thePrefs.btMaxUploadsPerTorrent();
     s.seedChokingAlgorithm = thePrefs.btSeedChokingAlgorithm();
     s.mixedModeAlgorithm = thePrefs.btMixedModeAlgorithm();
+    s.stopTrackerTimeoutSecs = thePrefs.btStopTrackerTimeoutSecs();
+    s.antiLeech = thePrefs.btAntiLeech();
+    s.banLeecherClients = thePrefs.btBanLeecherClients();
+    s.antiLeechSkipPrivate = thePrefs.btAntiLeechSkipPrivate();
     s.seedRatioPercent = thePrefs.btSeedRatioPercent();
     s.seedTimeLimitMinutes = thePrefs.btSeedTimeLimitMinutes();
     s.seedMinSeeds = thePrefs.btSeedMinSeeds();
@@ -1236,10 +1253,13 @@ void dispatchRequest(const IpcMessage& msg, const std::function<void(const IpcMe
     }
     case IpcMsgType::ReannounceTorrent: boolResult(s_session->reannounce(id)); break;
     case IpcMsgType::GetTorrentDetails:
-        if (!s_session->torrent(id))
+        if (const auto t = s_session->torrent(id)) {
+            QCborMap details = detailsToCbor(id, msg.fieldBool(1));
+            details.insert(QStringLiteral("paused"), t->paused);
+            reply(IpcMessage::makeResult(seq, true, details));
+        } else {
             boolResult(false);
-        else
-            reply(IpcMessage::makeResult(seq, true, detailsToCbor(id)));
+        }
         break;
     case IpcMsgType::SetTorrentFilePriorities: {
         QList<int> prio;

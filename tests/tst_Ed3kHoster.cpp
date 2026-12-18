@@ -2513,6 +2513,84 @@ private slots:
         QCOMPARE(r.join->streamsAt(QStringLiteral("prem.example")), 2);
     }
 
+    /// queued links of a full hoster do not ask the core; a stream that ends starts the next
+    /// one at once, in list order
+    void streams_freedStreamStartsTheNext()
+    {
+        Rig r;
+        const QString host = QStringLiteral("prem.example");
+        r.resolver.hosts += host;
+        r.resolver.premiumHosts = {host};
+        r.resolver.maxDownloads = {{host, 2}};
+        r.resolver.openSteps = {QStringLiteral("hoster")};
+        r.resolver.holdAfterSteps = true;
+        r.prefs.maxStreams = 8;
+        r.prefs.accounts = {{host, QStringLiteral("u"), QStringLiteral("p")}};
+        QVERIFY(r.start(true));
+        QTRY_COMPARE_WITH_TIMEOUT(r.join->accountTier(host), 2, 10000);
+        QString links;
+        for (int i = 0; i < 12; ++i)
+            links += QStringLiteral("https://prem.example/s/%1 ").arg(i);
+        const auto ids = r.join->addLinks(links);
+        QCOMPARE(ids.size(), 12);
+        const auto queued = [&] {
+            return int(std::ranges::count_if(ids, [&](quint32 id) { return r.state(id) == Ed3kHosterJoin::State::Queued; }));
+        };
+        QTRY_COMPARE_WITH_TIMEOUT(queued(), 10, 60000);
+        QCOMPARE(r.resolver.opened.size(), 2);
+        const auto running = std::ranges::find_if(ids, [&](quint32 id) { return r.state(id) == Ed3kHosterJoin::State::Downloading; });
+        QVERIFY(running != ids.end());
+        const auto next = std::ranges::find_if(ids, [&](quint32 id) { return r.state(id) == Ed3kHosterJoin::State::Queued; });
+        QVERIFY(next != ids.end());
+        r.join->pause(*running);
+        QTRY_COMPARE_WITH_TIMEOUT(r.resolver.opened.size(), 3, 4000);   // not after the 15 s of a busy answer
+        QCOMPARE(r.state(*next), Ed3kHosterJoin::State::Downloading);
+        QTest::qWait(1500);
+        QCOMPARE(r.resolver.opened.size(), 3);
+        QCOMPARE(queued(), 9);
+    }
+
+    /// a package paused in one batch: the freed streams start none of its queued links, all
+    /// end Paused at once
+    void streams_batchPauseStartsNone()
+    {
+        Rig r;
+        const QString host = QStringLiteral("prem.example");
+        r.resolver.hosts += host;
+        r.resolver.premiumHosts = {host};
+        r.resolver.maxDownloads = {{host, 2}};
+        r.resolver.openSteps = {QStringLiteral("hoster")};
+        r.resolver.holdAfterSteps = true;
+        r.prefs.maxStreams = 8;
+        r.prefs.accounts = {{host, QStringLiteral("u"), QStringLiteral("p")}};
+        QVERIFY(r.start(true));
+        QTRY_COMPARE_WITH_TIMEOUT(r.join->accountTier(host), 2, 10000);
+        QString links;
+        for (int i = 0; i < 12; ++i)
+            links += QStringLiteral("https://prem.example/s/%1 ").arg(i);
+        const auto ids = r.join->addLinks(links);
+        QCOMPARE(ids.size(), 12);
+        QTRY_COMPARE_WITH_TIMEOUT(int(r.resolver.opened.size()), 2, 60000);
+        // the queued first, then the running: per item, a freed stream would start the rest
+        QList<quint32> order;
+        for (const quint32 id : ids)
+            if (r.state(id) != Ed3kHosterJoin::State::Downloading)
+                order << id;
+        for (const quint32 id : ids)
+            if (r.state(id) == Ed3kHosterJoin::State::Downloading)
+                order << id;
+        r.join->batch([&] {
+            for (const quint32 id : order)
+                r.join->pause(id);
+        });
+        for (const quint32 id : ids)
+            QCOMPARE(r.state(id), Ed3kHosterJoin::State::Paused);
+        QTest::qWait(1500);
+        QCOMPARE(int(r.resolver.opened.size()), 2);
+        for (const quint32 id : ids)
+            QCOMPARE(r.state(id), Ed3kHosterJoin::State::Paused);
+    }
+
     /// maxPerHoster: off, a premium hoster first in the list takes every global slot (JD
     /// default); on, it takes that many and links of another hoster start too
     void streams_perHosterLimit()
@@ -2707,6 +2785,33 @@ private slots:
         r.join->checkAccount(host, QStringLiteral("u"), {});
         QTRY_VERIFY_WITH_TIMEOUT(!spy.isEmpty(), 10000);
         QCOMPARE(spy.last().at(2).value<ResolverEvent>().trafficMax, qint64(100));
+    }
+
+    /// a limited login's traffic is asked before a download starts, once for many of them
+    void account_trafficAskedOnceForManyStarts()
+    {
+        Rig r;
+        const QString host = QStringLiteral("prem.example");
+        r.resolver.hosts += host;
+        r.resolver.premiumHosts = {host};
+        r.resolver.traffic[host] = {100, 200};
+        r.prefs.accounts = {{host, QStringLiteral("u"), QStringLiteral("p")}};
+        QVERIFY(r.start(true));
+        QTRY_VERIFY_WITH_TIMEOUT(r.join->ownAccount(host) && r.join->ownAccount(host)->known, 10000);
+        QCOMPARE(r.resolver.accountChecks, 1);
+        r.join->setTrafficTtlForTests(3000);
+        QTest::qWait(3100);
+        r.resolver.traffic[host] = {60, 200};
+        QList<quint32> ids;
+        for (const char* link : {"https://prem.example/f/1", "https://prem.example/f/2", "https://prem.example/f/3"})
+            ids += r.join->addLinks(QString::fromLatin1(link));
+        QCOMPARE(ids.size(), 3);
+        QTRY_COMPARE_WITH_TIMEOUT(r.join->ownAccount(host)->trafficLeft, qint64(60), 10000);
+        QCOMPARE(r.resolver.accountChecks, 2);
+        // none of them waits on: each was opened after the answer
+        QTRY_VERIFY_WITH_TIMEOUT(std::ranges::none_of(ids, [&](quint32 id) {
+            return r.state(id) == Ed3kHosterJoin::State::Queued || r.state(id) == Ed3kHosterJoin::State::Checking;
+        }), 20000);
     }
 
     /// a login needs a confirmation code: the check waits, the user's code finishes it; a Check
@@ -3040,6 +3145,47 @@ private slots:
             QVERIFY(f.open(QIODevice::ReadOnly));
             QCOMPARE(f.readAll(), data);
         }
+    }
+
+    /// stopped while its checksum is checked, all bytes there: hashed again after the restart and
+    /// the last block read, not the whole file
+    void resume_stoppedWhenWhole()
+    {
+        Rig r;
+        r.resolver.data = content(3 * 1024 * 1024 + 77);
+        const QString url = QStringLiteral("https://fake.example/f/rw1");
+        r.resolver.hashes[url] = {QStringLiteral("md5"),
+                                  QString::fromLatin1(QCryptographicHash::hash(r.resolver.data, QCryptographicHash::Md5).toHex())};
+        QVERIFY(r.start(true));
+        bool stopped = false;
+        QObject::connect(r.join.get(), &Ed3kHosterJoin::itemChanged, r.join.get(), [&](quint32 id) {
+            if (stopped || r.join->item(id)->reason != Ed3kHosterJoin::Reason::HashChecking)
+                return;
+            stopped = true;
+            QMetaObject::invokeMethod(r.join.get(), [&] { r.join->stop(); }, Qt::QueuedConnection);
+        });
+        const auto ids = r.join->addLinks(url);
+        QCOMPARE(ids.size(), 1);
+        const std::uint64_t kept = 3 * 1024 * 1024;
+        QTRY_VERIFY_WITH_TIMEOUT(stopped && r.join->item(ids[0])->done == kept, 60000);
+        QVERIFY(r.join->item(ids[0])->rootHex.isEmpty());
+
+        r.join.reset();
+        eMule::BackgroundFileWriter::instance().flush();
+        r.join = std::make_unique<Ed3kHosterJoin>(r.session, r.tmp.filePath(QStringLiteral("cfg")));
+        r.join->setResolver(&r.resolver);
+        r.join->setRetryCapForTests(1);
+        r.join->setConfig(r.prefs, r.tmp.filePath(QStringLiteral("temp")), r.tmp.filePath(QStringLiteral("incoming")));
+        r.join->start();
+        const quint32 id = idOf(*r.join, url);
+        QVERIFY(id != 0);
+        QCOMPARE(r.join->item(id)->done, kept);
+        QTRY_COMPARE_WITH_TIMEOUT(r.state(id), Ed3kHosterJoin::State::Complete, 60000);
+        QCOMPARE(r.resolver.opens, 2);
+        QCOMPARE(r.resolver.lastHave, kept);
+        QFile f(r.join->item(id)->file);
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QCOMPARE(f.readAll(), r.resolver.data);
     }
 
     /// a rooted item saved with verified blocks goes on after them, without a new lookup

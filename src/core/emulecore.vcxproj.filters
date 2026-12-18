@@ -252,6 +252,9 @@
     <ClCompile Include="ipfilter\IPFilter.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="ipfilter\BtIpFilterUpdater.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="ipfilter\IpFilterUpdater.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -372,6 +375,9 @@
     <ClCompile Include="net\DefaultGateway.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="net\ProxiedPeerCheck.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="net\RouterLocator.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -490,6 +496,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="utils\BackgroundFileWriter.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="utils\DiskPool.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="utils\BlockFileWriter.cpp">
@@ -1094,6 +1103,9 @@
     <QtMoc Include="ipfilter\IPFilter.h">
       <Filter>Header Files</Filter>
     </QtMoc>
+    <QtMoc Include="ipfilter\BtIpFilterUpdater.h">
+      <Filter>Header Files</Filter>
+    </QtMoc>
     <QtMoc Include="ipfilter\IpFilterUpdater.h">
       <Filter>Header Files</Filter>
     </QtMoc>
@@ -1335,6 +1347,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="net\DefaultGateway.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="net\ProxiedPeerCheck.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="net\RouterLocator.h">

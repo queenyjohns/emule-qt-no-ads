@@ -109,7 +109,8 @@ private:
     void onZipChecked(const QString& path, const Ed3kJdResolver::ZipInfo& zi);
     void finish(bool ok, const QString& message);
     void loadState();
-    void saveState() const;
+    /// @p lock, the fetch lock: let go once the file is on disk, the next instance reads it
+    void saveState(std::shared_ptr<QLockFile> lock = {}) const;
     /// update.json again (another instance may have fetched). True: zipToUse() changed
     bool reloadState();
     /// False: another instance fetches; retried after kLockRetryMs
@@ -141,6 +142,7 @@ private:
     QString m_fetchedSha;
     QDateTime m_firstTried;           ///< last fetchFirst()
     HosterResolverRelease m_wanted;   ///< while the zip downloads
+    mutable std::weak_ptr<QLockFile> m_savingLock;   ///< held until a queued saveState() is written
     std::unique_ptr<QLockFile> m_fetchLock;   ///< held from manifest to zip done
     QTimer m_lockRetry;                       ///< waiting for another instance's fetch
     std::unique_ptr<GuardedNetworkAccessManager> m_nam;
