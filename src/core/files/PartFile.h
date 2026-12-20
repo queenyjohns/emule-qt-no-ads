@@ -489,6 +489,10 @@ public:
     /// verified parts is still shared and still offered to the server.
     [[nodiscard]] PartFileStatus status(bool ignorePause = false) const
     {
+        // its disk is unplugged: as an error, until it is back
+        if (!m_missing.isEmpty() && !ignorePause && m_status != PartFileStatus::Completing
+            && m_status != PartFileStatus::Complete)
+            return PartFileStatus::Error;
         if ((!m_paused && !m_insufficient)
             || m_status == PartFileStatus::Error
             || m_status == PartFileStatus::Completing
@@ -532,6 +536,14 @@ public:
     [[nodiscard]] bool isStopped() const { return m_stopped; }
     [[nodiscard]] bool isPaused() const { return m_paused; }
     [[nodiscard]] bool isInsufficient() const { return m_insufficient; }
+    /// The folder of its files that is not available (disk unplugged); empty: there. Not saved.
+    [[nodiscard]] const QString& missingFolder() const { return m_missing; }
+    /// DownloadQueue's storage check. Gone: the transfers stop, pause stays as it is. Back: it
+    /// goes on by itself unless paused.
+    void setMissingFolder(const QString& dir);
+    /// What it needs on disk now (StorageWatch entries); none while completing, hashing or
+    /// moving. @p baseDirs: the folders finished files go to.
+    [[nodiscard]] QStringList storageNeeds(const QStringList& baseDirs) const;
     /// Bytes the .part still has to take on disk (it is created sparse).
     /// Received data not yet written to disk.
     [[nodiscard]] uint64 bufferedDataSize() const { return m_totalBufferData; }
@@ -566,7 +578,7 @@ public:
         return m_completionRunning && m_moveThread ? m_moveThread->progressPermille() : -1;
     }
     /// Mark or clear an operation that runs outside this class (importing parts).
-    void setFileOp(PartFileOp op) { m_fileOp = op; }
+    void setFileOp(PartFileOp op) { m_fileOp = op; noteRowChanged(); }
 
     /// Moves the temp data to @p dir (#187): pause, relocate the .part off the main
     /// thread, resume. A finished file whose completion failed (disk full) completes into
@@ -592,11 +604,11 @@ public:
     void setActive(bool active);
     /// Fetch the first and last part early for this file (MFC GetPreviewPrio).
     [[nodiscard]] bool previewPrio() const { return m_previewPrio; }
-    void setPreviewPrio(bool on) { m_previewPrio = on; }
+    void setPreviewPrio(bool on) { m_previewPrio = on; noteRowChanged(); }
     /// Pause once a preview is possible; cleared when it fires (MFC
     /// IsPausingOnPreview: only for a previewable file that can be paused).
     [[nodiscard]] bool isPausingOnPreview() const;
-    void setPauseOnPreview(bool on) { m_pauseOnPreview = on; }
+    void setPauseOnPreview(bool on) { m_pauseOnPreview = on; noteRowChanged(); }
     /// A movie or an archive (MFC IsPreviewableFileType).
     [[nodiscard]] bool isPreviewableFileType() const;
     /// Opening it may need the file's tail: previewable types plus containers that
@@ -613,7 +625,7 @@ public:
     [[nodiscard]] uint8 downPriority() const { return m_downPriority; }
     void setDownPriority(uint8 priority);
     [[nodiscard]] bool isAutoDownPriority() const { return m_autoDownPriority; }
-    void setAutoDownPriority(bool flag) { m_autoDownPriority = flag; }
+    void setAutoDownPriority(bool flag) { m_autoDownPriority = flag; noteRowChanged(); }
     void updateAutoDownPriority();
 
     static bool rightFileHasHigherPrio(const PartFile* left, const PartFile* right);
@@ -647,7 +659,7 @@ public:
     /// isSamePeer() calls made by findSourceLike() so far, all files. Tests.
     [[nodiscard]] static uint64 sourceCompareCount() { return s_sourceCompares; }
     [[nodiscard]] const std::vector<UpDownClient*>& a4afSrcList() const { return m_a4afSrcList; }
-    [[nodiscard]] std::vector<UpDownClient*>& a4afSrcList() { return m_a4afSrcList; }
+    [[nodiscard]] std::vector<UpDownClient*>& a4afSrcList() { noteRowChanged(); return m_a4afSrcList; }
 
     void addSource(UpDownClient* client);
     void removeSource(UpDownClient* client);
@@ -677,7 +689,7 @@ public:
 
     /// The file's own source limit, 0 = the global one (MFC m_uMaxSources).
     [[nodiscard]] uint32 privateMaxSources() const { return m_privateMaxSources; }
-    void setPrivateMaxSources(uint32 limit) { m_privateMaxSources = limit; }
+    void setPrivateMaxSources(uint32 limit) { m_privateMaxSources = limit; noteRowChanged(); }
     /// The limit in force: the file's own in advanced mode, else the pref
     /// (MFC CPartFile::GetMaxSources).
     [[nodiscard]] uint32 maxSources() const;
@@ -750,10 +762,16 @@ public:
     void addClientSources(SafeMemFile& data, uint8 clientSXVersion, bool isSX2,
                           UpDownClient* sender);
 
+    // -- List rows ------------------------------------------------------------
+
+    /// Its row changes from poll to poll (rate, sources' states, progress of a file op), without
+    /// a noteRowChanged() each time: DownloadDelta sends it always.
+    [[nodiscard]] bool isRowBusy() const;
+
     // -- Category -------------------------------------------------------------
 
     [[nodiscard]] uint32 category() const { return m_category; }
-    void setCategory(uint32 cat) { m_category = cat; }
+    void setCategory(uint32 cat) { m_category = cat; noteRowChanged(); }
 
     // -- Misc -----------------------------------------------------------------
 
@@ -765,7 +783,7 @@ public:
     }
     [[nodiscard]] time_t createdDate() const { return m_tCreated; }
     [[nodiscard]] const std::vector<uint16>& srcPartFrequency() const { return m_srcPartFrequency; }
-    std::vector<uint16>& srcPartFrequency() { return m_srcPartFrequency; }
+    std::vector<uint16>& srcPartFrequency() { noteRowChanged(); return m_srcPartFrequency; }
     [[nodiscard]] const std::list<Requested_Block_Struct*>& requestedBlockList() const { return m_requestedBlocks; }
     [[nodiscard]] const std::vector<uint16>& corruptedParts() const { return m_corruptedParts; }
     /// True while @p partNumber has failed a hash check and has not been recovered.
@@ -785,7 +803,7 @@ public:
     [[nodiscard]] AICHRecoveryHashSet& aichRecoveryHashSet() { return m_aichRecoveryHashSet; }
     [[nodiscard]] const AICHRecoveryHashSet& aichRecoveryHashSet() const { return m_aichRecoveryHashSet; }
     [[nodiscard]] bool isMD4HashsetNeeded() const { return m_md4HashsetNeeded; }
-    void setMD4HashsetNeeded(bool val) { m_md4HashsetNeeded = val; }
+    void setMD4HashsetNeeded(bool val) { m_md4HashsetNeeded = val; noteRowChanged(); }
     [[nodiscard]] bool isAICHPartHashsetNeeded() const { return m_aichPartHashsetNeeded; }
     void setAICHPartHashsetNeeded(bool val) { m_aichPartHashsetNeeded = val; }
     /// Adopt the identifier's AICH root hash as a Verified recovery master hash.
@@ -881,6 +899,10 @@ private:
     void finishRelocate();
     /// A write failed: keep the buffer, pause (out of space) or pause as Error.
     void handleWriteFailure(const QString& error, bool diskFull);
+    /// Searches, queued requests and running transfers of a file that stops.
+    void haltTransfers();
+    /// The last completion failed on something a missing disk explains.
+    [[nodiscard]] bool completionLostStorage() const;
     /// A Shareaza ".sd" download description (MFC ImportShareazaTempfile). Parses
     /// @p preload's bytes when given, the disk otherwise.
     PartFileLoadResult importShareazaTempFile(const QString& directory, const QString& filename,
@@ -906,7 +928,7 @@ private:
     [[nodiscard]] bool isPreviewPartNumber(uint32 part) const;
     /// Report — at most once per kKadSkipLogInterval — why process() wanted a Kad
     /// source search for this file but did not start one.
-    void logKadSourceSearchSkipped(uint64 curTick, const QString& reason);
+    void logKadSourceSearchSkipped(uint64 curTick, const char* reason, const QString& detail = {});
     /// Ask the blackbox who ruined  part and ban whoever is over the threshold.
     void punishCorruptionSenders(uint16 part);
     /// Condemn a whole part in EMBLOCKSIZE steps, which is the only granularity
@@ -990,6 +1012,7 @@ private:
     bool m_stopped = false;
     bool m_cancelled = false;   // stopFile(true): no .part.met any more
     bool m_insufficient = false;
+    QString m_missing;                      ///< missingFolder()
     bool m_completionError = false;
     CompletionFailure m_completionFailure = CompletionFailure::None;
     bool m_writeError = false;              ///< a write failed; Error until resumed
@@ -1073,6 +1096,7 @@ private:
     uint64 m_lastSearchTimeKad = 0;
     uint8  m_totalSearchesKad = 0;
     uint64 m_lastKadSkipLogTime = 0;   // throttle for logKadSourceSearchSkipped()
+    const char* m_lastKadSkipReason = nullptr;   // its last reason (a literal)
     uint64 m_lastSwapForSourceExchangeTick = 0;
 };
 

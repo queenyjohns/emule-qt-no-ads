@@ -10,6 +10,7 @@
 #include "utils/AtomicFile.h"
 #include "utils/BackgroundFileWriter.h"
 #include "utils/ArgStr.h"
+#include "utils/SystemMemory.h"
 
 #include <QCoreApplication>
 #include <QBuffer>
@@ -23,7 +24,10 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstring>
 #include <queue>
+#include <string_view>
+#include <vector>
 
 
 
@@ -36,6 +40,12 @@ namespace {
 // ---------------------------------------------------------------------------
 
 using V6Key = std::array<uint8, 16>;
+
+constexpr uint64 kMiB = 1024 * 1024;
+constexpr uint64 kMaxListBytes = 512 * kMiB;
+constexpr uint64 kMaxListBytesLowRam = 64 * kMiB;
+/// A "4 GB" machine reports less: firmware and graphics keep some
+constexpr uint64 kLowRamBytes = 3584 * kMiB;
 
 /// std::array compares lexicographically, which for network-order bytes is numeric
 /// order, so the keys need no conversion — only successor/predecessor.
@@ -86,13 +96,23 @@ void sortAndMergeRanges(std::vector<Entry>& entries, bool& modified)
     using Key = decltype(Entry::start);
 
     std::erase_if(entries, [](const Entry& e) { return e.end < e.start; });
-    std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) {
+
+    // Published lists mostly come in order: nothing to do then, or at least no sort
+    const auto mergeable = [](const Entry& a, const Entry& b) {
+        return b.start <= a.end || (a.level == b.level && keyNext(a.end) == b.start);
+    };
+    if (std::adjacent_find(entries.begin(), entries.end(), mergeable) == entries.end())
+        return;
+
+    const auto before = [](const Entry& a, const Entry& b) {
         if (a.start != b.start)
             return a.start < b.start;
         if (a.end != b.end)
             return a.end < b.end;
         return a.level < b.level;
-    });
+    };
+    if (!std::is_sorted(entries.begin(), entries.end(), before))
+        std::sort(entries.begin(), entries.end(), before);
 
     std::vector<Key> cuts;
     cuts.reserve(entries.size() * 2);
@@ -125,7 +145,7 @@ void sortAndMergeRanges(std::vector<Entry>& entries, bool& modified)
         if (active.empty())
             continue;
 
-        const Entry& top = entries[active.top()];
+        Entry& top = entries[active.top()];
         // No later cut means the covering range runs to the top of the key space.
         const Key to = c + 1 < cuts.size() ? keyPrev(cuts[c + 1]) : top.end;
 
@@ -136,7 +156,8 @@ void sortAndMergeRanges(std::vector<Entry>& entries, bool& modified)
             continue;
         }
         const bool whole = top.start == from && top.end == to;
-        merged.push_back(Entry{from, to, top.level, whole ? top.hits : 0, top.desc});
+        // whole: its only piece, the text is not needed again
+        merged.push_back(Entry{from, to, top.level, whole ? top.hits : 0, whole ? std::move(top.desc) : top.desc});
     }
 
     const bool same = merged.size() == entries.size()
@@ -185,6 +206,94 @@ void sortAndMergeRanges(std::vector<Entry>& entries, bool& modified)
         s.erase(s.begin());
     return s;
 }
+
+/// Lines of a text list or records of a binary one, read in blocks: a QIODevice call per
+/// line takes minutes on a 100 MB list in a Debug build. Pointers, as checked iterators
+/// cost there too.
+class ListReader {
+public:
+    explicit ListReader(QIODevice& dev) : m_dev(dev), m_buf(kBlock) {}
+
+    /// Next line without surrounding blanks; valid until the next call. Longer than
+    /// kMaxLine: in pieces.
+    bool next(std::string_view& line)
+    {
+        for (;;) {
+            const char* from = m_buf.data() + m_pos;
+            const size_t left = m_len - m_pos;
+            const size_t scan = std::min(left, kMaxLine);
+            const auto* nl = scan > 0 ? static_cast<const char*>(std::memchr(from, '\n', scan)) : nullptr;
+            if (nl || scan == kMaxLine || (m_eof && left > 0)) {
+                const char* to = nl ? nl : from + scan;
+                m_pos += static_cast<size_t>(to - from) + (nl ? 1 : 0);
+                while (to > from && (to[-1] == '\r' || to[-1] == ' ' || to[-1] == '\t'))
+                    --to;
+                while (from < to && (*from == ' ' || *from == '\t'))
+                    ++from;
+                line = std::string_view(from, static_cast<size_t>(to - from));
+                return true;
+            }
+            if (m_eof)
+                return false;
+            fill();
+        }
+    }
+
+    /// Next PeerGuardian2 record: null-terminated name, two big-endian bounds. False at
+    /// the end or when the last one is cut off.
+    bool nextP2b(std::string& name, uint32& start, uint32& end)
+    {
+        name.clear();
+        for (;;) {
+            const char* from = m_buf.data() + m_pos;
+            const size_t left = m_len - m_pos;
+            const auto* nul = left > 0 ? static_cast<const char*>(std::memchr(from, '\0', left)) : nullptr;
+            const size_t len = nul ? static_cast<size_t>(nul - from) : left;
+            name.append(from, len);
+            m_pos += len + (nul ? 1 : 0);
+            if (nul)
+                break;
+            if (!fill())
+                return false;
+        }
+        uint32 bounds[2];
+        while (m_len - m_pos < sizeof(bounds)) {
+            if (!fill())
+                return false;
+        }
+        std::memcpy(bounds, m_buf.data() + m_pos, sizeof(bounds));
+        m_pos += sizeof(bounds);
+        start = ntohl(bounds[0]);
+        end = ntohl(bounds[1]);
+        return true;
+    }
+
+private:
+    /// Keep the unread rest, read on behind it; false at the end
+    bool fill()
+    {
+        const size_t left = m_len - m_pos;
+        if (left > 0)
+            std::memmove(m_buf.data(), m_buf.data() + m_pos, left);
+        m_pos = 0;
+        m_len = left;
+        const qint64 got = m_dev.read(m_buf.data() + left, static_cast<qint64>(m_buf.size() - left));
+        if (got > 0)
+            m_len += static_cast<size_t>(got);
+        else
+            m_eof = true;
+        return !m_eof;
+    }
+
+    static constexpr size_t kBlock = 256 * 1024;
+    static constexpr size_t kMaxLine = 4096;
+
+    QIODevice& m_dev;
+    std::vector<char> m_buf;
+    size_t m_pos = 0;
+    size_t m_len = 0;
+    bool m_eof = false;
+};
 
 /// "2001:db8::/32", "a - b", or a bare literal → an inclusive range.
 [[nodiscard]] bool parseV6RangeSpec(const std::string& spec, V6Key& start, V6Key& end)
@@ -321,12 +430,30 @@ IPFilter::IPFilter(QObject* parent)
 // Loading — public API
 // ---------------------------------------------------------------------------
 
+uint64 IPFilter::maxListBytes(std::optional<uint64> totalRam)
+{
+    // unknown RAM: the small limit
+    return totalRam.value_or(0) < kLowRamBytes ? kMaxListBytesLowRam : kMaxListBytes;
+}
+
+uint64 IPFilter::maxListBytes()
+{
+    static const uint64 limit = [] {
+        const auto ram = systemMemory();
+        return maxListBytes(ram ? std::optional<uint64>(ram->total) : std::nullopt);
+    }();
+    return limit;
+}
+
 int IPFilter::loadFromDefaultFile(const QString& configDir)
 {
-    removeAllFilters();
-    m_modified = false;
     const QString path = QDir(configDir).filePath(
         QString::fromLatin1(kDefaultIPFilterFilename));
+    m_refusedBytes = tooLargeBytes(path, listLimit());
+    if (m_refusedBytes > 0)
+        return entryCount();
+    removeAllFilters();
+    m_modified = false;
     if (!QFileInfo::exists(path) && !BackgroundFileWriter::instance().pending(path)) {
         logInfo(QStringLiteral("IP filter not loaded: \"%1\" not found, 0 entries").arg(path));
         return 0;
@@ -337,18 +464,34 @@ int IPFilter::loadFromDefaultFile(const QString& configDir)
 void IPFilter::loadFromDefaultFileAsync(const QString& configDir, std::function<void(int entries)> done)
 {
     QPointer<IPFilter> self(this);
+    if (m_followsSwitch && !thePrefs.ipFilterEnabled()) {   // switched off: not in memory
+        if (!isEmpty())
+            removeAllFilters();
+        else
+            ++m_loadGen;   // a load still out must not bring them back
+        m_refusedBytes = 0;
+        QMetaObject::invokeMethod(this, [self, done = std::move(done)] {
+            if (self && done)
+                done(0);
+        }, Qt::QueuedConnection);
+        return;
+    }
     const quint64 gen = ++m_loadGen;
-    QThreadPool::globalInstance()->start([self, gen, imports = m_imports, configDir, done = std::move(done)]() mutable {
+    QThreadPool::globalInstance()->start([self, gen, imports = m_imports, limit = listLimit(), configDir, done = std::move(done)]() mutable {
         // parsed into a filter of the worker's own; its ranges are moved over
         struct Parsed {
             std::vector<IPFilterEntry> v4;
             std::vector<IPFilterEntry6> v6;
             bool loaded = false;
             bool modified = false;
+            uint64 refused = 0;
         };
         auto parsed = std::make_shared<Parsed>();
-        {
+        const QString path = QDir(configDir).filePath(QString::fromLatin1(kDefaultIPFilterFilename));
+        parsed->refused = tooLargeBytes(path, limit);
+        if (parsed->refused == 0) {
             IPFilter tmp;
+            tmp.setListLimit(limit);
             QObject::connect(&tmp, &IPFilter::filterLoaded, &tmp, [&parsed] { parsed->loaded = true; }, Qt::DirectConnection);
             tmp.loadFromDefaultFile(configDir);
             parsed->v4 = std::move(tmp.m_entries);
@@ -358,7 +501,9 @@ void IPFilter::loadFromDefaultFileAsync(const QString& configDir, std::function<
         QMetaObject::invokeMethod(qApp, [self, gen, imports, parsed, done = std::move(done)] {
             if (!self)
                 return;
-            if (gen == self->m_loadGen) {   // else a newer load or a clear decides
+            self->m_refusedBytes = parsed->refused;   // done() asks for it
+            // else a newer load or a clear decides; refused: the ranges in use stay
+            if (gen == self->m_loadGen && parsed->refused == 0) {
                 // a list imported meanwhile stays (was: lost with the swap)
                 const bool imported = imports != self->m_imports;
                 if (imported) {
@@ -388,6 +533,9 @@ void IPFilter::loadFromDefaultFileAsync(const QString& configDir, std::function<
 
 int IPFilter::loadFromFile(const QString& filePath)
 {
+    m_refusedBytes = tooLargeBytes(filePath, listLimit());
+    if (m_refusedBytes > 0)
+        return 0;
     const auto startTime = getTickCount();
 
     // A fresh download may still sit in the writer queue: read those bytes
@@ -447,47 +595,27 @@ int IPFilter::loadFromFile(const QString& filePath)
                                "IPv6 ranges must come from a text list")
                     .arg(filePath));
 
-        while (!file.atEnd()) {
-            // Read null-terminated name
-            std::string name;
-            char ch;
-            while (file.read(&ch, 1) == 1) {
-                if (ch == '\0')
-                    break;
-                name += ch;
-            }
-
-            uint32 uStart = 0;
-            uint32 uEnd = 0;
-            if (file.read(reinterpret_cast<char*>(&uStart), 4) != 4)
-                break;
-            if (file.read(reinterpret_cast<char*>(&uEnd), 4) != 4)
-                break;
-
-            uStart = ntohl(uStart);
-            uEnd = ntohl(uEnd);
-
+        ListReader reader(file);
+        std::string name;
+        uint32 uStart = 0;
+        uint32 uEnd = 0;
+        while (reader.nextP2b(name, uStart, uEnd)) {
             ++lineCount;
             addIPRange(uStart, uEnd, kDefaultFilterLevel, name);
             ++foundRanges;
         }
     } else {
         // Text-based formats
-        while (!file.atEnd()) {
-            const QByteArray rawLine = file.readLine(4096);
+        ListReader reader(file);
+        std::string_view text;
+        std::string line;
+        while (reader.next(text)) {
             ++lineCount;
 
-            std::string line = rawLine.toStdString();
-            // Trim whitespace
-            while (!line.empty() && (line.back() == '\n' || line.back() == '\r'
-                   || line.back() == ' ' || line.back() == '\t'))
-                line.pop_back();
-            while (!line.empty() && (line.front() == ' ' || line.front() == '\t'))
-                line.erase(line.begin());
-
             // Skip comments
-            if (line.empty() || line[0] == '#' || line[0] == '/')
+            if (text.empty() || text.front() == '#' || text.front() == '/')
                 continue;
+            line.assign(text);
 
             // IPv6 entries are recognised on their own, before the IPv4 length guard and
             // outside the v4 format-detection state machine below: "2001:db8::/32" is only
@@ -699,6 +827,12 @@ int IPFilter::compareListFiles(const QString& a, const QString& b)
 // Saving
 // ---------------------------------------------------------------------------
 
+QString IPFilter::refusedText() const
+{
+    return QStringLiteral("The IP filter file is too large (%1 MB, the limit is %2 MB); it was not loaded")
+        .arg(refusedMB(m_refusedBytes)).arg(listLimit() / kMiB);
+}
+
 bool IPFilter::saveToFile(const QString& filePath) const
 {
     QByteArray out;
@@ -730,6 +864,13 @@ bool IPFilter::saveToFile(const QString& filePath) const
                       startStr.constData(), endStr.constData(),
                       entry.level, entry.desc.c_str());
         out += buf;
+    }
+
+    // a binary list grows as text: one the next start refuses must not replace the file
+    if (const uint64 limit = listLimit(); static_cast<uint64>(out.size()) > limit) {
+        logError(QStringLiteral("IP filter not saved to %1: %2 MB, the limit is %3 MB")
+                     .arg(argStr(filePath), argStr(static_cast<uint64>(out.size()) / kMiB), argStr(limit / kMiB)));
+        return false;
     }
 
     // the caller wants the result (IPC reply): written here, no disk sync (AtomicFile),
@@ -772,7 +913,7 @@ bool IPFilter::isFiltered(const Address& addr, uint32 filterLevel) const
 
 bool IPFilter::isFilteredV6(const Address& addr, uint32 filterLevel) const
 {
-    if (m_entries6.empty())
+    if (m_entries6.empty() || (m_followsSwitch && !thePrefs.ipFilterEnabled()))
         return false;
 
     const std::array<uint8, 16> key = addr.ipv6Bytes();
@@ -808,7 +949,7 @@ bool IPFilter::isFiltered(const Address& addr) const
 
 bool IPFilter::isFiltered(uint32 ip, uint32 filterLevel) const
 {
-    if (m_entries.empty() || ip == 0)
+    if (m_entries.empty() || ip == 0 || (m_followsSwitch && !thePrefs.ipFilterEnabled()))
         return false;
 
     // Convert from network byte order to host byte order
@@ -908,10 +1049,23 @@ int IPFilter::removeRanges(std::vector<uint32> starts4, std::vector<std::array<u
 
 void IPFilter::logLastHit(QStringView context) const
 {
-    if (!thePrefs.logFilteredIPs())
+    if (!thePrefs.logFilteredIPs() || !shouldLogHit(m_lastHitAddress))
         return;
-    logDebug([&]() -> QString { return QStringLiteral("IPFilter(%1): Filtered IP=%2 - IP filter (%3)")
-                 .arg(context, ipstr(m_lastHitAddress), lastHitDescription()); });
+    logDebug([&]() -> QString { return QStringLiteral("IPFilter: filtered %1 (%2) — %3; more from it are not logged for %4 min")
+                 .arg(ipstr(m_lastHitAddress), lastHitDescription(), context.toString(), QString::number(kHitLogMs / 60000)); });
+}
+
+bool IPFilter::shouldLogHit(const Address& addr) const
+{
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    QMutexLocker locker(&m_loggedHitsLock);
+    if (m_loggedHits.size() > 4096)
+        m_loggedHits.removeIf([now](const auto& it) { return now - it.value() >= kHitLogMs; });
+    qint64& at = m_loggedHits[addr.toString()];
+    if (at != 0 && now - at < kHitLogMs)
+        return false;
+    at = now;
+    return true;
 }
 
 QString IPFilter::lastHitDescription() const
@@ -934,6 +1088,21 @@ void IPFilter::sortAndMerge()
     // The tables are rebuilt, so any cached hit pointer now dangles.
     m_lastHit = nullptr;
     m_lastHit6 = nullptr;
+}
+
+// ---------------------------------------------------------------------------
+// Private
+// ---------------------------------------------------------------------------
+
+uint64 IPFilter::tooLargeBytes(const QString& filePath, uint64 limit)
+{
+    const auto queued = BackgroundFileWriter::instance().pending(filePath);
+    const auto size = static_cast<uint64>(queued ? queued->size() : QFileInfo(filePath).size());
+    if (size <= limit)
+        return 0;
+    logWarning(QStringLiteral("IP filter not loaded: \"%1\" is too large (%2 MB, the limit is %3 MB)")
+                   .arg(argStr(filePath), argStr(refusedMB(size)), argStr(limit / kMiB)));
+    return size;
 }
 
 // ---------------------------------------------------------------------------
@@ -997,10 +1166,10 @@ void IPFilter::parseLevelTail(const std::string& line, size_t from, uint32& leve
 bool IPFilter::parseIPv6Line(const std::string& line, std::array<uint8, 16>& start,
                              std::array<uint8, 16>& end, uint32& level, std::string& desc)
 {
-    // Cheap reject first: this runs on every line of a v4 list, which never has a colon
-    // in the address position. (A PeerGuardian v4 line does have a colon, but its address
-    // half is dotted quad, so parseV6RangeSpec below rejects it.)
-    if (line.find(':') == std::string::npos)
+    // Cheap reject first: this runs on every line of a v4 list. An IPv6 literal has two
+    // colons at least, a PeerGuardian v4 line mostly the one after its description.
+    const auto colon1 = line.find(':');
+    if (colon1 == std::string::npos || line.find(':', colon1 + 1) == std::string::npos)
         return false;
 
     level = kDefaultFilterLevel;

@@ -7,6 +7,7 @@
 /// without it (EMULE_BITTORRENT=OFF), and then every request answers 503.
 
 #include "IpcMessage.h"
+#include "RowDelta.h"
 #include "SingleTransfer.h"
 #include "archive/ArchiveListing.h"
 #include "stats/StatsHistory.h"
@@ -72,6 +73,9 @@ void setI2pRouter(I2pRouter* router);
 /// The port the engine listens on (TCP and UDP); 0 when it is not listening.
 [[nodiscard]] quint16 listenPort();
 
+/// The open listen sockets as [{address, port, tcp}] (PortTestApi.h).
+[[nodiscard]] QCborArray listenSockets();
+
 /// Whether an opcode is one of the BitTorrent block (800-899).
 [[nodiscard]] bool isBtRequest(Ipc::IpcMsgType type);
 
@@ -103,6 +107,10 @@ bool transferControl(const QString& id, int action, qint64 value);
 /// is unknown.
 [[nodiscard]] QCborMap rowToCbor(const QString& id);
 
+/// GetTorrents [since]: only the rows changed since (RowDelta::end); none while the engine is
+/// off. @p nowMs: monotonic. nullopt: libtorrent refused, ask again.
+[[nodiscard]] std::optional<QCborMap> changesToCbor(RowDelta<QString>& delta, uint64 since, qint64 nowMs);
+
 /// GetBtStatus, also what PushBtStatus carries.
 [[nodiscard]] QCborMap statusToCbor();
 
@@ -129,8 +137,8 @@ void insertRates(QCborMap& stats);
 [[nodiscard]] QCborMap inspectTorrent(const QByteArray& data, QString& error);
 
 /// Hands the app's IP filter (ranges below ipFilterLevel(), the rule of
-/// IPFilter::isFiltered) to the session. `onlyIfLevelChanged`: skip when the level is the
-/// one applied last (options saves). No-op without a session or filter.
+/// IPFilter::isFiltered) to the session; empty while ipFilterEnabled() is off.
+/// `onlyIfLevelChanged`: skip when level and switch are the ones applied last (options saves). No-op without a session or filter.
 void applyIpFilter(bool onlyIfLevelChanged = false);
 
 #ifdef EMULE_HAVE_BITTORRENT

@@ -128,7 +128,7 @@ covered here; it stays English and returns JSON.
 - A marker contains markup.
 - The shipped German catalogue does not translate the web context.
 
-## Pages and features beyond MFC (template version 10)
+## Pages and features beyond MFC (template version 14)
 
 - **Live updates.** Elements marked `data-live="name"` are fetched again every 3 s
   (same URL, plus `st=<stream token>`) and swapped by name. Ticked boxes, scroll
@@ -146,17 +146,24 @@ covered here; it stays English and returns JSON.
 - **Filters.** Every `table[data-filter=key]` gets a text box and a status menu
   built from the rows' `data-status` / `data-status-text`. Values are kept per tab
   (sessionStorage).
+- **Trees** (Hoster packages, torrent files). `tr[data-group=id]` holds the `tr[data-in=id]` rows
+  after it; they start collapsed, open ids are kept per tab (`tree:<key>`). Filter, sort and pages
+  work on the top rows; a hoster package shows while one of its items passes the filter, and its tick
+  box is its items'. Package rows have class `tree-head` (`HOSTER_PACKAGE_LINE`).
+  - Torrent files are fetched only while open: the poll adds `open=<id>` per expanded torrent (max. 100).
+- **No peer IP addresses** in the lists (Kad and ed3k nodes, clients, sources) or Client
+  Details; only Torrents and the server list show them. The REST API still returns them.
 - **Bulk actions.** Transfer rows tick `name="file"`; the transfer ops take
-  several `file=` values, plus `op=category&cat=N`. ed3k, Torrents and Hoster
-  tick `ids`.
+  several `file=` values (eD2K hash or ed3k root), plus `op=category&cat=N`.
+  Torrents and Hoster tick `ids`.
 - **Add anywhere.** Drop files or links on any page, or paste links (asks
   first). `POST w=add` routes each one:
-  - `ed2k://` → download queue, `ed3k://` → ed3k, `magnet:` → BitTorrent;
+  - `ed2k://` → download queue, `ed3k:` → ed3k, `magnet:` → BitTorrent;
   - `http(s)` → Usenet when the path ends in `.nzb`, else Hoster;
   - files: `.torrent`, `.nzb`, `.dlc/.rsdf/.ccf`, `.emulecollection` (each
     entry queued like a search result).
 - **Category picker** (`CATEGORY_PICKER`, `categoryPicker()` / `pickedCategory()`): the
-  Add Link, ed3k and Usenet add forms and the search results' Download. Fields marked
+  Add Link and Usenet add forms and the search results' Download. Fields marked
   `data-keep` keep their value when a live part is swapped.
 - **Add options** (report #93): `cat=N` files eD2K/ed3k/Usenet/collection adds in
   category N; `cat=-1&newcat=Name` reuses that name or creates it (`qbitCategoryIndex`);
@@ -167,9 +174,11 @@ covered here; it stays English and returns JSON.
   and "Open magnet links here" register it as the `magnet:` handler. Without a
   session the login form carries `next=addlink&link=…` (the SameSite cookie is not
   sent on that hop); `next` is accepted only in that shape.
-- **ed3k page** (`w=ed3k`): node status (`Ed3kWebBackend::status()`), the plain
-  ed3k downloads (64-hex roots only), add links, pause/resume/cancel/priority. The
-  nav tab is hidden while ed3k is off.
+- **ed3k downloads** are rows of the Transfer list, as in the Qt GUI (`ed3kTransferLines()`,
+  64-hex roots only), told apart by the Network column. Stop pauses them; they have no
+  automatic priority.
+- **ed3k page** (`w=ed3k`): node status (`Ed3kWebBackend::status()`) and, for admins, the
+  Kad nodes (`ed3k.nodes`). The nav tab is hidden while ed3k is off.
 - **Hoster proxy** (`w=hoster`): Enable / Disable Credit Proxy Download on ticked rows (a link that may
   carry a login is refused without `allowprivate=1`, set by the page after it asked), "Not verified" /
   "Via credit proxy" mark, `&id=N` lists the proxies of one item, and the proxy cache with seeding and remove.
@@ -180,6 +189,14 @@ covered here; it stays English and returns JSON.
 - **Scheduler page** (`w=scheduler`): list, master switch, enable/remove per
   rule, add a rule with one action. Changes stop, save and re-check the scheduler
   like IPC `SaveSchedules`.
+- **Remote GUI** (toolbar, admins only): a dialog like Options › General › Core › *Create Connect
+  Script...*. Address = the host the page was opened by (empty for localhost), port = `ipc.port`,
+  system = the browser's.
+  - `GET /remotegui/script?os=&host=&port=` (admin session) answers `{name, script}` from
+    `CoreConnectScript`, the GUI dialog's generator, always without a token.
+  - The REST API never exposes the IPC token. The user types it in; the page puts it into the script in
+    the browser, so it is never sent. Empty: the script asks for it.
+  - Both button and dialog live in the template's `HEADER`: a custom or old MFC template has neither.
 - **Speed menu** (header "Limits"): presets of the line capacity
   (`maxGraph*Rate`), own values, alternative speed. `POST w=speed` goes through
   `ApiBackend::applyPreferences`.
@@ -193,3 +210,32 @@ covered here; it stays English and returns JSON.
   `app-icon-*.png`. Browser notifications for finished/failed downloads and new
   messages need HTTPS or localhost; in-page toasts always show. The first poll of a
   tab only learns what is already finished.
+
+## webui.js and the page bridge
+
+`data/config/webserver/webui.js` (loaded by the footer, admins and guests) adds what the server does
+not render: details dialogs, sorting, columns, paging, search tabs, the Clients page, the settings
+tabs, the statistics tree and the graphs with history. Without it every page still works in its
+server-rendered form. It is tied to this template; custom and MFC templates do not load it and stay
+as they were.
+
+- `POST /ui/api {"op", "args"}`: runs one REST operation on the **login cookie**. Same origin only,
+  JSON only, 256 KiB. `kBridgeOps` in `WebServerBridge.cpp` is the allow list; anything else is 404.
+  Guests reach only the rows marked so there. No API key is involved, and the REST API does not
+  accept the cookie in return.
+- `GET /ui/strings.js`: the script's texts in the page's language.
+- `GET /ui/events?topics=`: the REST event stream on an admin's cookie; ends with the session. The
+  3 s poll stays, events only make it react sooner.
+- Texts: `T('English')` with a literal. `extract_web_strings.py` collects them into
+  `kWebScriptStrings`; a test fails when that list is stale.
+- Lists: give a formatted cell its number in `data-v`, and the row a `data-cat`/`data-hash`.
+- Descriptions on the Preferences page come from the REST schema and are English.
+
+Admin logins can therefore change everything `preferences.patch` takes, shared folders, and category
+folders. The REST key could do that before; the web login could not.
+
+## Behind a reverse proxy
+
+Every URL in the pages is relative, so the server may sit under a folder (`https://nas/emule/`,
+**with** the trailing slash). The proxy has to strip the folder and to pass `X-Forwarded-Host`;
+otherwise the same-origin check refuses every change. nginx: `proxy_buffering off` for `ui/events`.

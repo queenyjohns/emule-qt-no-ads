@@ -158,9 +158,9 @@ SOURCES += \
     dialogs/CommentsPanel.cpp \
     dialogs/CoreConnectDialog.cpp \
     dialogs/CoreScriptDialog.cpp \
+    dialogs/TextFileEditDialog.cpp \
     dialogs/PhonePairDialog.cpp \
     utils/qrcodegen/qrcodegen.cpp \
-    utils/CoreConnectScript.cpp \
     utils/ArchivePreviewFile.cpp \
     dialogs/DetailDialog.cpp \
     dialogs/RememberedSizeDialog.cpp \
@@ -289,6 +289,8 @@ HEADERS += \
     controls/CategoryTabBar.h \
     controls/FitTextTabBar.h \
     controls/DownloadListModel.h \
+    controls/RowReply.h \
+    controls/RowStore.h \
     controls/FolderTreeModel.h \
     controls/TreeLoadSpinner.h \
     controls/DownloadProgressDelegate.h \
@@ -330,9 +332,9 @@ HEADERS += \
     dialogs/CommentsPanel.h \
     dialogs/CoreConnectDialog.h \
     dialogs/CoreScriptDialog.h \
+    dialogs/TextFileEditDialog.h \
     dialogs/PhonePairDialog.h \
     utils/qrcodegen/qrcodegen.hpp \
-    utils/CoreConnectScript.h \
     utils/ArchivePreviewFile.h \
     dialogs/DetailDialog.h \
     dialogs/RememberedSizeDialog.h \

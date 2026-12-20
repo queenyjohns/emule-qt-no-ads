@@ -24,16 +24,20 @@ class tst_IPFilter : public QObject {
     Q_OBJECT
 
 private slots:
+    void shouldLogHit_oncePerAddress();
     void construct_default();
     void addIPRange_basic();
     void removeRanges_byStart();
     void loadFromFile_filterDat();
     void loadFromDefaultFileAsync_parsesOnAWorker();
     void importWhileTheDefaultFileLoads();
+    void listAboveTheLimitIsRefused();
     void loadFromFile_peerGuardian();
     void loadFromFile_nonexistent();
     void loadFromFile_commentsIgnored();
     void loadFromFile_cidrAndSingleIPv4();
+    void loadFromFile_linesAcrossBlocks();
+    void loadFromFile_peerGuardian2();
     void sortAndMerge_overlapping();
     void sortAndMerge_adjacent_sameLevel();
     void sortAndMerge_adjacent_differentLevel();
@@ -46,6 +50,18 @@ private slots:
     void loadFromFile_realWorld_peerGuardian();
     void logLastHit_followsLogFilteredIPs();
 };
+
+// One log line per filtered address and window, whatever protocol or port it came on
+void tst_IPFilter::shouldLogHit_oncePerAddress()
+{
+    IPFilter filter;
+    const Address a = Address::fromString(QStringLiteral("203.0.113.7"));
+    const Address b = Address::fromString(QStringLiteral("203.0.113.8"));
+    QVERIFY(filter.shouldLogHit(a));
+    QVERIFY(!filter.shouldLogHit(a));
+    QVERIFY(filter.shouldLogHit(b));
+    QVERIFY(!filter.shouldLogHit(b));
+}
 
 void tst_IPFilter::construct_default()
 {
@@ -124,6 +140,52 @@ void tst_IPFilter::importWhileTheDefaultFileLoads()
     QTRY_COMPARE(entries, 4);
     QCOMPARE(filter.entryCount(), 4);
     QVERIFY(filter.isFiltered(htonl(0x0B162105), 127));
+}
+
+// a file put into the config folder by hand has the limit of a downloaded one
+void tst_IPFilter::listAboveTheLimitIsRefused()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("ipfilter.dat"));
+    const auto put = [&path](const QByteArray& data) {
+        QFile f(path);
+        return f.open(QIODevice::WriteOnly) && f.write(data) == data.size();
+    };
+    const QByteArray small = "11.22.33.0/24\n";
+    const QByteArray large = "44.55.66.0/24\n" + QByteArray(1024, '\n');
+
+    IPFilter filter;
+    filter.setListLimit(256);
+    QVERIFY(put(large));
+    QCOMPARE(filter.loadFromFile(path), 0);
+    QCOMPARE(filter.loadFromDefaultFile(dir.path()), 0);
+    int entries = -1;
+    filter.loadFromDefaultFileAsync(dir.path(), [&entries](int n) { entries = n; });
+    QTRY_COMPARE(entries, 0);
+    QCOMPARE(filter.refusedBytes(), uint64(large.size()));
+
+    // exactly at the limit it loads
+    QVERIFY(put(small + QByteArray(256 - small.size(), '\n')));
+    QCOMPARE(filter.loadFromDefaultFile(dir.path()), 1);
+    QCOMPARE(filter.refusedBytes(), uint64(0));
+
+    // refused on a reload: the ranges in use stay, nothing is reported as changed
+    QVERIFY(put(large));
+    QSignalSpy changed(&filter, &IPFilter::filterChanged);
+    entries = -1;
+    filter.loadFromDefaultFileAsync(dir.path(), [&entries](int n) { entries = n; });
+    QTRY_COMPARE(entries, 1);
+    QCOMPARE(filter.refusedBytes(), uint64(large.size()));
+    QCOMPARE(filter.loadFromDefaultFile(dir.path()), 1);
+    QCOMPARE(changed.count(), 0);
+    QVERIFY(filter.isFiltered(htonl(0x0B162105), 127));
+    QVERIFY(!filter.isFiltered(htonl(0x2C374205), 127));
+
+    // nor is a list saved that the next start would refuse
+    filter.setListLimit(16);
+    QVERIFY(!filter.saveToFile(path));
+    QCOMPARE(QFileInfo(path).size(), large.size());
 }
 
 void tst_IPFilter::loadFromFile_filterDat()
@@ -238,6 +300,77 @@ void tst_IPFilter::loadFromFile_cidrAndSingleIPv4()
     QCOMPARE(e[2].desc, std::string("big one"));
     QCOMPARE(e[3].start, 0x14010101u);
     QCOMPARE(e[4].end, 0x1E000009u);
+}
+
+// read in blocks of 256 KiB: no line lost or cut where one ends, CRLF, no newline at the end
+void tst_IPFilter::loadFromFile_linesAcrossBlocks()
+{
+    eMule::testing::TempDir tmpDir;
+    const QString path = tmpDir.filePath(QStringLiteral("big.p2p"));
+    constexpr int kCount = 40'000;   // about 1.5 MB
+    QByteArray data = "\r\n  \t\r\n# comment\r\n";
+    for (int i = 0; i < kCount; ++i) {
+        const QByteArray net = QByteArray::number(1 + i / 65536) + '.' + QByteArray::number(i / 256 % 256) + '.'
+                               + QByteArray::number(i % 256);
+        data += " Org " + QByteArray::number(i) + ':' + net + ".1-" + net + ".9\r\n";
+    }
+    data += "Six:2001:db8::/32\r\nLast: one:9.9.9.1-9.9.9.9";
+    QFile f(path);
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    QCOMPARE(f.write(data), data.size());
+    f.close();
+
+    IPFilter filter;
+    QCOMPARE(filter.loadFromFile(path), kCount + 2);
+    QCOMPARE(filter.entries6().size(), size_t(1));
+    QCOMPARE(filter.entries().size(), size_t(kCount + 1));
+    for (int i = 0; i < kCount; ++i) {
+        const auto& e = filter.entries()[size_t(i)];
+        const uint32 net = (uint32(1 + i / 65536) << 24) | (uint32(i % 65536) << 8);
+        if (e.start != net + 1 || e.end != net + 9 || e.desc != "Org " + std::to_string(i))
+            QFAIL(qPrintable(QStringLiteral("range %1 is wrong").arg(i)));
+    }
+    QCOMPARE(filter.entries().back().desc, std::string("Last: one"));
+}
+
+// Binary list: records across the reader's blocks, one long name, a cut-off tail
+void tst_IPFilter::loadFromFile_peerGuardian2()
+{
+    eMule::testing::TempDir tmpDir;
+    const QString path = tmpDir.filePath(QStringLiteral("big.p2b"));
+    constexpr uint32 kCount = 40'000;   // about 0.8 MB
+    QByteArray data("\xFF\xFF\xFF\xFFP2B\x02", 8);
+    const auto add = [&data](const QByteArray& name, uint32 start, uint32 end) {
+        data += name;
+        data += '\0';
+        for (const uint32 v : {start, end}) {
+            for (int shift = 24; shift >= 0; shift -= 8)
+                data += static_cast<char>(v >> shift);
+        }
+    };
+    for (uint32 i = 0; i < kCount; ++i)
+        add("Org " + QByteArray::number(i), 0x01000000 + i * 256, 0x01000009 + i * 256);
+    add(QByteArray(600'000, 'x'), 0x09090901, 0x09090909);   // longer than a block
+    add({}, 0x0A000000, 0x0A0000FF);
+    data += QByteArray("cut off\0\x0B\0\0\0\x0B\0", 14);   // 6 of 8 bytes
+
+    QFile f(path);
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    QCOMPARE(f.write(data), data.size());
+    f.close();
+
+    IPFilter filter;
+    QCOMPARE(filter.loadFromFile(path), int(kCount) + 2);
+    const auto& entries = filter.entries();
+    for (uint32 i = 0; i < kCount; ++i) {
+        const auto& e = entries[i];
+        if (e.start != 0x01000000 + i * 256 || e.end != 0x01000009 + i * 256 || e.desc != "Org " + std::to_string(i))
+            QFAIL(qPrintable(QStringLiteral("range %1 is wrong").arg(i)));
+    }
+    QCOMPARE(entries[kCount].desc.size(), size_t(600'000));
+    QCOMPARE(entries[kCount].start, uint32(0x09090901));
+    QCOMPARE(entries[kCount + 1].end, uint32(0x0A0000FF));
+    QVERIFY(entries[kCount + 1].desc.empty());
 }
 
 void tst_IPFilter::sortAndMerge_overlapping()
@@ -445,7 +578,7 @@ void tst_IPFilter::logLastHit_followsLogFilteredIPs()
 
     QCOMPARE(captured.size(), 1);
     QCOMPARE(captured.first(),
-             QStringLiteral("IPFilter(unit test): Filtered IP=10.20.30.40 - IP filter (test range)"));
+             QStringLiteral("IPFilter: filtered 10.20.30.40 (test range) — unit test; more from it are not logged for 15 min"));
 }
 
 QTEST_GUILESS_MAIN(tst_IPFilter)

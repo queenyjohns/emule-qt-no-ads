@@ -15,6 +15,7 @@
 #include "net/BindAddress.h"
 #include "net/GuardedNetworkAccessManager.h"
 #include "net/I2pRouter.h"
+#include "net/PortTestApi.h"
 #include "net/ProxySettings.h"
 #include "prefs/Preferences.h"
 #include "stats/NetworkCounters.h"
@@ -220,6 +221,21 @@ QCborMap toCbor(const bt::BtTorrentRow& r)
     // #320: its files' candidate files (Networks column)
     Ed3kBridge::appendTorrentCandidates(m, r.id);
     return m;
+}
+
+/// What @p r's row shows, without what only counts time (seedingSeconds, activeSeconds):
+/// the Details dialog has its own request.
+size_t stampOf(const bt::BtTorrentRow& r)
+{
+    size_t h = qHashMulti(0, r.name, r.savePath, int(r.state), r.size, r.done, r.progress, r.rateDown, r.rateUp, r.peers,
+                          r.seeds, r.peersTotal, r.seedsTotal, r.downloaded, r.uploaded, r.sessionUploaded);
+    h = qHashMulti(h, r.failedBytes, r.error, r.hashV1, r.hashV2, r.paused, r.hasMetadata, r.isPrivate, r.addedAt,
+                   r.completedAt, r.queuePosition, r.pieceMap, r.lackMap, r.pieces, r.pieceLength, r.numFiles);
+    h = qHashMulti(h, r.eta, r.comment, r.creator, r.createdAt, r.lastActivity, r.haveBytes, r.totalSize, r.availability,
+                   r.i2p, r.i2pMode, r.moveProgress);
+    QCborMap candidates;
+    Ed3kBridge::appendTorrentCandidates(candidates, r.id);
+    return qHashMulti(h, Ed3kUploadsBridge::jobJoined(QStringLiteral("torrent"), r.id), candidates);
 }
 
 QCborMap optionsToCbor(const bt::BtTorrentOptions& o)
@@ -796,6 +812,17 @@ quint16 listenPort()
 #endif
 }
 
+QCborArray listenSockets()
+{
+    QCborArray out;
+#ifdef EMULE_HAVE_BITTORRENT
+    if (s_session)
+        for (const bt::BtListenEndpoint& e : s_session->listenSockets())
+            out.append(PortTestApi::listener(QHostAddress(e.address), e.port, e.tcp));
+#endif
+    return out;
+}
+
 bool isBtRequest(IpcMsgType type)
 {
     const int t = static_cast<int>(type);
@@ -873,6 +900,28 @@ QCborMap rowToCbor(const QString& id)
     Q_UNUSED(id);
 #endif
     return {};
+}
+
+std::optional<QCborMap> changesToCbor(RowDelta<QString>& delta, uint64 since, qint64 nowMs)
+{
+    QCborArray rows;
+#ifdef EMULE_HAVE_BITTORRENT
+    QList<bt::BtTorrentRow> torrents;
+    try {   // see handleRequest
+        if (running())
+            torrents = s_session->torrents();
+    } catch (const std::exception& e) {
+        logWarning(QStringLiteral("BitTorrent list failed: %1").arg(QString::fromLocal8Bit(e.what())));
+        return std::nullopt;
+    }
+    delta.begin(since, nowMs);
+    for (const auto& r : std::as_const(torrents))
+        if (delta.wants(r.id, stampOf(r)))
+            rows.append(toCbor(r));
+#else
+    delta.begin(since, nowMs);
+#endif
+    return delta.end(rows);
 }
 
 QCborMap statsToCbor()
@@ -1076,22 +1125,27 @@ QCborMap inspectTorrent(const QByteArray& data, QString& error)
 void applyIpFilter(bool onlyIfLevelChanged)
 {
 #ifdef EMULE_HAVE_BITTORRENT
-    static std::optional<uint32> appliedLevel;
+    static std::optional<qint64> appliedLevel;
     if (!s_session || !theApp.ipFilter)
         return;
     const uint32 level = thePrefs.ipFilterLevel();
-    if (onlyIfLevelChanged && appliedLevel == level)
+    const bool on = thePrefs.ipFilterEnabled();
+    // -1: switched off, empty filter
+    const qint64 key = on ? qint64(level) : -1;
+    if (onlyIfLevelChanged && appliedLevel == key)
         return;
-    appliedLevel = level;
+    appliedLevel = key;
     // already merged into disjoint segments, strictest level per segment
     std::vector<bt::BtIpRange4> v4;
-    for (const IPFilterEntry& e : theApp.ipFilter->entries())
-        if (e.level < level)
-            v4.push_back({e.start, e.end});
     std::vector<bt::BtIpRange6> v6;
-    for (const IPFilterEntry6& e : theApp.ipFilter->entries6())
-        if (e.level < level)
-            v6.push_back({e.start, e.end});
+    if (on) {
+        for (const IPFilterEntry& e : theApp.ipFilter->entries())
+            if (e.level < level)
+                v4.push_back({e.start, e.end});
+        for (const IPFilterEntry6& e : theApp.ipFilter->entries6())
+            if (e.level < level)
+                v6.push_back({e.start, e.end});
+    }
     s_session->setIpFilter(v4, v6);
 #else
     Q_UNUSED(onlyIfLevelChanged)

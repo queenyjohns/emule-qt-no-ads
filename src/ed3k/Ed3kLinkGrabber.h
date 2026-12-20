@@ -101,7 +101,7 @@ public:
 
     static constexpr int kMaxLinks = 10000;
     static constexpr int kMaxCrawls = 3;          ///< expand tasks at once
-    static constexpr int kMaxQueuedCrawls = 1000;
+    static constexpr int kMaxQueuedCrawls = kMaxLinks;   ///< a pasted list of thousands crawls whole
     static constexpr qsizetype kMaxTextBytes = 1024 * 1024;
 
     /// @p configDir: the list goes to <configDir>/ed3k/hoster/linkgrabber.json.
@@ -129,10 +129,10 @@ public:
     /// first (no network). @p deep: every hoster link on the pages. @p package, @p passwords:
     /// given to what is found. @p paused: their packages start their downloads paused.
     /// @p destDir: their packages download there (empty: Backend::defaultDestDir).
-    /// A token; 0: nothing to do (no links, too much, no resolver).
+    /// A token; 0: nothing to do (no links, too much, no resolver), @p why says which.
     quint64 grab(const QString& text, const QString& source, bool deep, const QString& package,
                  const QStringList& passwords, Mode mode, bool clipboard = false, bool paused = false,
-                 const QString& destDir = {});
+                 const QString& destDir = {}, QString* why = nullptr);
     /// Adds links found elsewhere (their own package and passwords win over @p package).
     /// The number added (dupes of the list skipped).
     int add(const QList<ResolverLink>& links, const QString& source, const QString& package = {},
@@ -143,6 +143,10 @@ public:
 
     /// Renames packages (@p name not empty) and replaces their passwords (@p passwords set).
     bool editPackages(const QList<quint32>& ids, const QString& name, const std::optional<QStringList>& passwords);
+    /// "Download to" of @p packageIds and of the packages of @p linkIds: @p dir, absolute. Only some
+    /// links of a package given: they (with the other volumes of their archives) go to a package of
+    /// the same name there, the rest stays. False: nothing found or no absolute folder.
+    bool setDestDir(const QList<quint32>& packageIds, const QList<quint32>& linkIds, const QString& dir);
     void setLinksEnabled(const QList<quint32>& linkIds, bool on);
     /// Moves links into package @p packageId; 0: a new package @p newName. The package id.
     quint32 moveLinks(const QList<quint32>& linkIds, quint32 packageId, const QString& newName);

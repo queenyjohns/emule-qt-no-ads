@@ -77,6 +77,7 @@
 #include "utils/TrayIconWin.h"
 
 #include "dialogs/PasteLinksDialog.h"
+#include "dialogs/TextFileEditDialog.h"
 #include "dialogs/ToolbarCustomizeDialog.h"
 #include "app/SkinIcons.h"
 #include "utils/ModalHost.h"
@@ -264,7 +265,7 @@ MainWindow::MainWindow(QWidget* parent)
 
     switchToTab(TabKad);
 
-    // Restore saved window size (default 900×620 if no saved state).
+    // Restore saved window size and position (default 900×620 if no saved state).
     theUiState.bindMainWindow(this);
 
     // System tray icon for popup notifications
@@ -638,6 +639,7 @@ void MainWindow::setIpcClient(IpcClient* ipc)
     // ed3k node label: asked once per connection, then pushed
     if (ipc) {
         connect(ipc, &IpcClient::connected, this, &MainWindow::requestEd3kStatus, Qt::UniqueConnection);
+        connect(ipc, &IpcClient::connected, this, &MainWindow::loadCoreWebServices, Qt::UniqueConnection);
         connect(ipc, &IpcClient::disconnected, this, [this] { setEd3kStatus({}); });
         connect(ipc, &IpcClient::ed3kStatusChanged, this,
                 [this](const Ipc::IpcMessage& msg) { setEd3kStatus(msg.fieldMap(0)); });
@@ -1706,6 +1708,10 @@ bool MainWindow::eventFilter(QObject* obj, QEvent* event)
             CoreAttachment::instance().toggle();
             return true;
         }
+        if (obj == m_statusReconnect) {
+            emit coreConnectRequested();
+            return true;
+        }
     }
     return QMainWindow::eventFilter(obj, event);
 }
@@ -1904,10 +1910,7 @@ void MainWindow::buildToolsMenu()
     linksMenu->addSeparator();
     WebServices::instance().populateGeneralMenu(linksMenu);
     linksMenu->addAction(tr("Edit Web Services..."), this, [this] {
-        if (!WebServices::edit()) {
-            QMessageBox::warning(this, tr("Web Services"),
-                                 tr("webservices.dat was not found in the config folder."));
-        }
+        TextFileEditDialog::editWebServices(m_ipc, this);
     });
 
     // Scheduler submenu
@@ -2801,6 +2804,17 @@ void MainWindow::setupStatusBar()
             this, &MainWindow::updateAttachIndicator);
     updateAttachIndicator();
 
+    // Core not connected: double-click brings the connect dialog back (the problem
+    // box closes on Open Log, and then nothing offered a reconnect)
+    m_statusReconnect = new QLabel(this);
+    m_statusReconnect->setFixedSize(16, 16);
+    m_statusReconnect->setScaledContents(true);
+    setSkinPixmap(m_statusReconnect, QStringLiteral(":/icons/ConnectDo.ico"));
+    m_statusReconnect->setToolTip(tr("Not connected to the core\nDouble-click to reconnect"));
+    m_statusReconnect->installEventFilter(this);
+    m_statusReconnect->hide();
+    sb->addPermanentWidget(m_statusReconnect);
+
     // World icon with eD2K/Kad connection arrows
     m_connStatus = new ConnectionStatusWidget(this);
     m_connStatus->setFixedSize(16, 16);
@@ -3497,6 +3511,13 @@ void MainWindow::onCoreLinkChanged()
     statusBar()->clearMessage();
     setStatusMessage(text);
 
+    // The first dial of a start or reconnect passes in a blink: no icon for it
+    if (m_statusReconnect) {
+        const bool down = link == Link::Offline || link == Link::NotResponding || link == Link::Refused
+                          || (link == Link::Connecting && attempts > 1);
+        m_statusReconnect->setVisible(down);
+    }
+
     // The lists the core holds back until its files are read would otherwise sit
     // empty without a word. The server and Kad lists are answered meanwhile.
     const QString notice = link == Link::Loading
@@ -4083,6 +4104,22 @@ void MainWindow::applyAlwaysOnTop()
             liftAbovePinned(w, on);
     }
     logDebug(QStringLiteral("Main window always on top: %1").arg(on ? QStringLiteral("on") : QStringLiteral("off")));
+}
+
+void MainWindow::loadCoreWebServices()
+{
+    // the core's webservices.dat: what Edit Web Services edits, also on a remote core
+    if (!m_ipc || !m_ipc->isConnected())
+        return;
+    Ipc::IpcMessage req(Ipc::IpcMsgType::ReadConfigFile);
+    req.append(QString::fromLatin1(Ipc::ConfigFileName::WebServices));
+    m_ipc->sendRequest(std::move(req), [](const Ipc::IpcMessage& resp) {
+        if (!resp.isValid() || resp.type() != Ipc::IpcMsgType::Result || !resp.fieldBool(0))
+            return;   // older core or unreadable: the local file stays
+        const QByteArray text = qUncompress(resp.fieldMap(1).value(QStringLiteral("text")).toByteArray());
+        if (!text.isEmpty())
+            WebServices::instance().setCoreText(QString::fromUtf8(text));
+    });
 }
 
 } // namespace eMule

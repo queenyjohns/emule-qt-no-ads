@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(eMuleQt
-    VERSION 0.8.23
+    VERSION 0.8.24
     DESCRIPTION "eMule P2P file sharing client — Qt 6 port"
     LANGUAGES CXX
 )
@@ -593,6 +593,10 @@ vcpkg, or set BOOST_ROOT) or pass -DEMULE_BITTORRENT=OFF")
             # macOS: one failed IPv6 send ended all reads of that UDP socket (DHT, uTP)
             COMMAND ${CMAKE_COMMAND}
                 -DPATCH=${CMAKE_SOURCE_DIR}/src/vcpkg-ports/libtorrent/fix-udp-read-addr-not-available.patch
+                -P ${CMAKE_SOURCE_DIR}/cmake/ApplyPatch.cmake
+            # stop: reads still queued for gone peers are dropped (slow network mounts)
+            COMMAND ${CMAKE_COMMAND}
+                -DPATCH=${CMAKE_SOURCE_DIR}/src/vcpkg-ports/libtorrent/fix-abort-queued-reads.patch
                 -P ${CMAKE_SOURCE_DIR}/cmake/ApplyPatch.cmake
         )
         FetchContent_MakeAvailable(libtorrent)

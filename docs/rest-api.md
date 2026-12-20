@@ -118,6 +118,7 @@ and on each row of a torrent's file table.
 |---|---|---|
 | `/downloads`, `/shared`, `/servers`, `/kad`, `/search` | eD2K and Kad | — |
 | `/ed3k/downloads` | ed3k downloads, by 64-hex root: list, add `ed3k:` links, pause/resume, rename, priority, category, move, cancel | ed3k on |
+| `/ed3k/nodes` | the ed3k Kad routing table, one row per node | ed3k on |
 | `/usenet` | Usenet queue | Usenet on |
 | `/torrents` | BitTorrent | a BitTorrent build, BitTorrent on |
 | `/hoster` | hoster/web-link downloads: list, add links (optional package), DLC/RSDF/CCF container (base64), pause/resume/retry, remove; `/hoster/{id}/proxy` (GET details, POST proxy download with `confirm`, plus `allowPrivateLink` for a `linkLooksPrivate` row) and `/proxy/stop`; `/hoster-proxy/cache` (list) and `/{link}/seed`, `/remove`, `/export` | ed3k on + hoster resolver |
@@ -126,6 +127,18 @@ and on each row of a torrent's file table.
 A network that is off answers `503`. `PATCH /shared/{hash}` renames a shared file, sets its
 upload priority or your comment and rating; `POST /downloads/{hash}/move` moves an unfinished
 download to another temp folder.
+
+Added for the web pages, open to any API client:
+
+- `GET /downloads/{hash}/details`, `GET /shared/{hash}/details`: part map, sources, names, comments, media
+- `POST /downloads/{hash}/a4af`: swap sources to or from a file
+- `GET /clients`, `GET /clients/{hash}`, and browse and unban below it
+- `PATCH /servers/{address}/{port}`: `priority`, `static`, `enabled`; `GET /servers/messages`
+- `PATCH /friends/{hash}`: `friendSlot`; `POST /friends/{hash}/end-chat`
+- `POST /search/{id}/stop`; `alsoAsk` on `POST /search` adds Usenet, torrent and web rows, which
+  `withMeta=true` on the results shows
+- `GET /stats/snapshot`, `GET /stats/history`; reload and update of the IP filter, update of the
+  country database
 
 `POST /search` takes `"type": "ed3k"` too. `POST /search/{id}/download` takes any row of its
 search: an eD2K file is queued; an ed3k file (`metaKind` `"ed3k"`, `ed3kRoot`) goes to the ed3k

@@ -331,6 +331,8 @@ public:
 signals:
     /// "Retry" in the box showCoreStartProblem() puts up.
     void coreRetryRequested();
+    /// Reconnect icon in the status bar double-clicked: the connect dialog (address, port, token).
+    void coreConnectRequested();
     /// Dropped on the window: a link (or lines of eD2K links) / an .emulecollection file.
     /// For ExternalLinkHandler, as a clicked link or a double-clicked file.
     void linkDropped(const QString& link);
@@ -439,6 +441,8 @@ private:
     void updateAttachIndicator();   ///< status bar core attach/detach icon
     /// GetEd3kStatus once per connection; pushes keep it current.
     void requestEd3kStatus();
+    /// Web Services menus from the core's webservices.dat
+    void loadCoreWebServices();
     /// Every 5 s: a HighSpeed Credits counter on screen sends WatchEd3kCredits (at once, then every 30 s).
     void checkCreditsWatch();
     void setupPages();
@@ -572,6 +576,7 @@ private:
     QSet<int> m_unreadTabs;           ///< Tab values with unread chat messages
     QElapsedTimer m_chatSoundClock;   ///< one chat sound per 2 s at most
     QLabel* m_statusAttach = nullptr;   ///< core attached/detached (#106)
+    QLabel* m_statusReconnect = nullptr;   ///< only while the core is not connected; double-click: connect dialog
     ConnectionStatusWidget* m_connStatus = nullptr;
 
     // Version checker

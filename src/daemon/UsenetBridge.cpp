@@ -172,6 +172,10 @@ std::optional<SingleTransfer::Job> transferJob(const QString& itemId)
     case U::Queued:
     case U::Downloading: break;
     }
+    if (!item->missing.isEmpty()) {
+        j.state = S::Error;
+        j.error = QStringLiteral("folder not available: %1").arg(item->missing);
+    }
     return j;
 }
 
@@ -443,6 +447,8 @@ QCborMap itemToCbor(const usenet::UsenetQueueItem& item)
         {QStringLiteral("stalledReason"),   item.stalledReason},
         // Move to folder: 0-1000 while the copy runs, else -1
         {QStringLiteral("movePermille"),    item.movePermille},
+        // Complete, but the folder of its files is not available (disk unplugged): that folder
+        {QStringLiteral("missing"),         item.missing},
         // How much of the release looks obtainable, combining what the NZB never
         // listed with what no account still holds. **-1 means not assessed**,
         // which the GUI must not render as 100.
@@ -459,6 +465,41 @@ QCborMap itemToCbor(const usenet::UsenetQueueItem& item)
         // joined with ed3k: its ed3k sources (Ed3kUploadsBridge::jobSources rows)
         {QStringLiteral("ed3kSources"),     Ed3kUploadsBridge::jobSources(QStringLiteral("usenet"), item.id)},
     };
+}
+
+namespace {
+
+/// Differs once the row of @p item does; far cheaper than the row. @p changes: UsenetQueue::forEachItem.
+size_t stampOf(const usenet::UsenetQueueItem& item, quint64 changes)
+{
+    size_t h = qHashMulti(0, changes, item.name, int(item.status), item.priority, item.category, item.error,
+                          item.passwordRequired, item.nzb.password.isEmpty(), item.stalledReason, item.movePermille,
+                          item.missing);
+    h = qHashMulti(h, item.postPercent, item.postDetail, item.healthPercent, item.healthMissingBytes,
+                   item.healthRecoveryBytes, item.healthProbed, item.requestedPar2.size(), item.files.size());
+    for (const auto& st : item.files)
+        h = qHashMulti(h, st.decodedBytes, st.declaredSize, st.missingSegments, st.finalized, st.skipped,
+                       st.neededForRepair, st.finalPath);
+    for (const QString& path : item.publishedPaths)
+        h = qHashMulti(h, path, publishedSize(path));
+    return h;
+}
+
+} // namespace
+
+QCborMap changesToCbor(const usenet::UsenetQueue& queue, RowDelta<QString>& delta, uint64 since, qint64 nowMs)
+{
+    QCborArray rows;
+    delta.begin(since, nowMs);
+    queue.forEachItem([&](const usenet::UsenetQueueItem& item, quint64 changes, bool inFlight) {
+        using U = usenet::UsenetItemStatus;
+        // ed3k sources come and go without a signal
+        const bool busy = inFlight || item.status == U::Downloading || item.status == U::Checking || item.isPostProcessing()
+            || item.movePermille >= 0 || !Ed3kUploadsBridge::jobSources(QStringLiteral("usenet"), item.id).isEmpty();
+        if (delta.wants(item.id, stampOf(item, changes), busy))
+            rows.append(itemToCbor(item));
+    });
+    return delta.end(rows);
 }
 
 QCborMap itemDetailsToCbor(const usenet::UsenetQueueItem& item)

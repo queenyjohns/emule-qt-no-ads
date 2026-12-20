@@ -15,6 +15,7 @@
 /// stating a newer one (stale mirror); a URL other than the configured one does.
 
 #include "net/ScheduledUpdater.h"
+#include "utils/Types.h"
 
 #include <QString>
 
@@ -40,6 +41,10 @@ public:
     /// Download now, ignoring the schedule and the failure back-off. @p url empty =
     /// the configured update URL. @p done fires once with the outcome.
     void updateNow(const QString& url = {}, Callback done = {});
+
+    /// Archive members to look for, timeout and size limits for this machine
+    /// (IPFilter::maxListBytes, download and unpacked).
+    [[nodiscard]] static HttpFileDownload::Options downloadOptions();
 
     /// Check when automatic updates are on, the last one is due and not backing off.
     void checkSchedule() override;

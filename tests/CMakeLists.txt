@@ -708,6 +708,7 @@ if(EMULE_ED3K)
     emule_add_test(tst_Ed3kSets FOLDER "Ed3k"
         SOURCES tst_Ed3kSets.cpp
                 "${CMAKE_SOURCE_DIR}/src/daemon/Ed3kSetsBridge.cpp"
+                "${CMAKE_SOURCE_DIR}/src/daemon/Ed3kDownloadsBridge.cpp"
         LIBRARIES eMule::Ed3k eMule::Ipc OpenSSL::Crypto)
     target_include_directories(tst_Ed3kSets PRIVATE "${CMAKE_SOURCE_DIR}/src/daemon")
     set_tests_properties(tst_Ed3kSets PROPERTIES TIMEOUT 600)
@@ -1631,7 +1632,6 @@ target_link_libraries(tst_CategoryDialog PRIVATE
 # Core connect script: quoting, bash 3.2 run against a stub app, pwsh parse if present.
 emule_add_test(tst_CoreConnectScript FOLDER "Gui"
     SOURCES tst_CoreConnectScript.cpp
-            "${CMAKE_SOURCE_DIR}/src/gui/utils/CoreConnectScript.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/CoreScriptDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/RememberedSizeDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/FitDialog.cpp"
@@ -1656,7 +1656,6 @@ emule_add_test(tst_OptionsDialogSizing FOLDER "Gui"
             "${CMAKE_SOURCE_DIR}/src/gui/utils/SpinBoxWidth.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/OptionsDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/CoreScriptDialog.cpp"
-            "${CMAKE_SOURCE_DIR}/src/gui/utils/CoreConnectScript.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/OptionsSearch.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/RememberedSizeDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/FitDialog.cpp"
@@ -1666,6 +1665,7 @@ emule_add_test(tst_OptionsDialogSizing FOLDER "Gui"
             "${CMAKE_SOURCE_DIR}/src/gui/controls/OptionsTree.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/BtI2pPage.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/BtSecurityPage.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/dialogs/TextFileEditDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/utils/ClientIcons.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/Ed3kFilterPage.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/Ed3kSellPage.cpp"
@@ -1686,6 +1686,7 @@ emule_add_test(tst_OptionsDialogSizing FOLDER "Gui"
             "${CMAKE_SOURCE_DIR}/src/gui/app/CoreAttachment.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/utils/PanelPoller.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/utils/StatusBarNotifier.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/utils/IpcFeedback.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/utils/WebServices.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/app/AutoStart.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/app/Ed2kSchemeHandler.cpp"
@@ -1827,6 +1828,26 @@ target_include_directories(tst_Ed3kDownloadRows PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/stubs")
 target_link_libraries(tst_Ed3kDownloadRows PRIVATE Qt6::Widgets)
 
+# GetDownloads with a serial: rows changed since the last reply, both sides
+emule_add_test(tst_DownloadDelta FOLDER "Gui"
+    SOURCES tst_DownloadDelta.cpp
+            "${CMAKE_SOURCE_DIR}/src/daemon/DownloadDelta.cpp"
+    LIBRARIES eMule::Ipc)
+target_include_directories(tst_DownloadDelta PRIVATE
+    "${CMAKE_SOURCE_DIR}/src/daemon"
+    "${CMAKE_SOURCE_DIR}/src/gui")
+target_link_libraries(tst_DownloadDelta PRIVATE Qt6::Widgets)
+
+# The same for lists without a change counter (ed3k downloads, Known Clients)
+emule_add_test(tst_RowDelta FOLDER "Gui"
+    SOURCES tst_RowDelta.cpp
+            "${CMAKE_SOURCE_DIR}/src/daemon/KnownClientRows.cpp"
+    LIBRARIES eMule::Ipc)
+target_include_directories(tst_RowDelta PRIVATE
+    "${CMAKE_SOURCE_DIR}/src/daemon"
+    "${CMAKE_SOURCE_DIR}/src/gui")
+target_link_libraries(tst_RowDelta PRIVATE Qt6::Widgets)
+
 # The shared-files list updated in place: diff of a new list, single-row pushes.
 emule_add_test(tst_SharedFilesModel FOLDER "Gui"
     SOURCES tst_SharedFilesModel.cpp
@@ -1946,7 +1967,6 @@ emule_add_test(tst_SmallScreenDialogs FOLDER "Gui"
             "${CMAKE_SOURCE_DIR}/src/gui/utils/SpinBoxWidth.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/OptionsDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/CoreScriptDialog.cpp"
-            "${CMAKE_SOURCE_DIR}/src/gui/utils/CoreConnectScript.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/OptionsSearch.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/Ed3kOptionsPages.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/controls/HosterCombo.cpp"
@@ -1954,6 +1974,7 @@ emule_add_test(tst_SmallScreenDialogs FOLDER "Gui"
             "${CMAKE_SOURCE_DIR}/src/gui/controls/OptionsTree.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/BtI2pPage.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/BtSecurityPage.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/dialogs/TextFileEditDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/utils/ClientIcons.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/Ed3kFilterPage.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/Ed3kSellPage.cpp"

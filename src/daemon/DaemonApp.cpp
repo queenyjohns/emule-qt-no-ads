@@ -947,6 +947,10 @@ bool DaemonApp::start()
             m_ipcServer->broadcast(msg);
     });
     Ed3kDownloadsBridge::setSets(m_ed3kSets.get());
+    Ed3kDownloadsBridge::connectSetPushes(*m_ed3kSets, [this](const IpcMessage& msg) {
+        if (m_ipcServer)
+            m_ipcServer->broadcast(msg);
+    }, [this] { return m_ipcServer && m_ipcServer->hasSubscriber(IpcMsgType::PushEd3kDownloads); });
     Ed3kSetsBridge::setSets(m_ed3kSets.get(), m_ed3kLive.get(), m_ed3kSites.get());
     Ed3kSetsBridge::connectPushes(*m_ed3kSets, *m_ed3kLive, m_ed3kSites.get(), [this](const IpcMessage& msg) {
         if (m_ipcServer)
@@ -1203,9 +1207,9 @@ bool DaemonApp::start()
             syncEd3kAliasOnly();   // their ed2k ALIAS alone
         if (!theApp.sharedFileList || m_hosterLanded.blocking())
             return;
-        for (const QString& f : files)
-            if (!theApp.sharedFileList->shareCompletedFile(f))
-                logDebug([&]() -> QString { return QStringLiteral("hoster: %1 is not shared").arg(f); });
+        // one batch: an unpack can land 10k files (per-file adds rewrote sharedfiles.dat each time)
+        for (const QString& f : theApp.sharedFileList->shareCompletedFiles(files))
+            logDebug([&]() -> QString { return QStringLiteral("hoster: %1 is not shared").arg(f); });
     });
     // Move to folder of a done file: its share follows (same name, size and date: no rehash)
     m_hosterJoin->setRelocatedHook([this](const QString& from, const QString& to) {
@@ -1441,9 +1445,12 @@ bool DaemonApp::start()
                 theApp.sharedFileList->dropNeverShared();
             if (!change.released.isEmpty())
                 theApp.sharedFileList->rescanTrees(change.released);
+            QStringList singles;
             for (const QString& f : std::as_const(change.finished))
-                if (!m_btShareGuard.blocks(f) && !theApp.sharedFileList->shouldBeShared(QFileInfo(f).absolutePath(), f, false)
-                    && !theApp.sharedFileList->addSingleSharedFile(f))
+                if (!m_btShareGuard.blocks(f) && !theApp.sharedFileList->shouldBeShared(QFileInfo(f).absolutePath(), f, false))
+                    singles.append(f);
+            if (!singles.isEmpty())   // one batch: a big torrent's files
+                for (const QString& f : theApp.sharedFileList->addSingleSharedFiles(singles))
                     logDebug([&]() -> QString { return QStringLiteral("BitTorrent: %1 is not shared").arg(f); });
             // complete files of an unfinished torrent (a restart): where a shared folder covers them
             for (const QString& f : std::as_const(change.completed))
@@ -1902,16 +1909,14 @@ void DaemonApp::stop()
 #ifdef EMULE_HAVE_BITTORRENT
     m_btWatchFolder.reset();
     m_btUploadFilter.reset();
+    // its last disk jobs run on while the rest stops: waited for at the end
     if (m_btSession)
-        m_btSession->stop();
+        m_btSession->stopInBackground();
     if (theApp.sharedFileList)
         theApp.sharedFileList->setStillWriting({});
-    m_btSession.reset();
-    // after libtorrent: its SAM sessions close first. SIGTERM, then a kill after 2 s
     BtBridge::setI2pRouter(nullptr);
     if (m_i2pRouter)
         m_i2pRouter->disconnect(this);
-    m_i2pRouter.reset();
 #endif
 
     // stopWorkers() delivers its last results after the flush at the top, and
@@ -1935,6 +1940,23 @@ void DaemonApp::stop()
     // resume data and ed3k joins written in the background land before exit
     announce("files");
     BackgroundFileWriter::instance().flush();
+#ifdef EMULE_HAVE_BITTORRENT
+    // last: writes to a slow network mount may hold it up to the quit deadline, all else is
+    // saved by now. Reads there are not waited for (main() leaves with _Exit then)
+    if (m_btSession && m_btSession->isClosing()) {
+        thePrefs.save();
+        logInfo(QStringLiteral("Waiting for BitTorrent's last disk writes..."));
+        announce("bt");
+        if (m_diskWaitHook)
+            m_diskWaitHook(true);
+        m_leftThreads = !m_btSession->waitForWrites();
+        if (m_diskWaitHook)
+            m_diskWaitHook(false);
+    }
+    m_btSession.reset();
+    // after libtorrent: its SAM sessions close first. SIGTERM, then a kill after 2 s
+    m_i2pRouter.reset();
+#endif
     if (m_ipcServer)
         m_ipcServer->stop();
     m_ipcServer.reset();
@@ -2051,10 +2073,12 @@ void DaemonApp::startWebServer()
     m_webServer->setApiBackend(m_apiBackend.get());
     m_webServer->setEventHub(m_eventHub);
 
-    m_webServer->setLogProvider([] {
+    m_webServer->setLogProvider([](bool debug) {
         // One flat page: the newest lines of all channels together
         constexpr size_t kMaxLines = 500;
         auto entries = DaemonApp::logsSince(0);
+        if (!debug)
+            std::erase_if(entries, [](const auto& e) { return e.severity == QtDebugMsg; });
         if (entries.size() > kMaxLines)
             entries.erase(entries.begin(), entries.end() - kMaxLines);
         QString text;
@@ -2419,6 +2443,7 @@ void DaemonApp::applyEd3kConfig()
             logInfo(QStringLiteral("ed3k: Kad record store set to %1 MiB").arg(thePrefs.ed3kKadStoreMiB()));
         }
         settings.storeMiB = static_cast<std::uint32_t>(thePrefs.ed3kKadStoreMiB());
+        settings.farEvict = thePrefs.ed3kKadFarEvict();
         if (bind) {
             settings.bindAddress = *bind;
             m_ed3kBind = BindAddress::current();

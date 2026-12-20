@@ -236,6 +236,7 @@ SOURCES += \
     utils/BlockRuns.cpp \
     utils/DebugUtils.cpp \
     utils/AtomicFile.cpp \
+    utils/CoreConnectScript.cpp \
     utils/OwnerOnly.cpp \
     utils/SystemMemory.cpp \
     utils/BackgroundFileWriter.cpp \
@@ -243,6 +244,7 @@ SOURCES += \
     utils/DiskLoadLimiter.cpp \
     utils/ReadOnceHint.cpp \
     utils/StallWatchdog.cpp \
+    utils/BuildId.cpp \
     utils/FileDate.cpp \
     utils/Log.cpp \
     utils/MassRename.cpp \
@@ -266,6 +268,7 @@ SOURCES += \
     webserver/WebServerApi.cpp \
     webserver/WebServerMcp.cpp \
     webserver/WebServerTorrents.cpp \
+    webserver/WebServerBridge.cpp \
     webserver/WebServerUi.cpp \
     webserver/WebServerEd3k.cpp \
     webserver/WebServerIndexer.cpp \
@@ -472,6 +475,7 @@ HEADERS += \
     utils/DebugUtils.h \
     utils/AtomicFile.h \
     utils/MediaSniff.h \
+    utils/CoreConnectScript.h \
     utils/OwnerOnly.h \
     utils/SystemMemory.h \
     utils/BackgroundFileWriter.h \
@@ -480,6 +484,7 @@ HEADERS += \
     utils/DiskLoadLimiter.h \
     utils/ReadOnceHint.h \
     utils/StallWatchdog.h \
+    utils/BuildId.h \
     utils/FileDate.h \
     utils/Exceptions.h \
     utils/Log.h \
@@ -505,6 +510,7 @@ HEADERS += \
     utils/DateTimeText.h \
     utils/UsenetDisplay.h \
     utils/ThreadUtils.h \
+    utils/RowSerial.h \
     utils/TimeUtils.h \
     utils/Types.h \
     utils/WinCompat.h \

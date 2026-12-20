@@ -637,6 +637,31 @@ private slots:
         theUiState.setHosterFilter(0);
     }
 
+    /// a done file on an unplugged disk: no 100 %, under Error, its package tells too
+    void missingFilesAreNotComplete()
+    {
+        IpcClient ipc;
+        HosterPanel panel;
+        panel.setIpcClient(&ipc);
+        auto* tree = panel.findChild<QTreeWidget*>(QStringLiteral("hosterList"));
+        QVERIFY(tree);
+        QCborMap gone = item(1, QStringLiteral("a.mkv"), 7, QStringLiteral("Release"), 8);
+        gone.insert(QStringLiteral("missing"), QStringLiteral("/Volumes/WD/in"));
+        push(ipc, gone);
+        QTRY_COMPARE(tree->topLevelItemCount(), 1);
+        QTreeWidgetItem* pkg = tree->topLevelItem(0);
+        QTreeWidgetItem* row = pkg->child(0);
+        QVERIFY(row);
+        QCOMPARE(row->data(2, Qt::UserRole).toDouble(), 0.0);
+        QVERIFY(row->text(5).contains(QDir::toNativeSeparators(QStringLiteral("/Volumes/WD/in"))));
+        QTRY_VERIFY(pkg->text(5).startsWith(HosterPanel::tr("Files missing")));
+        QCOMPARE(pkg->data(2, Qt::UserRole).toDouble(), 0.0);
+        // back
+        push(ipc, item(1, QStringLiteral("a.mkv"), 7, QStringLiteral("Release"), 8));
+        QCOMPARE(row->data(2, Qt::UserRole).toDouble(), 100.0);
+        QTRY_COMPARE(pkg->text(5), HosterPanel::tr("Complete"));
+    }
+
     /// Esc clears the selection, as on the Transfer list; with none it travels on
     void escapeDeselects()
     {
@@ -1019,6 +1044,7 @@ private slots:
             {QStringLiteral("all"), true},
             {QStringLiteral("packages"),
              QCborArray{QCborMap{{QStringLiteral("id"), qint64(1)}, {QStringLiteral("name"), QStringLiteral("Movie")},
+                                 {QStringLiteral("destDir"), QStringLiteral("/data/dl")},
                                  {QStringLiteral("passwords"), QCborArray{QStringLiteral("pw")}}},
                         QCborMap{{QStringLiteral("id"), qint64(2)}, {QStringLiteral("name"), QStringLiteral("Clip")}}}},
             {QStringLiteral("links"),
@@ -1046,6 +1072,10 @@ private slots:
         QVERIFY(part2);
         QCOMPARE(part2->checkState(0), Qt::Unchecked);
         QCOMPARE(part2->text(3), LinkGrabberPanel::tr("Offline"));
+        // the download folder: on packages and links, hidden until asked for
+        QVERIFY(tree->isColumnHidden(6));
+        QCOMPARE(movie->text(6), QDir::toNativeSeparators(QStringLiteral("/data/dl")));
+        QCOMPARE(part2->text(6), movie->text(6));
         auto* tabs = panel.findChild<QTabWidget*>();
         QCOMPARE(tabs->tabText(1), HosterPanel::tr("Link Grabber (%1, crawling)").arg(2));
         panel.showLinkGrabber();
@@ -1062,6 +1092,8 @@ private slots:
         QCOMPARE(tree->topLevelItemCount(), 1);
         QCOMPARE(tree->topLevelItem(0)->childCount(), 2);
         QCOMPARE(tree->topLevelItem(0)->text(0), QStringLiteral("Movie (2)"));
+        for (int i = 0; i < 2; ++i)   // the one moved in too
+            QCOMPARE(tree->topLevelItem(0)->child(i)->text(6), QDir::toNativeSeparators(QStringLiteral("/data/dl")));
         QCOMPARE(grabber->packageCount(), 1);
         QCOMPARE(tabs->tabText(1), HosterPanel::tr("Link Grabber (%1)").arg(1));
     }

@@ -24,6 +24,7 @@
 #include <QCborMap>
 #include <QList>
 #include <QString>
+#include <QStringList>
 
 #include <vector>
 
@@ -177,6 +178,9 @@ struct UsenetItemRow {
     /// Move to folder: 0-1000 while the copy runs, -1 otherwise.
     int movePermille = -1;
 
+    /// Complete, but this folder of its files is not available (disk unplugged).
+    QString missing;
+
     /// How much of the release looks obtainable. **-1 means not assessed**,
     /// which is not the same as 100 and must never render as it.
     int healthPercent = -1;
@@ -301,7 +305,9 @@ public:
 
     /// Replace the whole queue, incrementally. Rows that survive are updated in
     /// place; only genuine arrivals and departures move.
-    void setItems(const QList<UsenetItemRow>& items);
+    void setItems(const QList<UsenetItemRow>& items) { applyRows(items, {}, true); }
+    /// A reply: @p full = @p items is all there is, else those changed and the ids @p removed.
+    void applyRows(const QList<UsenetItemRow>& items, const QStringList& removed, bool full);
 
     /// Apply one pushed row, inserting it if it is new.
     void upsertItem(const UsenetItemRow& item);

@@ -125,6 +125,18 @@ constexpr int kReasonUnpacked = 32;
 constexpr int kReasonUnpackFailed = 33;
 constexpr int kReasonUnpackPassword = 34;
 
+/// The folder of its files that is not available (disk unplugged); empty: all there.
+QString missingFolder(const QCborMap& it)
+{
+    return it.value(QStringLiteral("missing")).toString();
+}
+
+/// Its state for bars, sums and filters: without its files it is neither complete nor waiting.
+int shownState(const QCborMap& it)
+{
+    return missingFolder(it).isEmpty() ? int(it.value(QStringLiteral("state")).toInteger()) : kStateFailed;
+}
+
 /// Red bar: won't download by itself. A quota ends, so it stays blue (older cores failed it).
 bool barFailed(int state, qint64 reason)
 {
@@ -135,7 +147,7 @@ bool barFailed(int state, qint64 reason)
 /// without peers' blocks only once complete
 bool previewable(const QCborMap& it)
 {
-    const auto state = it.value(QStringLiteral("state")).toInteger();
+    const auto state = shownState(it);
     if (state == kStateGone || state == kStateFailed)
         return false;
     return state == kStateComplete || !it.value(QStringLiteral("muxed")).toBool()
@@ -160,7 +172,7 @@ QStringList filterNames()
 /// Whether item @p it belongs to filter @p filter; Error matches what Retry would act on.
 bool matchesFilter(const QCborMap& it, int filter)
 {
-    const auto state = it.value(QStringLiteral("state")).toInteger();
+    const auto state = shownState(it);
     const auto reason = it.value(QStringLiteral("reason")).toInteger();
     switch (filter) {
     case FilterAll:
@@ -763,28 +775,11 @@ void HosterPanel::addLinks(const QStringList& links, const QString& package)
 void HosterPanel::addLinks(const QList<QStringList>& files, const QString& package, qint64 packageId,
                            const QStringList& passwords, bool paused, const QString& destDir, bool remember)
 {
-    if (!m_ipc || files.isEmpty())
+    if (!m_ipc)
         return;
-    QCborArray list;
-    QStringList firsts;
-    for (const QStringList& urls : files) {
-        if (urls.isEmpty())
-            continue;
-        list.append(QCborArray::fromStringList(urls));
-        firsts << urls.first();
-    }
-    if (list.isEmpty())
+    IpcMessage req = addLinksRequest(files, package, packageId, passwords, paused, destDir, remember);
+    if (req.field(1).toArray().isEmpty())
         return;
-    IpcMessage req(IpcMsgType::AddHosterLinks);
-    req.append(firsts.join(QLatin1Char('\n')));
-    req.append(list);
-    req.append(package.trimmed());
-    req.append(packageId);
-    req.append(QCborArray::fromStringList(passwords));
-    req.append(QCborMap{});   // archive entries: all
-    req.append(paused);
-    req.append(destDir);   // empty: the remembered one
-    req.append(remember);
     m_ipc->sendRequest(std::move(req), [this](const IpcMessage& r) {
         if (!r.fieldBool(0))
             QMessageBox::warning(this, tr("Hoster links"), r.fieldMap(1).value(QStringLiteral("error")).toString());
@@ -801,16 +796,22 @@ void HosterPanel::promptAddLinks(const QStringList& prefill)
     }
     // nothing handed in: the clipboard's http(s) links, if any
     HosterAddLinksDialog dlg(prefill.isEmpty() ? clipboardLinks() : prefill, m_ipc, this);
-    if (dlg.exec() != QDialog::Accepted)
-        return;
-    if (!m_ipc || !m_ipc->isConnected()) {
-        QMessageBox::warning(this, tr("Hoster links"), tr("Not connected to the eMule core."));
-        return;
-    }
-    QList<QStringList> files;
-    for (const QString& link : dlg.links())
-        files.append(QStringList{link});
-    addLinks(files, dlg.packageName(), 0, dlg.passwords(), dlg.addPaused(), dlg.downloadDir(), true);
+    // OK waits for the core: nothing added stays in the dialog, the inputs kept for another try
+    dlg.setSubmit(
+        [&dlg] {
+            QList<QStringList> files;
+            for (const QString& link : dlg.links())
+                files.append(QStringList{link});
+            return addLinksRequest(files, dlg.packageName(), 0, dlg.passwords(), dlg.addPaused(), dlg.downloadDir(),
+                                   true);
+        },
+        [](const IpcMessage& r) {
+            const QString error = AddLinksDialog::replyError(r);
+            return error.isEmpty() && r.fieldMap(1).value(QStringLiteral("ids")).toArray().isEmpty()
+                       ? AddLinksDialog::noNewLinks()
+                       : error;
+        });
+    dlg.exec();
 }
 
 void HosterPanel::openContainerFiles(const QStringList& paths, bool toGrabber)
@@ -1162,6 +1163,8 @@ void HosterPanel::updatePackage(qint64 id)
     int downloading = 0;
     int paused = 0;
     int failed = 0;
+    int missing = 0;
+    qint64 left = 0;
     QStringList hosts;
     QList<std::pair<qint64, qint64>> parts;
     double moveWeight = 0;   // items being moved, by size
@@ -1169,8 +1172,11 @@ void HosterPanel::updatePackage(qint64 id)
     for (int i = 0; i < row->childCount(); ++i) {
         const QCborMap it = m_items.value(row->child(i)->data(ColName, kItemIdRole).toLongLong());
         const qint64 itemSize = it.value(QStringLiteral("size")).toInteger();
-        const int state = int(it.value(QStringLiteral("state")).toInteger());
-        const qint64 itemDone = state == kStateComplete ? itemSize : it.value(QStringLiteral("done")).toInteger();
+        const int state = shownState(it);
+        const bool gone = !missingFolder(it).isEmpty();
+        const qint64 itemDone = gone ? 0 : state == kStateComplete ? itemSize : it.value(QStringLiteral("done")).toInteger();
+        missing += gone ? 1 : 0;
+        left += gone ? 0 : itemSize - itemDone;   // missing files are not downloaded again
         size += itemSize;
         done += itemDone;
         parts.append({itemSize, itemDone});
@@ -1200,7 +1206,7 @@ void HosterPanel::updatePackage(qint64 id)
     row->setData(ColProgress, kTorrentBarMoveRole, moveWeight > 0 ? QVariant(moveDone / moveWeight) : QVariant());
     row->setText(ColSpeed, speed > 0 ? formatByteRate(double(speed)) : QString());
     row->setData(ColSpeed, Qt::UserRole, speed);
-    setRemaining(row, complete == total, size - done, speed);
+    setRemaining(row, complete == total, missing == total ? -1 : left, speed);
     row->setText(ColHoster, hosts.join(QStringLiteral(", ")));
     row->setData(ColHoster, kHostsRole, hosts);
     row->setToolTip(ColHoster, hosts.join(QLatin1Char('\n')));
@@ -1211,6 +1217,8 @@ void HosterPanel::updatePackage(qint64 id)
         status = TorrentListModel::tr("Moving") + QStringLiteral(", ") + status;
     else if (downloading > 0 && complete < total)
         status = stateText(kStateDownloading) + QStringLiteral(", ") + status;
+    if (missing > 0)
+        status = tr("Files missing") + QStringLiteral(", ") + status;
     row->setText(ColStatus, status);
     row->setToolTip(ColStatus, status);
     syncPackageVisibility(row);
@@ -1219,9 +1227,10 @@ void HosterPanel::updatePackage(qint64 id)
 void HosterPanel::fillRow(QTreeWidgetItem* row, const QCborMap& it)
 {
     const qint64 size = it.value(QStringLiteral("size")).toInteger();
-    const qint64 done = it.value(QStringLiteral("done")).toInteger();
+    const QString missing = missingFolder(it);
+    const qint64 done = missing.isEmpty() ? it.value(QStringLiteral("done")).toInteger() : 0;
     const qint64 speed = it.value(QStringLiteral("speed")).toInteger();
-    const int state = int(it.value(QStringLiteral("state")).toInteger());
+    const int state = shownState(it);
     const double pct = state == kStateComplete ? 100.0 : (size > 0 ? 100.0 * double(done) / double(size) : 0.0);
     QString name = it.value(QStringLiteral("name")).toString();
     if (name.isEmpty())
@@ -1240,7 +1249,7 @@ void HosterPanel::fillRow(QTreeWidgetItem* row, const QCborMap& it)
     row->setData(ColProgress, kTorrentBarMoveRole, movePermille >= 0 ? QVariant(movePermille / 10.0) : QVariant());
     row->setText(ColSpeed, speed > 0 ? formatByteRate(double(speed)) : QString());
     row->setData(ColSpeed, Qt::UserRole, speed);
-    setRemaining(row, state == kStateComplete, size > 0 ? size - done : -1, speed);
+    setRemaining(row, state == kStateComplete, size > 0 && missing.isEmpty() ? size - done : -1, speed);
     row->setText(ColHoster, it.value(QStringLiteral("host")).toString());
     setHosterIcon(row, it.value(QStringLiteral("host")).toString());
     const qint64 mirrorNo = it.value(QStringLiteral("mirrorNo")).toInteger();
@@ -1258,6 +1267,8 @@ void HosterPanel::fillRow(QTreeWidgetItem* row, const QCborMap& it)
         status += QStringLiteral(": ") + error;
     if (it.value(QStringLiteral("unverified")).toBool())
         status += QStringLiteral(" (%1)").arg(tr("not verified"));
+    if (!missing.isEmpty())
+        status = tr("Files missing: %1 is not available").arg(QDir::toNativeSeparators(missing));
     row->setText(ColStatus, status);
     row->setToolTip(ColStatus, status);
     const bool known = it.value(QStringLiteral("verified")).toBool();
@@ -1444,7 +1455,7 @@ void HosterPanel::showContextMenu(const QPoint& pos)
     pause->setEnabled(std::ranges::any_of(ids, [&](qint64 id) { return stateOf(id) < kStatePaused; }));
     resume->setEnabled(std::ranges::any_of(ids, [&](qint64 id) {
         const auto state = stateOf(id);
-        return state == kStatePaused || state > kStateComplete;
+        return state == kStatePaused || state > kStateComplete || !missingFolder(m_items.value(id)).isEmpty();
     }));
     // a row fetched for an ed3k node (hoster proxy): read only, the whole menu greyed
     if (std::ranges::any_of(selection, [](const QTreeWidgetItem* r) { return r->data(ColName, kServedRole).toBool(); }))
@@ -2266,6 +2277,31 @@ void HosterPanel::updateBulkPackages()
         m_sortHold.hold();
     for (const qint64 id : std::exchange(m_bulkPackages, {}))
         updatePackage(id);
+}
+
+IpcMessage HosterPanel::addLinksRequest(const QList<QStringList>& files, const QString& package, qint64 packageId,
+                                        const QStringList& passwords, bool paused, const QString& destDir,
+                                        bool remember)
+{
+    QCborArray list;
+    QStringList firsts;
+    for (const QStringList& urls : files) {
+        if (urls.isEmpty())
+            continue;
+        list.append(QCborArray::fromStringList(urls));
+        firsts << urls.first();
+    }
+    IpcMessage req(IpcMsgType::AddHosterLinks);
+    req.append(firsts.join(QLatin1Char('\n')));
+    req.append(list);
+    req.append(package.trimmed());
+    req.append(packageId);
+    req.append(QCborArray::fromStringList(passwords));
+    req.append(QCborMap{});   // archive entries: all
+    req.append(paused);
+    req.append(destDir);   // empty: the remembered one
+    req.append(remember);
+    return req;
 }
 
 } // namespace eMule

@@ -243,6 +243,20 @@ void WebServer::addEd3kOperations()
         add(op);
     }
     {
+        Operation op = make("ed3k.nodes", Method::Get, "/api/v1/ed3k/nodes", "ed3k",
+                            "ed3k Kad routing table contacts",
+                            "One row per node: id, ip, port, family (4 or 6, the one dialled first), dual "
+                            "(known over both), cc, distance (hex), fails, checkInS (seconds to the next "
+                            "check) and agent (empty: not connected since the start).");
+        op.flags = ReadOnly | Paged;
+        op.handler = [this](const Call& c) {
+            if (!m_ed3kBackend || !m_ed3kBackend->available())
+                return ed3kUnavailable();
+            return pageOf(c, m_ed3kBackend->kadContacts().toJsonArray());
+        };
+        add(op);
+    }
+    {
         // no MCP tool: ties peers to ledger accounts
         Operation op = make("ed3k.creditPeers", Method::Get, "/api/v1/ed3k/credit-peers", "ed3k",
                             "Credit addresses of connected peers",
@@ -373,7 +387,8 @@ void WebServer::addHosterOperations()
                             "package; remaining: bytes left, remainingTime: seconds at the current speed "
                             "(-1 = unknown). \"needsUser\" waits for a captcha or password in the app. viaProxy: "
                             "downloaded through hoster proxies; unverified: complete, downloaded that way and not proven, "
-                            "so not shared; linkLooksPrivate: the link may carry a login or session.");
+                            "so not shared; linkLooksPrivate: the link may carry a login or session; "
+                            "missing: the folder of its files that is not available (disk unplugged), empty when there.");
         op.flags = ReadOnly | Paged;
         op.mcpTool = s("hoster_list");
         op.handler = [this](const Call& c) {

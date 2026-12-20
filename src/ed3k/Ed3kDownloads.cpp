@@ -46,7 +46,6 @@ enum class TargetKind : quint8 { None = 0, Incoming = 1, Absolute = 2 };
 /// a piece of the Have bitmap (Protocol.md §12.5): 4 MiB = 16 blocks
 constexpr std::size_t kPieceBlocks = 16;
 constexpr int kTickMs = 1000;
-constexpr int kHashWaitTicks = 5;         // without block values this long: shown as such
 constexpr std::size_t kRateSamples = 10;      // rate history: 10 ticks
 constexpr std::size_t kRateFastSamples = 4;   // newest 4 ticks once they hold kRateFastBytes: new peer shows in 5 s
 constexpr std::uint64_t kRateFastBytes = 4 * 256 * 1024;   // 4 blocks: fewer jump by a block per tick
@@ -134,6 +133,7 @@ void Ed3kDownloads::stop()
     closeAll();
     for (auto& [root, e] : m_entries) {
         e.info.rate = 0;
+        e.row.touch();
         // closeAll() dropped the answer: checked again at the next start
         e.prefixChecking = false;
         e.prefixWaiting = false;
@@ -270,14 +270,18 @@ std::expected<ffi::Root, QString> Ed3kDownloads::addLink(const QString& link, in
 bool Ed3kDownloads::pause(const ffi::Root& root)
 {
     Entry* e = entryOf(root);
-    if (!e || e->info.state != Ed3kDownloadInfo::State::Downloading)
+    // was: if (!e || e->info.state != Ed3kDownloadInfo::State::Downloading)
+    // held (disk unplugged): paused too, stays so once it is back
+    if (!e || (e->info.state != Ed3kDownloadInfo::State::Downloading && !e->held))
         return false;
+    e->held = false;
+    e->info.error.clear();
     webDetach(*e);
     stopDownload(root);
     e->info.state = Ed3kDownloadInfo::State::Paused;
     e->info.rate = 0;
     touch(*e);
-    markChanged();
+    markChanged(e);
     return true;
 }
 
@@ -292,9 +296,11 @@ bool Ed3kDownloads::resume(const ffi::Root& root)
         return false;
     e->info.state = Ed3kDownloadInfo::State::Downloading;
     e->info.error.clear();
+    e->held = false;
+    e->info.missing.clear();   // openEntry() looks
     openEntry(*e);
     touch(*e);
-    markChanged();
+    markChanged(e);
     pumpSession();
     return true;
 }
@@ -310,6 +316,8 @@ QString Ed3kDownloads::moveTo(const ffi::Root& root, const QString& dir, const Q
         return QStringLiteral("already moving");
     if (e->info.state == S::Complete || e->info.state == S::Verifying)
         return QStringLiteral("busy or complete");
+    if (!e->info.missing.isEmpty())
+        return QStringLiteral("folder not available: %1").arg(e->info.missing);
     if (target.isEmpty() || QDir::isRelativePath(target) || !QDir().mkpath(target))
         return QStringLiteral("cannot use %1").arg(dir);
 
@@ -338,7 +346,7 @@ QString Ed3kDownloads::moveTo(const ffi::Root& root, const QString& dir, const Q
         pause(root);
     e->moving = true;
     e->info.movePermille = 0;
-    markChanged();
+    markChanged(e);
     logInfo(QStringLiteral("moving \"%1\" to %2").arg(e->info.name, target));
     // blocks still queued for the part file: moved once they landed
     const std::weak_ptr<const bool> token = e->alive;
@@ -397,7 +405,7 @@ bool Ed3kDownloads::setPriority(const ffi::Root& root, int priority)
     // the turns at shared sources, the depth and the stream cap follow it
     priorityChanged(root);
     touch(*e);
-    markChanged();
+    markChanged(e);
     return true;
 }
 
@@ -409,7 +417,7 @@ bool Ed3kDownloads::setSourceLimit(const ffi::Root& root, int limit)
     e->info.maxSources = std::clamp(limit, 0, 65535);
     sourceLimitChanged(root);
     touch(*e);
-    markChanged();
+    markChanged(e);
     return true;
 }
 
@@ -428,7 +436,7 @@ bool Ed3kDownloads::setPreviewPrio(const ffi::Root& root, bool on)
         return false;
     e->info.previewPrio = on;
     touch(*e);
-    markChanged();
+    markChanged(e);
     return true;
 }
 
@@ -482,7 +490,7 @@ bool Ed3kDownloads::setCategory(const ffi::Root& root, int category)
         return false;
     e->info.category = std::max(0, category);
     touch(*e);
-    markChanged();
+    markChanged(e);
     return true;
 }
 
@@ -515,7 +523,7 @@ std::expected<void, QString> Ed3kDownloads::rename(const ffi::Root& root, const 
     }
     e->info.name = clean;
     touch(*e);
-    markChanged();
+    markChanged(e);
     return {};
 }
 
@@ -552,7 +560,7 @@ bool Ed3kDownloads::setOwner(const ffi::Root& root, const QString& owner)
     else
         sharePieces(*e);
     touch(*e);
-    markChanged();
+    markChanged(e);
     pumpSession();
     return true;
 }
@@ -575,6 +583,26 @@ std::vector<Ed3kDownloadInfo> Ed3kDownloads::list() const
         if (auto i = info(root))
             out.push_back(std::move(*i));
     return out;
+}
+
+void Ed3kDownloads::forEachRow(const std::function<void(const RowRef&)>& visit) const
+{
+    const std::set<ffi::Root> waiting = waitingRoots();   // once: waitingFor() walks all nodes
+    for (const auto& [root, e] : m_entries) {
+        const Download* d = downloadOf(root);
+        const bool busy = (d && (!d->streams.empty() || !d->outstanding.empty() || d->copying)) || waiting.contains(root)
+            || e.web.source != 0 || e.moving || e.completion || !e.writing.empty()
+            || e.info.state == Ed3kDownloadInfo::State::Verifying;
+        visit({e.info, e.row.value(), busy});
+    }
+}
+
+bool Ed3kDownloads::moveKey(const ffi::Root& root, ffi::KeyKind key)
+{
+    const bool moved = moveDownloadKey(root, key);
+    if (const Entry* e = entryOf(root))
+        markChanged(e);
+    return moved;
 }
 
 void Ed3kDownloads::forEachDownloading(const std::function<void(const ffi::Root&, const QString&, std::uint64_t)>& visit) const
@@ -860,7 +888,7 @@ void Ed3kDownloads::onDownloadHashes(const Download& d, const ffi::Bytes& blob)
 std::optional<Ed3kJoinBase::FileRead> Ed3kDownloads::sharedRead(const Shared& s, std::uint64_t offset, std::uint32_t len) const
 {
     const Entry* e = entryOfId(s.member);
-    if (!e || len == 0)
+    if (!e || len == 0 || !e->info.missing.isEmpty())
         return std::nullopt;
     if (e->info.state == Ed3kDownloadInfo::State::Complete)
         return FileRead{e->info.path, offset, len, qint64(e->info.size), -1};
@@ -967,10 +995,8 @@ void Ed3kDownloads::openEntry(Entry& e)
         return;
     }
     // disk unplugged: failed, the bitmap kept for when it is back (a new download makes it)
-    if ((e.info.done > 0 || e.wholeAt > 0) && tempFolderGone(e)) {
-        fail(e, QStringLiteral("temp folder not available: %1").arg(QFileInfo(e.info.partPath).absolutePath()));
+    if (holdIfStorageGone(e))
         return;
-    }
     // a part file gone since: what the bitmap says is not there any more
     if ((e.info.done > 0 || e.wholeAt > 0) && !QFile::exists(e.info.partPath)) {
         logWarning(QStringLiteral("part file of \"%1\" is gone: downloaded again").arg(e.info.name));
@@ -993,15 +1019,13 @@ void Ed3kDownloads::openEntry(Entry& e)
 
 void Ed3kDownloads::verify(Entry& e)
 {
-    if (e.info.size > 0 && tempFolderGone(e)) {
-        fail(e, QStringLiteral("temp folder not available: %1").arg(QFileInfo(e.info.partPath).absolutePath()));
+    if (e.info.size > 0 && holdIfStorageGone(e))
         return;
-    }
     e.info.state = Ed3kDownloadInfo::State::Verifying;
     e.info.rate = 0;
     webDetach(e);
     stopDownload(e.info.root);
-    markChanged();
+    markChanged(&e);
     const ffi::Root root = e.info.root;
     e.completion = std::make_shared<FileStep>();
     e.info.completionPermille = 0;
@@ -1034,7 +1058,8 @@ void Ed3kDownloads::verified(const ffi::Root& root, const std::optional<FileHash
     // a read failed (disk unplugged): no verdict, the blocks stay
     if (!hashed) {
         endCompletion(*e);
-        fail(*e, QStringLiteral("cannot read %1").arg(e->info.partPath));
+        if (!holdIfStorageGone(*e))
+            fail(*e, QStringLiteral("cannot read %1").arg(e->info.partPath));
         return;
     }
     if (hashed->root != root || hashed->size != e->info.size) {
@@ -1050,10 +1075,13 @@ void Ed3kDownloads::verified(const ffi::Root& root, const std::optional<FileHash
         e->info.state = Ed3kDownloadInfo::State::Downloading;
         openEntry(*e);
         touch(*e);
-        markChanged();
+        markChanged(e);
         pumpSession();
         return;
     }
+    // its folder on an unplugged disk: waits, never made anew below the mount point
+    if (e->info.targetPath.isEmpty() && holdIfStorageGone(*e, destDirOf(e->info)))
+        return;
     const QString target = targetOf(*e);
     if (renameOnVolume(e->info.partPath, target)) {
         delivered(*e, target, std::span{hashed->hashes});
@@ -1063,7 +1091,7 @@ void Ed3kDownloads::verified(const ffi::Root& root, const std::optional<FileHash
     e->info.copying = true;
     e->info.completionPermille = 0;
     e->completion->permille.store(0, std::memory_order_relaxed);
-    markChanged();
+    markChanged(e);
     auto hashes = std::make_shared<ffi::Bytes>(hashed->hashes);
     copyInBackground(e->info.partPath, target, e->completion,
                      [this, root, target, hashes, step = e->completion](bool ok) {
@@ -1076,7 +1104,8 @@ void Ed3kDownloads::verified(const ffi::Root& root, const std::optional<FileHash
         if (!ok) {
             const QString from = e->info.partPath;
             endCompletion(*e);
-            fail(*e, QStringLiteral("cannot move %1 to %2").arg(from, target));
+            if (!holdIfStorageGone(*e, QFileInfo(target).absolutePath()))
+                fail(*e, QStringLiteral("cannot move %1 to %2").arg(from, target));
             return;
         }
         delivered(*e, target, std::span{*hashes});
@@ -1094,7 +1123,7 @@ void Ed3kDownloads::delivered(Entry& e, const QString& path, std::span<const std
     shareComplete(e, hashes);
     saveNow();
     logInfo(QStringLiteral("\"%1\" complete: %2").arg(e.info.name, path));
-    markChanged();
+    markChanged(&e);
     const Ed3kDownloadInfo done = e.info;
     emit completed(root, path);
     if (m_completedHook)
@@ -1190,7 +1219,7 @@ bool Ed3kDownloads::storeBlock(Entry& e, std::uint64_t offset, std::span<const s
         return false;
     const QString path = e.info.partPath;
     // blocks already written: a gone folder is an unplugged disk, never made anew
-    // was: tempFolderGone(e) + mkpath per block here (a stat on the main thread)
+    // was: a stat of the folder + mkpath per block here, on the main thread
     const bool started = e.info.done > 0 || e.wholeAt > 0 || !e.writing.empty();
     if (!counted) {
         e.received += std::uint64_t(data.size());
@@ -1225,7 +1254,7 @@ void Ed3kDownloads::blockWritten(Entry& e, std::uint64_t index, std::uint64_t si
     e.have[std::size_t(index)] = true;
     e.info.done = std::min(e.info.size, e.info.done + size);
     emit progress(e.info.root, e.info.done);
-    markChanged();
+    markChanged(&e);
     touch(e);
     if (std::ranges::all_of(e.have, [](bool h) { return h; })) {
         if (e.info.state == Ed3kDownloadInfo::State::Downloading && m_started)
@@ -1239,9 +1268,7 @@ void Ed3kDownloads::blockWritten(Entry& e, std::uint64_t index, std::uint64_t si
 
 void Ed3kDownloads::failWrite(Entry& e, const QString& error)
 {
-    if (tempFolderGone(e))
-        fail(e, QStringLiteral("temp folder not available: %1").arg(QFileInfo(e.info.partPath).absolutePath()));
-    else
+    if (!holdIfStorageGone(e))
         fail(e, QStringLiteral("cannot write %1: %2").arg(e.info.partPath, error));
 }
 
@@ -1254,18 +1281,120 @@ void Ed3kDownloads::fail(Entry& e, const QString& error)
     e.info.error = error;
     e.info.rate = 0;
     touch(e);
-    markChanged();
+    markChanged(&e);
     emit failed(e.info.root, error);
 }
 
-void Ed3kDownloads::markChanged()
+bool Ed3kDownloads::holdIfStorageGone(Entry& e, const QString& dest)
+{
+    const QString part = QFileInfo(e.info.partPath).absolutePath();
+    // nothing written yet: its folder is made on use
+    const bool started = e.info.done > 0 || e.wholeAt > 0;
+    if (started ? !QFileInfo(part).isDir() : volumeMissing(part)) {
+        hold(e, part);
+        return true;
+    }
+    if (dest.isEmpty() || !volumeMissing(dest))
+        return false;
+    e.heldDest = dest;
+    hold(e, dest);
+    return true;
+}
+
+void Ed3kDownloads::hold(Entry& e, const QString& dir)
+{
+    // no failed(): a set would start its next files instead
+    if (e.info.missing != dir)
+        logWarning(QStringLiteral("\"%1\": files missing, folder not available: %2").arg(e.info.name, dir));
+    endCompletion(e);
+    webDetach(e);
+    stopDownload(e.info.root);
+    e.info.state = Ed3kDownloadInfo::State::Failed;
+    e.info.error = QStringLiteral("folder not available: %1").arg(dir);
+    e.info.missing = dir;
+    e.info.rate = 0;
+    e.held = true;
+    touch(e);
+    markChanged(&e);
+}
+
+QStringList Ed3kDownloads::storageOf(const Entry& e) const
+{
+    using S = Ed3kDownloadInfo::State;
+    if (e.moving || e.info.state == S::Verifying)
+        return {};
+    if (e.info.state == S::Complete) {
+        QStringList dirs{m_incomingDir};
+        if (e.info.category > 0 && m_categoryDir)
+            dirs << m_categoryDir(e.info.category);
+        return {storageOfFile(e.info.path, dirs)};
+    }
+    const QString part = QFileInfo(e.info.partPath).absolutePath();
+    QStringList needs{e.info.done > 0 || e.wholeAt > 0 ? part : storageVolume(part)};
+    if (e.held && !e.heldDest.isEmpty())
+        needs << storageVolume(e.heldDest);
+    return needs;
+}
+
+void Ed3kDownloads::checkStorage()
+{
+    if (m_storage.isLooking())
+        return;
+    QSet<QString> entries;
+    for (const auto& [root, e] : m_entries)
+        for (const QString& s : storageOf(e))
+            entries.insert(s);
+    m_storage.look(entries);
+}
+
+void Ed3kDownloads::storageChecked(const StorageAnswer& answer)
+{
+    using S = Ed3kDownloadInfo::State;
+    QStringList back;
+    std::vector<ffi::Root> goOn;
+    QSet<QString> shareAgain;
+    for (auto& [root, e] : m_entries) {
+        const QStringList needs = storageOf(e);
+        const auto missing = needs.isEmpty() ? std::nullopt : answer.missingOf(needs);
+        if (!missing || *missing == e.info.missing)
+            continue;
+        if (!missing->isEmpty()) {
+            if (e.info.state == S::Downloading) {
+                hold(e, *missing);
+                continue;
+            }
+            logWarning(QStringLiteral("\"%1\": files missing, folder not available: %2").arg(e.info.name, *missing));
+        } else {
+            if (!back.contains(e.info.missing))
+                back << e.info.missing;
+            if (e.held)
+                goOn.push_back(root);
+            else if (e.info.state == S::Complete && m_started && !e.sharedByList && !isShared(root))
+                shareAgain.insert(e.info.owner);   // not found at start, or dropped as gone
+        }
+        e.info.missing = *missing;
+        markChanged(&e);
+    }
+    if (back.isEmpty())
+        return;
+    logInfo(QStringLiteral("folder available again: %1").arg(back.join(QStringLiteral(", "))));
+    for (const auto& root : goOn)
+        (void)resume(root);
+    for (const QString& owner : std::as_const(shareAgain))
+        shareKeptOwner(owner);
+}
+
+void Ed3kDownloads::markChanged(const Entry* e)
 {
     m_changed = true;
+    if (e)
+        e->row.touch();
 }
 
 void Ed3kDownloads::touch(Entry& e)
 {
     e.metDirty = true;
+    e.row.touch();
     scheduleSave(e.info.owner);
 }
 
@@ -1303,31 +1432,33 @@ void Ed3kDownloads::onTick()
             e.rateSamples.clear();
         }
         // a moment without them is normal (HashRequest under way)
-        e.hashWaitTicks = lacksHashes(e) ? std::min(e.hashWaitTicks + 1, kHashWaitTicks) : 0;
-        if (const bool waiting = e.hashWaitTicks >= kHashWaitTicks; waiting != e.info.waitingHashes) {
+        e.hashWaitTicks = lacksHashes(e) ? std::min(e.hashWaitTicks + 1, m_hashWaitTicks) : 0;
+        if (const bool waiting = e.hashWaitTicks >= m_hashWaitTicks; waiting != e.info.waitingHashes) {
             e.info.waitingHashes = waiting;
-            m_changed = true;
+            markChanged(&e);
         }
         if (rate != e.info.rate) {
             e.info.rate = rate;
-            m_changed = true;
+            markChanged(&e);
         }
         if (e.moveProgress) {
             const int permille = e.moveProgress->load(std::memory_order_relaxed);
             if (permille != e.info.movePermille) {
                 e.info.movePermille = permille;
-                m_changed = true;
+                markChanged(&e);
             }
         }
         if (e.completion) {
             const int permille = e.completion->permille.load(std::memory_order_relaxed);
             if (permille != e.info.completionPermille) {
                 e.info.completionPermille = permille;
-                m_changed = true;
+                markChanged(&e);
             }
         }
     }
     webDrive();
+    if (m_storage.due())
+        checkStorage();
     if (!m_changed)
         return;
     m_changed = false;
@@ -1634,13 +1765,16 @@ void Ed3kDownloads::relocated(Entry& e, const QString& from, const QString& to, 
     if (!m_tempDirs.contains(dir))
         m_tempDirs.append(dir);
     logInfo(QStringLiteral("moved \"%1\" to %2").arg(e.info.name, dir));
-    markChanged();
+    markChanged(&e);
     if (std::exchange(e.resumeAfterMove, false))
         resume(e.info.root);
 }
 
 void Ed3kDownloads::writeMet(Entry& e)
 {
+    // unplugged: the writer would make the folder anew; written once it is back (metDirty)
+    if (!e.info.missing.isEmpty() && e.info.missing == QFileInfo(e.info.partPath).absolutePath())
+        return;
     // a target under the incoming dir stays relative (another machine has another one)
     TargetKind kind = TargetKind::None;
     QString target;
@@ -1806,11 +1940,6 @@ void Ed3kDownloads::probeMediaRate(Entry& e)
     });
 }
 
-bool Ed3kDownloads::tempFolderGone(const Entry& e)
-{
-    return !QFileInfo(QFileInfo(e.info.partPath).absolutePath()).isDir();
-}
-
 void Ed3kDownloads::relocatePartFile(Entry& entry, const QString& from, const QString& to, const QString& target)
 {
     const ffi::Root root = entry.info.root;
@@ -1829,7 +1958,7 @@ void Ed3kDownloads::relocatePartFile(Entry& entry, const QString& from, const QS
         e->info.movePermille = -1;
         if (!error.isEmpty()) {
             logWarning(QStringLiteral("cannot move \"%1\": %2").arg(e->info.name, error));
-            markChanged();
+            markChanged(e);
             if (std::exchange(e->resumeAfterMove, false))
                 resume(root);   // on where it was
             return;

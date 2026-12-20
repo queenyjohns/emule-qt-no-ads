@@ -41,10 +41,10 @@
   <Import Project="$(QtMsBuild)\qt_defaults.props" Condition="Exists('$(QtMsBuild)\qt_defaults.props')" />
   <Import Project="..\..\QtVersion.props" />
   <PropertyGroup Label="QtSettings" Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
-    <QtModules>core</QtModules>
+    <QtModules>core;gui;network</QtModules>
   </PropertyGroup>
   <PropertyGroup Label="QtSettings" Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
-    <QtModules>core</QtModules>
+    <QtModules>core;gui;network</QtModules>
   </PropertyGroup>
   <Target Name="QtMsBuildNotFound" BeforeTargets="CustomBuild;ClCompile" Condition="!Exists('$(QtMsBuild)\qt.targets') OR !Exists('$(QtMsBuild)\Qt.props')">
     <Message Importance="High" Text="QtMsBuild: could not locate qt.targets, qt.props; project may not build correctly." />
@@ -162,12 +162,14 @@
     <ClCompile Include="add\BtAddSource.cpp" />
     <ClCompile Include="add\BtWatchFolder.cpp" />
     <ClCompile Include="create\BtTorrentCreator.cpp" />
+    <ClCompile Include="session\BtDiskJobs.cpp" />
     <ClCompile Include="session\BtJoinDiskIo.cpp" />
     <ClCompile Include="session\BtLocateFiles.cpp" />
     <ClCompile Include="session\BtStorageCheck.cpp" />
     <ClCompile Include="session\BtPeerGate.cpp" />
     <ClCompile Include="session\BtUploadGuard.cpp" />
     <ClCompile Include="session\BtLeechRules.cpp" />
+    <ClCompile Include="session\BtListenSockets.cpp" />
     <ClCompile Include="session\BtSettingsMap.cpp" />
     <ClCompile Include="torrent\BtTorrentView.cpp" />
   </ItemGroup>
@@ -178,12 +180,14 @@
     <ClInclude Include="BtTypes.h" />
     <ClInclude Include="add\BtAddSource.h" />
     <ClInclude Include="add\BtWatchFolder.h" />
+    <ClInclude Include="session\BtDiskJobs.h" />
     <ClInclude Include="session\BtJoinDiskIo.h" />
     <ClInclude Include="session\BtLocateFiles.h" />
     <ClInclude Include="session\BtStorageCheck.h" />
     <ClInclude Include="session\BtPeerGate.h" />
     <ClInclude Include="session\BtUploadGuard.h" />
     <ClInclude Include="session\BtLeechRules.h" />
+    <ClInclude Include="session\BtListenSockets.h" />
     <ClInclude Include="session\BtSettingsMap.h" />
     <ClInclude Include="torrent\BtTorrentView.h" />
   </ItemGroup>

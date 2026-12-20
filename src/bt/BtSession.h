@@ -42,8 +42,21 @@ public:
     void start(const BtSettings& settings);
 
     /// Saves resume data of every torrent and the session state, then stops libtorrent.
-    /// Blocks for at most a few seconds. Idempotent.
+    /// Waits for libtorrent's disk jobs too: a slow network mount may hold it. Idempotent.
     void stop();
+    /// stop() without the wait for the disk jobs: waitStopped(), start() or the destructor
+    /// takes it. Keep this object until then.
+    void stopInBackground();
+    /// The disk jobs of the last stopInBackground() still run.
+    [[nodiscard]] bool isClosing() const;
+    void waitStopped();
+    /// waitStopped() for the end of the process: only for jobs that would lose data (writes,
+    /// moves, deletes), not for reads a slow mount holds. Logs what it waits for. false:
+    /// libtorrent's threads still run. The destructor leaves them alone then, and the caller
+    /// must end the process without static destructors (_Exit).
+    [[nodiscard]] bool waitForWrites();
+    /// libtorrent's open disk jobs as text for the log, also while closing; empty: none
+    [[nodiscard]] QString openDiskJobs() const;
 
     [[nodiscard]] bool isRunning() const;
     /// A torrent of the last run, still on its way in (async add at start): no row yet.
@@ -168,6 +181,9 @@ public:
     /// Peers per piece, bucketed (BtTorrentView::availabilityMap).
     [[nodiscard]] QByteArray availabilityMap(const QString& id) const;
     [[nodiscard]] BtStatus status() const;
+    /// The open listen sockets. The port can differ per address: libtorrent takes the next
+    /// one where the configured port is in use.
+    [[nodiscard]] QList<BtListenEndpoint> listenSockets() const;
 
     /// The disk I/O of the session, for an ed3k join (torrent.md §4); null while stopped.
     [[nodiscard]] BtJoinDiskIo* diskIo() const;

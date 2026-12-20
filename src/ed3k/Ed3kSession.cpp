@@ -221,6 +221,7 @@ bool Ed3kSession::start(const Ed3kSettings& settings)
     cfg.forceOpen6 = settings.forceOpen;
     cfg.smallNetS = settings.smallNetS;
     cfg.storeMiB = settings.storeMiB;
+    cfg.farEvict = settings.farEvict;
     // a named network is a test or rig of a few nodes: stores need 1 contact, not 10
     cfg.storeMinContacts = settings.storeMinContacts ? settings.storeMinContacts : (settings.network.isEmpty() ? 0u : 1u);
     // was: ToDo: one pref per optional extension (cfg.extOff), socket-modes.md "extensions"
@@ -395,6 +396,11 @@ std::uint16_t Ed3kSession::udpPort() const
     return m_engine ? m_port : 0;
 }
 
+QList<QHostAddress> Ed3kSession::boundAddresses() const
+{
+    return m_engine && m_socket ? m_socket->boundAddresses() : QList<QHostAddress>();
+}
+
 std::optional<ffi::NodeId> Ed3kSession::nodeId() const
 {
     if (!m_engine)
@@ -516,6 +522,15 @@ Ed3kTraffic Ed3kSession::traffic() const
         t.recvFile += s->recv_file;
     }
     return t;
+}
+
+void Ed3kSession::setStallTimeout(std::uint64_t secs)
+{
+    if (!m_engine)
+        return;
+    if (auto ok = m_engine->setStallTimeout(now(), secs); !ok)
+        logEd3kWarning(QStringLiteral("ed3k: stall timeout not set (error %1)").arg(errorName(ok.error())));
+    pump();
 }
 
 void Ed3kSession::setLimits(std::uint64_t upBytesPerSec, std::uint64_t downBytesPerSec)
@@ -1010,14 +1025,10 @@ void Ed3kSession::dispatch(ffi::Event& ev, ffi::KeyKind key)
     } else if (const auto* b = std::get_if<e::KadBootstrapped>(&ev)) {
         logEd3kKad(QStringLiteral("ed3k: Kad bootstrap (IPv%1): %2 contacts").arg(b->family).arg(b->contacts));
         emit statusChanged();
-    } else if (const auto* ks = std::get_if<e::KadStored>(&ev)) {
-        logEd3kKadDebug([&]() -> QString { return QStringLiteral("ed3k: Kad store %1 (%2): %3 nodes")
-                            .arg(argStr(ks->lookup), kindName(std::uint32_t(ks->kind)), argStr(ks->nodes)); });
-    } else if (std::get_if<e::SourcesPublished>(&ev)) {
-        // packmule logs the batch itself ("sources published <target>: N nodes, x of y along")
-    } else if (const auto* kp = std::get_if<e::KeywordsPublished>(&ev)) {
-        logEd3kKadDebug([&]() -> QString { return QStringLiteral("ed3k: keywords of %1 file(s) published: %2 stored, %3 full, %4 rejected, %5 unanswered")
-                            .arg(argStr(kp->files), argStr(kp->stored), argStr(kp->full), argStr(kp->rejected), argStr(kp->unanswered)); });
+    } else if (std::get_if<e::KadStored>(&ev) || std::get_if<e::SourcesPublished>(&ev)
+               || std::get_if<e::KeywordsPublished>(&ev)) {
+        // packmule logs these itself ("lookup N store … done", "sources published …",
+        // "keyword published …"): a line here only repeated it
     } else if (const auto* n = std::get_if<e::NatClass>(&ev)) {
         logEd3kDebug([&]() -> QString { return QStringLiteral("ed3k: IPv%1 class %2").arg(n->family).arg(n->natClass); });
         emit statusChanged();

@@ -36,6 +36,20 @@ IpFilterUpdater::IpFilterUpdater(IPFilter* filter, const QString& configDir, QOb
 {
 }
 
+HttpFileDownload::Options IpFilterUpdater::downloadOptions()
+{
+    // Most public lists ship compressed; the names are the ones MFC looks for inside
+    // an archive (srchybrid/PPgSecurity.cpp:246-250)
+    HttpFileDownload::Options opts;
+    opts.preferredNames = {QStringLiteral("ipfilter.dat"),
+                           QStringLiteral("guarding.p2p"),
+                           QStringLiteral("guardian.p2p")};
+    opts.timeoutMs = kTimeoutMs;
+    opts.maxBytes = IPFilter::maxListBytes();
+    opts.maxUnpackedBytes = opts.maxBytes;
+    return opts;
+}
+
 void IpFilterUpdater::checkSchedule()
 {
     if (isRunning() || !automatic() || backingOff())
@@ -68,13 +82,7 @@ void IpFilterUpdater::run(const QString& source, bool conditional, bool keepNewe
         return;
     }
 
-    // Most public lists ship compressed; the names are the ones MFC looks for inside
-    // an archive (srchybrid/PPgSecurity.cpp:246-250)
-    HttpFileDownload::Options opts;
-    opts.preferredNames = {QStringLiteral("ipfilter.dat"),
-                           QStringLiteral("guarding.p2p"),
-                           QStringLiteral("guardian.p2p")};
-    opts.timeoutMs = kTimeoutMs;
+    HttpFileDownload::Options opts = downloadOptions();
     // Only skip the download while the list it would replace is on disk (or queued)
     if (conditional && hasList())
         opts.validators = thePrefs.downloadValidators(validatorKey(), source);
@@ -171,7 +179,7 @@ QString IpFilterUpdater::listPath() const
 QString IpFilterUpdater::listUrl() const { return thePrefs.ipFilterUpdateUrl(); }
 QString IpFilterUpdater::validatorKey() const { return QString::fromLatin1(kValidatorKey); }
 QString IpFilterUpdater::label() const { return QStringLiteral("IP filter"); }
-bool IpFilterUpdater::automatic() const { return thePrefs.ipFilterAutoUpdate(); }
+bool IpFilterUpdater::automatic() const { return thePrefs.ipFilterEnabled() && thePrefs.ipFilterAutoUpdate(); }
 qint64 IpFilterUpdater::intervalSecs() const { return qint64(std::max(1, thePrefs.ipFilterUpdateDays())) * kDaySecs; }
 qint64 IpFilterUpdater::lastUpdate() const { return thePrefs.ipFilterLastUpdate(); }
 void IpFilterUpdater::setLastUpdate(qint64 secs) { thePrefs.setIpFilterLastUpdate(secs); }

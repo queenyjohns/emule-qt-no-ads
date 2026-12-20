@@ -11,6 +11,8 @@
 #include "kademlia/Kademlia.h"
 #include "net/Address.h"
 #include "utils/EntityList.h"
+#include "utils/RowSerial.h"
+#include "utils/StorageWatch.h"
 #include "utils/Types.h"
 
 #include <QElapsedTimer>
@@ -139,6 +141,11 @@ public:
     [[nodiscard]] bool isFileExisting(const uint8* hash, bool logWarnings = false) const;
     /// The user's downloads; hidden candidates (PartFile::isCandidate) left out.
     [[nodiscard]] const std::vector<PartFile*>& files() const;
+    /// Hashes that left files() after serial @p since (RowSerial); nullopt: not known that far
+    /// back, the whole list is needed.
+    [[nodiscard]] std::optional<std::vector<std::array<uint8, 16>>> removedSince(uint64 since) const;
+    /// Anything about any row may have changed (preferences): removedSince() knows nothing older.
+    void resyncRows();
 
     // -- Hidden candidates (Ed3kCandidates) -------------------------------------
 
@@ -291,6 +298,11 @@ public:
     /// After an add: at most once a second.
     void checkDiskspaceTimed();
 
+    /// Are the folders of the files there (disk unplugged)? Looked up on a worker; process()
+    /// asks every 30 s. Sets PartFile::missingFolder.
+    void checkStorage();
+    void setStorageCheckMsForTests(qint64 ms) { m_storage.setIntervalForTests(ms); }
+
     // -- Category management --------------------------------------------------
     //
     // A download's category is an index into Preferences::categories(), so
@@ -399,6 +411,11 @@ signals:
     void candidateRemoved(const QByteArray& md4);
 
 private:
+    /// Downloads whose .part is gone: their .met is renamed *.orphan once, so the error
+    /// does not repeat every start. Only where another download of the same folder
+    /// loaded: a folder on an absent drive is left alone.
+    void retireMissingDataMets();
+
     /// Filters both source-add paths share: stopped download, obfuscation compatibility,
     /// a usable High ID, the IP filter and the global dead list.
     [[nodiscard]] bool sourceFiltersPass(PartFile* file, UpDownClient* source,
@@ -411,6 +428,11 @@ private:
     bool addSourceAndConnect(PartFile* file, UpDownClient* client);
 
     static inline bool m_verifySourceIndex = false;
+
+    void storageChecked(const StorageAnswer& answer);
+    /// Where finished files go: the incoming dir and the categories' own.
+    [[nodiscard]] static QStringList finishedDirs();
+    StorageWatch m_storage{this, [this](const StorageAnswer& a) { storageChecked(a); }};
 
     /// When the volume was last measured, for checkDiskspaceTimed().
     QElapsedTimer m_diskCheckClock;
@@ -508,6 +530,10 @@ private:
     mutable std::vector<PartFile*> m_visible;
     mutable bool m_visibleDirty = true;
     int m_candidates = 0;
+    /// removedSince(): serial and hash, oldest first; complete after serial m_removedFrom
+    std::deque<std::pair<uint64, std::array<uint8, 16>>> m_removed;
+    uint64 m_removedFrom = RowSerial::next();
+    static constexpr std::size_t kMaxRemoved = 4096;
 
     HostResolver* m_hostResolver = nullptr;   // created on first hostname source
     SharedFileList* m_sharedFileList = nullptr;
@@ -546,6 +572,8 @@ private:
     // arrives after the pass moved on still counts.
     struct UdpSourceRequest { Address server; uint64 tick = 0; };
     std::vector<UdpSourceRequest> m_udpSourceRequests;
+    /// .met paths and names of downloads whose .part was missing at load (retireMissingDataMets)
+    std::vector<std::pair<QString, QString>> m_missingDataMets;
     [[nodiscard]] bool wasAskedForUdpSources(const Address& server) const;
 };
 

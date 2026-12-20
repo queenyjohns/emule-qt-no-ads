@@ -489,6 +489,9 @@
     <ClCompile Include="utils\AtomicFile.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="utils\CoreConnectScript.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="utils\OwnerOnly.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -501,6 +504,9 @@
     <ClCompile Include="utils\DiskPool.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="utils\StorageWatch.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="utils\BlockFileWriter.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -511,6 +517,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="utils\StallWatchdog.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="utils\BuildId.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="utils\FileDate.cpp">
@@ -619,12 +628,6 @@
       <Filter>Generated Files</Filter>
     </ClCompile>
     <ClCompile Include="GeneratedFiles\enodemeta_proto\api.qpb.cpp">
-      <Filter>Generated Files</Filter>
-    </ClCompile>
-    <ClCompile Include="GeneratedFiles\enodemeta_proto\meta_qtprotoreg.cpp">
-      <Filter>Generated Files</Filter>
-    </ClCompile>
-    <ClCompile Include="GeneratedFiles\enodemeta_proto\api_qtprotoreg.cpp">
       <Filter>Generated Files</Filter>
     </ClCompile>
     <ClCompile Include="search\MetaSearchRequest.cpp">
@@ -799,6 +802,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="webserver\WebServerTorrents.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="webserver\WebServerBridge.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="webserver\WebServerUi.cpp">
@@ -1433,6 +1439,9 @@
     <ClInclude Include="utils\MediaSniff.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="utils\CoreConnectScript.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="utils\OwnerOnly.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -1446,6 +1455,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="utils\DiskPool.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="utils\StorageWatch.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="utils\PrefetchFileDevice.h">
@@ -1464,6 +1476,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="utils\StallWatchdog.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="utils\BuildId.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="utils\FileDate.h">
@@ -1731,6 +1746,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="net\ThrottledSocket.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="utils\RowSerial.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="utils\TimeUtils.h">

@@ -51,6 +51,8 @@
 
 #include "Ed3kJoinBase.h"
 #include "files/DownloadHistory.h"
+#include "utils/RowSerial.h"
+#include "utils/StorageWatch.h"
 
 #include <QDateTime>
 #include <QDeadlineTimer>
@@ -118,6 +120,8 @@ struct Ed3kDownloadInfo {
     qint64 addedOn = 0;            ///< s since the epoch
     qint64 completedOn = 0;
     QString error{};               ///< Failed: why (not localized: a log line)
+    /// The folder of its files that is not available (disk unplugged); empty: there. Not saved.
+    QString missing{};
     std::vector<bool> blocks{};    ///< per 256 KiB block: held (verified)
     std::vector<bool> pending{};   ///< per block: asked for, not here yet; empty: not running
     /// HTTP source read whole: bytes [0, unchecked) on disk, root checked at the end (not in done/blocks)
@@ -240,6 +244,15 @@ public:
     void clearCompleted();
 
     [[nodiscard]] std::vector<Ed3kDownloadInfo> list() const;
+    /// One row for a list that sends only what changed.
+    struct RowRef {
+        const Ed3kDownloadInfo& info;   ///< as kept: no blocks, sources or HTTP bytes (info() has them)
+        std::uint64_t serial = 0;       ///< raised by every change of the row
+        bool busy = false;              ///< sources, a move, a hash: it changes without a new serial
+    };
+    void forEachRow(const std::function<void(const RowRef&)>& visit) const;
+    /// Seconds without block values until a row shows waitingHashes. Tests shorten it.
+    void setHashWait(int seconds) { m_hashWaitTicks = std::max(1, seconds); }
     /// The Downloading ones by root, name and size: no row made (list() for a frequent caller).
     void forEachDownloading(const std::function<void(const ::ed3k::Root&, const QString&, std::uint64_t)>& visit) const;
     /// Ed3kDownloadInfo::sources alone; nullopt: not in the list.
@@ -266,7 +279,7 @@ public:
     /// The key @p root is downloaded or shared under (hops.md §1, shown to the user).
     [[nodiscard]] ::ed3k::KeyKind keyOfRoot(const ::ed3k::Root& root) const { return keyOf(root); }
     /// Moves a running download to @p key (the user was asked). false: none running, same key.
-    bool moveKey(const ::ed3k::Root& root, ::ed3k::KeyKind key) { return moveDownloadKey(root, key); }
+    bool moveKey(const ::ed3k::Root& root, ::ed3k::KeyKind key);
 
     // -- bytes from elsewhere (Ed3kCandidates) -----------------------------------
 
@@ -288,6 +301,7 @@ public:
 
     // -- tests -----------------------------------------------------------------
 
+    void setStorageCheckMsForTests(qint64 ms) { m_storage.setIntervalForTests(ms); }
     /// A source by hand (tests switch Kad searches off).
     void addSourceTo(const ::ed3k::Root& root, const ::ed3k::Source& source) { addSource(root, source); }
     [[nodiscard]] QString statePath() const;
@@ -363,6 +377,9 @@ private:
         bool moving = false;             ///< moveTo() runs
         std::shared_ptr<std::atomic<int>> moveProgress;   ///< moveTo()'s copy, 0-1000
         bool resumeAfterMove = false;
+        /// Failed only because info.missing is: goes on by itself once it is back
+        bool held = false;
+        QString heldDest;                ///< held: the folder it was to complete into (else its part file's)
         std::optional<std::uint64_t> focus;   ///< playFrom(): first byte fetched first
         std::uint64_t focusLength = 0;
         bool focusPlayer = false;             ///< playFrom(), not a listing (fetchFirst)
@@ -383,6 +400,7 @@ private:
         bool prefixWaiting = false;        ///< webCheckPrefix() waits for queued writes
         /// this entry, not a later one of the same root (a write landing after a cancel)
         std::shared_ptr<const bool> alive = std::make_shared<const bool>(true);
+        RowSerial row;                     ///< last change the list shows
     };
 
     Entry* entryOf(const ::ed3k::Root& root);
@@ -410,8 +428,15 @@ private:
     /// The 4 MiB pieces held while it runs (with block values).
     void sharePieces(Entry& e);
     void fail(Entry& e, const QString& error);
-    /// the part file's folder gone (temp on an unplugged disk)
-    [[nodiscard]] static bool tempFolderGone(const Entry& e);
+    /// Stats now: its part file's folder or the volume of @p dest not available: held, true.
+    bool holdIfStorageGone(Entry& e, const QString& dest = {});
+    /// Stopped (Failed) until @p dir is back.
+    void hold(Entry& e, const QString& dir);
+    /// What @p e needs on disk (StorageWatch entries); none while verifying or moving.
+    [[nodiscard]] QStringList storageOf(const Entry& e) const;
+    /// Are those folders there? On a worker, then storageChecked().
+    void checkStorage();
+    void storageChecked(const StorageAnswer& answer);
     /// A verified block into the part file; false: not taken. @p counted: its bytes went to
     /// the rate already (an HTTP source's, onHttpSourceBytes).
     bool storeBlock(Entry& e, std::uint64_t offset, std::span<const std::byte> data, bool counted = false);
@@ -448,7 +473,8 @@ private:
     void webCheckPrefix(Entry& e);
     void webPrefixChecked(const ffi::Root& root, std::uint64_t upTo, const std::optional<HashCheckpoint>& cp);
     Entry* entryOfWebSource(std::uint64_t source);
-    void markChanged();
+    /// The list changed; @p e: that row (none: rows came or went).
+    void markChanged(const Entry* e = nullptr);
     /// The blocks of @p length from @p at before all else, for PartFile::kStreamFocusMs.
     void setFocus(Entry& e, std::uint64_t at, std::uint64_t length, bool player);
     /// The media rate of a played download from its container header (file size / length),
@@ -506,7 +532,9 @@ private:
     AnonAddedHook m_anonAdded;
     std::function<QString(int)> m_categoryDir;
     QTimer m_tick;
+    StorageWatch m_storage{this, [this](const StorageAnswer& a) { storageChecked(a); }};
     bool m_changed = false;
+    int m_hashWaitTicks = 5;                  ///< ticks of 1 s (setHashWait)
     bool m_anonWebAllowed = false;   ///< last webDrive: anonymous HTTP sources allowed
 };
 

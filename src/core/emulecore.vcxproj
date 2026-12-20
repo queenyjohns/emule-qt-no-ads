@@ -332,14 +332,17 @@
     <ClCompile Include="files\PartFileWriteThread.cpp" />
     <ClCompile Include="files\SourceIndex.cpp" />
     <ClCompile Include="utils\AtomicFile.cpp" />
+    <ClCompile Include="utils\CoreConnectScript.cpp" />
     <ClCompile Include="utils\OwnerOnly.cpp" />
     <ClCompile Include="utils\SystemMemory.cpp" />
     <ClCompile Include="utils\BackgroundFileWriter.cpp" />
     <ClCompile Include="utils\BlockFileWriter.cpp" />
     <ClCompile Include="utils\DiskLoadLimiter.cpp" />
     <ClCompile Include="utils\DiskPool.cpp" />
+    <ClCompile Include="utils\StorageWatch.cpp" />
     <ClCompile Include="utils\ReadOnceHint.cpp" />
     <ClCompile Include="utils\StallWatchdog.cpp" />
+    <ClCompile Include="utils\BuildId.cpp" />
     <ClCompile Include="utils\FileDate.cpp" />
     <ClCompile Include="utils\CommandLine.cpp" />
     <ClCompile Include="utils\FileRelocate.cpp" />
@@ -374,21 +377,14 @@
     <ClCompile Include="enodemeta\MetaHash.cpp" />
     <ClCompile Include="enodemeta\MetaIdentity.cpp" />
     <ClCompile Include="enodemeta\WebLinks.cpp" />
+    <!-- the type registration in the same obj: one of its own is dropped from emulecore.lib by the linker -->
     <ClCompile Include="GeneratedFiles\enodemeta_proto\meta.qpb.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
-      <ForcedIncludeFiles></ForcedIncludeFiles>
+      <ForcedIncludeFiles>GeneratedFiles\enodemeta_proto\meta_qtprotoreg.cpp</ForcedIncludeFiles>
     </ClCompile>
     <ClCompile Include="GeneratedFiles\enodemeta_proto\api.qpb.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
-      <ForcedIncludeFiles></ForcedIncludeFiles>
-    </ClCompile>
-    <ClCompile Include="GeneratedFiles\enodemeta_proto\meta_qtprotoreg.cpp">
-      <PrecompiledHeader>NotUsing</PrecompiledHeader>
-      <ForcedIncludeFiles></ForcedIncludeFiles>
-    </ClCompile>
-    <ClCompile Include="GeneratedFiles\enodemeta_proto\api_qtprotoreg.cpp">
-      <PrecompiledHeader>NotUsing</PrecompiledHeader>
-      <ForcedIncludeFiles></ForcedIncludeFiles>
+      <ForcedIncludeFiles>GeneratedFiles\enodemeta_proto\api_qtprotoreg.cpp</ForcedIncludeFiles>
     </ClCompile>
     <ClCompile Include="server\Server.cpp" />
     <ClCompile Include="server\ServerConnect.cpp" />
@@ -452,6 +448,7 @@
     <ClCompile Include="webserver\WebServerApi.cpp" />
     <ClCompile Include="webserver\WebServerMcp.cpp" />
     <ClCompile Include="webserver\WebServerTorrents.cpp" />
+    <ClCompile Include="webserver\WebServerBridge.cpp" />
     <ClCompile Include="webserver\WebServerUi.cpp" />
     <ClCompile Include="webserver\WebServerEd3k.cpp" />
     <ClCompile Include="webserver\WebServerIndexer.cpp" />
@@ -690,6 +687,7 @@
     <QtMoc Include="files\PartFileWriteThread.h" />
     <ClInclude Include="utils\AtomicFile.h" />
     <ClInclude Include="utils\MediaSniff.h" />
+    <ClInclude Include="utils\CoreConnectScript.h" />
     <ClInclude Include="utils\OwnerOnly.h" />
     <ClInclude Include="utils\SystemMemory.h" />
     <ClInclude Include="utils\BackgroundFileWriter.h" />
@@ -699,6 +697,7 @@
     <ClInclude Include="utils\DiskLoadLimiter.h" />
     <ClInclude Include="utils\ReadOnceHint.h" />
     <ClInclude Include="utils\StallWatchdog.h" />
+    <ClInclude Include="utils\BuildId.h" />
     <ClInclude Include="utils\FileDate.h" />
     <ClInclude Include="utils\CommandLine.h" />
     <ClInclude Include="utils\FileRelocate.h" />
@@ -709,6 +708,7 @@
     <ClInclude Include="utils\CandidateName.h" />
     <ClInclude Include="utils\PathUtils.h" />
     <ClInclude Include="utils\DiskPool.h" />
+    <ClInclude Include="utils\StorageWatch.h" />
     <ClInclude Include="utils\PrefetchFileDevice.h" />
     <ClInclude Include="utils\SafeRemove.h" />
     <ClInclude Include="utils\FileTypeFilter.h" />
@@ -789,6 +789,7 @@
     <ClInclude Include="protocol\Tag.h" />
     <ClInclude Include="utils\ThreadUtils.h" />
     <ClInclude Include="net\ThrottledSocket.h" />
+    <ClInclude Include="utils\RowSerial.h" />
     <ClInclude Include="utils\TimeUtils.h" />
     <ClInclude Include="utils\Types.h" />
     <QtMoc Include="net\UDPSocket.h" />

@@ -54,6 +54,11 @@ signals:
     void countChanged(int packages, int crawling);
 
 private:
+    /// The GrabLinks request of grab().
+    [[nodiscard]] static Ipc::IpcMessage grabRequest(const QString& text, const QString& source, bool deep,
+                                                     const QString& package, const QStringList& passwords,
+                                                     bool clipboard, bool paused, const QString& destDir,
+                                                     bool remember);
     void refresh();
     void apply(const QCborMap& m, bool all);
     void upsertPackage(const QCborMap& p);
@@ -74,6 +79,8 @@ private:
     void confirm(const QList<qint64>& packageIds, const QList<qint64>& linkIds);
     void renamePackage();
     void setPasswords();
+    /// Asks for the folder the selection downloads to.
+    void setDownloadDir();
     void mergeSelection();
     void removeSelection();
     void cleanup(const QString& mode);

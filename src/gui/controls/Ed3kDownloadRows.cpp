@@ -36,12 +36,15 @@ DownloadRow ed3kDownloadRow(const QCborMap& m)
     row.category = m.value(QStringLiteral("category")).toInteger();
     row.addedOn = m.value(QStringLiteral("addedOn")).toInteger();
     row.ed3kPath = m.value(QStringLiteral("path")).toString();
+    row.missing = m.value(QStringLiteral("missing")).toString();
     row.ed3kKey = m.value(QStringLiteral("key")).toString();   // batch 15, hops.md §1
     row.ed3kWebDropped = int(m.value(QStringLiteral("webDropped")).toInteger());
     row.ed3kWaitingHashes = m.value(QStringLiteral("waitingHashes")).toBool();
     row.ed3kNetwork = m.value(QStringLiteral("network")).toString();   // single transfer mode
-    if (row.isFolder())
+    if (row.isFolder()) {
         row.folderFiles = int(m.value(QStringLiteral("files")).toInteger());
+        row.folderList = int(m.value(QStringLiteral("listState")).toInteger());
+    }
     row.folderHash = m.value(QStringLiteral("set")).toString();   // a member of an ed3k folder
     row.folderPath = m.value(QStringLiteral("setPath")).toString();
     row.ed3kJoined = m.value(QStringLiteral("joined")).toBool(true);
@@ -125,7 +128,9 @@ DownloadRow ed3kDownloadRow(const QCborMap& m)
 std::vector<DownloadRow> ed3kDownloadRows(const QCborMap& list)
 {
     std::vector<DownloadRow> rows;
-    for (const auto& v : list.value(QStringLiteral("downloads")).toArray())
+    // "rows": a reply with the changes only
+    const QCborValue whole = list.value(QStringLiteral("downloads"));
+    for (const auto& v : (whole.isArray() ? whole : list.value(QStringLiteral("rows"))).toArray())
         rows.push_back(ed3kDownloadRow(v.toMap()));
     return rows;
 }

@@ -267,7 +267,9 @@ and no file). Running crawls are not saved; a check running at exit loads as unk
   the file name: archive volumes of one set share one (`.partN.rar`, `.rNN`/`.zNN`, `.7z.001`,
   `.NNN`), else the name without extension. Same name (any case) = same package; passwords merge.
   A link without a name (crawler gave none) moves to its name's package once checked.
-- Edits: rename package, set passwords (replace), enable/disable links (check box), merge into a new
+- Edits: rename package, set passwords (replace), *Download to...* (`setDestDir`: a package, or single
+  files: these, with the other volumes of their archives, go to a package of the same name with that
+  folder), enable/disable links (check box), merge into a new
   package, split by hoster (`<name> (<host>)`), remove links/packages, remove offline / disabled /
   dupes, check again, stop crawling, clear (`all`).
 - Start (`confirm`): per package the enabled links that are not offline (unless asked) and not dupes
@@ -279,7 +281,7 @@ and no file). Running crawls are not saved; a check running at exit loads as unk
   removed ids, crawling count; `all` = whole list). Status map `hoster`: `clipboard`,
   `linkGrabber`, `grabAll`, `deepCrawl`; a change of the three switches pushes the status.
 - GUI: `LinkGrabberPanel` (tab of `HosterPanel`): package rows *name (n)* with size, hosters and
-  online/offline counts, link rows with check box, size, hoster, status dot, URL. Enter = start
+  online/offline counts, link rows with check box, size, hoster, status dot, URL; *Download folder* column (hidden by default). Enter = start
   selection, Del, F2 = rename, Ctrl+C/V; *Start All*, *Clear*.
 
 Deep crawl (*Add Links › Deep crawl*): the sidecar's `expand` with `deep: true` runs
@@ -309,6 +311,14 @@ lacks it, so the GUI hides the box: `Ed3kResolver::canDeepCrawl`).
 - `deleteArchives` on: the set's volumes go after a good unpack; off: they stay in Temp.
 - Extraction switched off: waiting and failed archives move to incoming as they are.
 - An interrupted unpack (`Unpacking` in items.json) runs again at the next start.
+- Disk unplugged (`Item::missing` = the folder not available, IPC `missing`, not saved): looked up
+  at start and every 30 s on a worker, one stat per folder (`checkStorage`). The GUI shows *Files
+  missing* instead of 100 %; waiting archives are not given up, removed items keep their links.
+  Back: temp dirs scanned again, failed unfinished items begin again, unpacks go on. A single file
+  moved away while its folder is there is not "missing".
+- Hoster uploads with the source or staging disk unplugged (`UploadJob::missing`): the job waits and
+  goes on by itself, not failed or packed again. Links of a finished job are withdrawn only when the
+  file left the share with its disk there, seen twice in a row.
 - Sharing: every file that lands in incoming goes through `setPublishedHook` → daemon
   `addFileInSharedLocation`, else `addSingleSharedFile`. Incoming is always shared with its
   subfolders (#124, no setting since #163), so a package subfolder is shared with incoming.

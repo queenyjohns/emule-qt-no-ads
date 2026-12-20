@@ -20,6 +20,7 @@
 #include <QCborArray>
 #include <QCborMap>
 #include <QJsonObject>
+#include <QDir>
 #include <QFileInfo>
 #include <QHash>
 #include <QElapsedTimer>
@@ -89,7 +90,8 @@ QCborMap itemToCbor(const ed3k::Ed3kHosterJoin::Item& it)
                     {QStringLiteral("mirrors"), qint64(it.mirrors.size())},
                     {QStringLiteral("packageId"), qint64(it.packageId)},
                     {QStringLiteral("package"), it.package},
-                    {QStringLiteral("movePermille"), it.movePermille}};
+                    {QStringLiteral("movePermille"), it.movePermille},
+                    {QStringLiteral("missing"), it.missing}};
 }
 
 QCborArray linksToCbor(const QList<ed3k::ResolverLink>& links)
@@ -211,14 +213,22 @@ QCborValue grabberRequest(const IpcMessage& msg, QString* error)
         const quint64 token = g.grab(msg.fieldString(0), msg.fieldString(1), msg.field(2).toBool(), msg.fieldString(3),
                                      pw, ask ? ed3k::Ed3kLinkGrabber::Mode::Ask : ed3k::Ed3kLinkGrabber::Mode::List,
                                      msg.field(6).toBool(), msg.field(7).toBool(),
-                                     addDir(msg.fieldString(8), msg.field(9).toBool(), true));
+                                     addDir(msg.fieldString(8), msg.field(9).toBool(), true), error);
         if (token == 0) {
-            *error = QStringLiteral("no new links");
+            if (error->isEmpty())
+                *error = QStringLiteral("no new links");
             return {};
         }
         return QCborMap{{QStringLiteral("token"), qint64(token)}};
     }
     case IpcMsgType::EditGrabberPackages: {
+        if (const QString dir = msg.fieldString(3); !dir.isEmpty()) {
+            if (!QDir::isAbsolutePath(dir.trimmed()))
+                *error = QStringLiteral("the download folder needs its full path");
+            else if (!g.setDestDir(idsOf(msg.field(0)), idsOf(msg.field(4)), dir))
+                *error = QStringLiteral("no such package");
+            return QCborValue{};
+        }
         std::optional<QStringList> pw;
         if (msg.field(2).isArray()) {
             pw = QStringList{};
@@ -628,6 +638,10 @@ SingleTransfer::Job jobOf(const ed3k::Ed3kHosterJoin::Item& item)
     case H::NoResolver:
     case H::Failed: j.state = S::Error; break;
     default: break;
+    }
+    if (!item.missing.isEmpty()) {
+        j.state = S::Error;
+        j.error = QStringLiteral("folder not available: %1").arg(item.missing);
     }
     return j;
 }

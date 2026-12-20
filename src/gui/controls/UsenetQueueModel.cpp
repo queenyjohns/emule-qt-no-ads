@@ -10,6 +10,8 @@
 #include "utils/RatingIcons.h"
 #include "utils/StringUtils.h"
 
+#include <QDir>
+#include <QSet>
 #include <QCborArray>
 #include <QFont>
 #include <QHash>
@@ -86,6 +88,7 @@ UsenetItemRow usenetRowFromCbor(const QCborMap& m)
     r.postDetail = m.value(QStringLiteral("postDetail")).toString();
     r.stalledReason = m.value(QStringLiteral("stalledReason")).toString();
     r.movePermille = int(m.value(QStringLiteral("movePermille")).toInteger(-1));
+    r.missing = m.value(QStringLiteral("missing")).toString();
     // -1 is the daemon's "not assessed", and the default here has to agree with
     // it: an older daemon sends no key at all, and 0 would render as 0% health.
     r.healthPercent = int(m.value(QStringLiteral("healthPercent")).toInteger(-1));
@@ -350,6 +353,21 @@ QVariant UsenetQueueModel::data(const QModelIndex& index, int role) const
         const UsenetItemRow& owner = m_items[size_t(parentRow)];
         const bool ownerActive = owner.status == UsenetRowStatus::Downloading
                                  || owner.status == UsenetRowStatus::Queued;
+        // its disk unplugged: nothing of it is there
+        const bool gone = !owner.missing.isEmpty() && !f.skipped;
+        if (gone && index.column() == ColProgress) {
+            switch (role) {
+            case kUsenetBarRole:         return QByteArray(1, char(kUsenetBarMissing));
+            case kUsenetBarPercentRole:  return 0;
+            case kUsenetBarCompleteRole: return false;
+            case Qt::DisplayRole:
+            case Qt::ToolTipRole:        return QStringLiteral("0%");
+            case Qt::UserRole:           return 0;
+            default:                     break;
+            }
+        }
+        if (gone && index.column() == ColStatus && role == Qt::DisplayRole)
+            return tr("Files missing");
 
         if (index.column() == ColProgress) {
             switch (role) {
@@ -418,6 +436,25 @@ QVariant UsenetQueueModel::data(const QModelIndex& index, int role) const
     if (index.row() < 0 || index.row() >= int(m_items.size()))
         return {};
     const UsenetItemRow& it = m_items[size_t(index.row())];
+
+    // complete, its disk unplugged: shown as the error it is, not as 100 %
+    if (!it.missing.isEmpty()) {
+        if (index.column() == ColProgress) {
+            switch (role) {
+            case kUsenetBarRole:         return QByteArray(1, char(kUsenetBarMissing));
+            case kUsenetBarPercentRole:  return 0.0;
+            case kUsenetBarCompleteRole: return false;
+            case Qt::DisplayRole:
+            case Qt::ToolTipRole:        return QStringLiteral("%1%").arg(formatPercent(0.0));
+            case Qt::UserRole:           return 0.0;
+            default:                     break;
+            }
+        }
+        if (index.column() == ColStatus && role == Qt::DisplayRole)
+            return tr("Files missing: %1 is not available").arg(QDir::toNativeSeparators(it.missing));
+        if (index.column() == ColStatus && role == Qt::UserRole)
+            return usenetStatusRank(int(UsenetRowStatus::Failed));
+    }
 
     if (index.column() == ColProgress) {
         switch (role) {
@@ -587,7 +624,7 @@ QVariant UsenetQueueModel::data(const QModelIndex& index, int role) const
         return {};
 
     case Qt::ForegroundRole:
-        if (it.status == UsenetRowStatus::Failed)
+        if (it.status == UsenetRowStatus::Failed || !it.missing.isEmpty())
             return QVariant::fromValue(themed(QColor(0xCC, 0x00, 0x00), QColor(0xFF, 0x6B, 0x6B)));
         if (it.status == UsenetRowStatus::Paused)
             return QVariant::fromValue(QColor(0x88, 0x88, 0x88));
@@ -615,6 +652,8 @@ QVariant UsenetQueueModel::data(const QModelIndex& index, int role) const
             case UsenetRowStatus::Failed:      facts.state = CategoryRowFacts::Erroneous; break;
             default: break;
             }
+            if (!it.missing.isEmpty())
+                facts.state = CategoryRowFacts::Erroneous;
             return QVariant::fromValue(facts);
         }
         return {};
@@ -701,8 +740,9 @@ QString usenetPriorityName(int priority)
     }
 }
 
-void UsenetQueueModel::setItems(const QList<UsenetItemRow>& items)
+void UsenetQueueModel::applyRows(const QList<UsenetItemRow>& items, const QStringList& removed, bool full)
 {
+    const QSet<QString> gone(removed.cbegin(), removed.cend());
     QHash<QString, qsizetype> incoming;
     incoming.reserve(items.size());
     for (qsizetype i = 0; i < items.size(); ++i)
@@ -710,7 +750,10 @@ void UsenetQueueModel::setItems(const QList<UsenetItemRow>& items)
 
     // Phase 1: drop departed rows, bottom-up and a run at a time. internalId encodes the
     // parent's row index, so removing top-down invalidates every surviving child's id.
-    const auto left = [&](int row) { return !incoming.contains(m_items[size_t(row)].id); };
+    const auto left = [&](int row) {
+        const QString& id = m_items[size_t(row)].id;
+        return (full || gone.contains(id)) && !incoming.contains(id);
+    };
     for (int last = int(m_items.size()) - 1; last >= 0; --last) {
         if (!left(last))
             continue;
@@ -725,9 +768,15 @@ void UsenetQueueModel::setItems(const QList<UsenetItemRow>& items)
 
     // Phase 2: update survivors in place; taken out of `incoming`, what stays is new.
     ChangedRows changed;
-    for (int row = 0; row < int(m_items.size()); ++row)
-        if (updateRow(row, items[incoming.take(m_items[size_t(row)].id)]))
+    for (int row = 0; row < int(m_items.size()); ++row) {
+        const auto it = incoming.constFind(m_items[size_t(row)].id);
+        if (it == incoming.cend())
+            continue;
+        const UsenetItemRow& fresh = items[it.value()];
+        incoming.erase(it);
+        if (updateRow(row, fresh))
             changed.add(row);
+    }
     changed.flush([this](int first, int last) { emit dataChanged(index(first, 0), index(last, ColCount - 1)); });
 
     // Phase 3: append arrivals in one batch.
@@ -913,7 +962,7 @@ bool UsenetQueueModel::updateRow(int row, const UsenetItemRow& incoming)
     const int newN = fresh.childCount();
     // the Status and check cells of a child read the release's own state too
     const bool children = item.files != fresh.files || item.ed3kSources != fresh.ed3kSources
-                          || item.status != fresh.status;
+                          || item.status != fresh.status || item.missing != fresh.missing;
     if (newN < oldN) {
         beginRemoveRows(p, newN, oldN - 1);
         item = std::move(fresh);

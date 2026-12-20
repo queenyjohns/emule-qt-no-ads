@@ -565,6 +565,14 @@ node stops. `applyEd3kConfig` switches it with the pref.
   packmule counts each record's allocations plus a calibrated overhead (~1 KiB per keyword
   record, ~1.5 KiB alone in its target), checked by `packmule-ffi/tests/store_heap.rs`
   against the counting allocator. Statistics › Memory "ed3k Kad Records" is that count.
+- **Far eviction** (`ed3k.kadFarEvict`, default on; `ED3K_CFG_NO_FAR_EVICT` off; YAML/REST only,
+  next node start): a `Store` arriving while the store is within 256 KiB of its cap first evicts
+  up to 256 records of targets far outside the zone, furthest first (`packmule src/kad/store/far.rs`).
+  Far = beyond 16× the zone radius (distance own routing ID → K-th closest contact in the table
+  ≥ 1 h) from every family's routing ID; a family with fewer than K such contacts stops it. Never
+  `HEAD`/`HIDDEN`/`PART`/`NAME`/`MAIL`; never at an index node; no timer (records otherwise
+  expire); 60 s pause after a scan that found too few. Mostly frees records left behind by an IP
+  change, which the node no longer answers for (§10.3: not responsible → searches ignored).
 - **Sharing:** `shareMember` with `SharedFile{root, size, name, ed2k = MD4, no note, complete,
   block values}`, `publish(Both)` (keywords too, so ed3k search finds it; `Source` while
   holding back), and an `ed2k` ALIAS record (alias.md §2: id = MD4 ‖ size
@@ -1062,7 +1070,8 @@ downloads them with `AddEd3kDownload`.
 - IPC (1140-1143, push 1180; 1100-1109 / 1150-1154 were taken by the hoster links):
   `GetEd3kDownloads`, `AddEd3kDownload` (root, size, name, category, paused),
   `AddEd3kDownloadLink` (`ed3k:file` without `bt=`, `parseFileLink`), `Ed3kDownloadControl`;
-  `PushEd3kDownloads` (a state push, at most once a second). A row's bar: `blocks` (the bitmap
+  `PushEd3kDownloads` (a state push, at most once a second; a GUI gets `{states}` only and asks
+  for the changes with `GetEd3kDownloads [since]`, `RowDelta.h`). A row's bar: `blocks` (the bitmap
   of held 256 KiB blocks as `BlockRuns`: LEB128 run lengths, set first), `blockSize`,
   `pending` (blocks asked for, while running), `avail` + `pieceSize` (a byte per 4 MiB piece:
   open sources holding it, from their `FileStatus.have`; only once one told it).
@@ -1083,6 +1092,19 @@ downloads them with `AddEd3kDownload`.
   go to `Ed3kDownloadControl`, open file/folder use the row's path (local GUI); the eD2K-only
   menu entries are off for ed3k rows. `ExternalLinkHandler` sends `ed3k:file` links without
   `bt=` to `AddEd3kDownloadLink`.
+
+### Disk unplugged
+
+`StorageWatch` (core/utils): one stat per folder on a worker every 30 s, shared by eD2K, ed3k,
+hoster downloads and hoster uploads. `missing` = the folder not available (IPC/REST, not saved);
+a single file moved away is not "missing".
+
+- ed3k (`Ed3kDownloads::checkStorage`): unfinished ones are held (Failed + `missing`, no failure
+  reported), go on by themselves once back. Paused ones stay paused. Complete ones are shared again.
+- eD2K (`DownloadQueue::checkStorage`): `PartFile::status()` says Error while missing, the stored
+  status and pause flag stay. Nothing is written meanwhile, part files leave the share and return.
+- No `.met` is written to a missing folder: the writer would make it anew at the mount point.
+- A failed upload read asks for both checks at once (`UploadQueue::onReadError`).
 
 ## Sets and live
 
@@ -1602,7 +1624,7 @@ on ed3k search rows (done: batch 13, "Publishing", "Search rows" above).
 - was: one preference per optional extension (`Config::extOff`); nick; filter and hops state (done: `ed3k.extOff`, nick, `filter.dat`/`hops.dat`). (done: the options pages, Options → ed3k.)
 - was: An owner-only DACL for `node.key` on Windows (done, batch 14: `Ed3kKeyFile` `ownerOnly`, a protected DACL
   for the current user, used by `Ed3kStore` for every secret file and state blob; not compiled here, read only).
-- `tests/vs` projects: every ed3k test has one (`Tests\Ed3k`, `tst_Ed3kTorrentJoin` in `Tests\BitTorrent`). A new test: add a `TEST_EXTRAS` entry in `scripts/generate_test_vcxprojs.py` if it needs more than the core libs and run it with `--only`, which leaves `specialdlp` and `emuleqt-mcp` in the `.sln` (a run without `--only` drops them).
+- `tests/vs` projects: every ed3k test has one (`Tests\Ed3k`, `tst_Ed3kTorrentJoin` in `Tests\BitTorrent`). A new test: run `scripts/generate_test_vcxprojs.py`; libs and sources come from `tests/CMakeLists.txt`, a `TEST_EXTRAS` entry is only for paths of built files, extra `.sln` deps or another folder.
 
 ## Candidate files (`Ed3kCandidates`)
 

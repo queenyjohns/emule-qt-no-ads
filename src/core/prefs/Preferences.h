@@ -1406,6 +1406,8 @@ public:
     /// Ceiling on the account list, for the same reason the HTTP Cache list has
     /// one: nothing else bounds what a config file can accumulate.
     static constexpr int kMaxUsenetServers = 16;
+    /// Connections to one news server at most (the Options spin box)
+    static constexpr int kMaxUsenetConnections = 100;
 
     /// Where in-progress Usenet articles are written: a "Usenet" subdirectory of
     /// the first temp dir. Derived, not stored — it follows tempDirs() so there
@@ -1968,6 +1970,11 @@ public:
     [[nodiscard]] int ed3kKadStoreMiB() const;
     void setEd3kKadStoreMiB(int val);
     static constexpr int kMaxEd3kKadStoreMiB = 65536;
+    /// Full Kad record store: a Store arriving first evicts records of targets far outside
+    /// this node's zone (e.g. left behind by an IP change), furthest first; else BUSY. Never
+    /// on a timer. Default on. Next node start (ed3k.kadFarEvict, no GUI).
+    [[nodiscard]] bool ed3kKadFarEvict() const;
+    void setEd3kKadFarEvict(bool val);
     /// alias.md §3 "Deleted file": days volumes deleted after unpacking keep their ALIAS
     /// records out (checked against their network; the age limit is a MAY). Default 365,
     /// 0 = no age limit, -1 = none kept. YAML only (ed3k.deletedFileDays).
@@ -2234,6 +2241,9 @@ public:
 
     [[nodiscard]] uint32 ipFilterLevel() const;
     void setIpFilterLevel(uint32 val);
+    /// eD2K ipfilter.dat on/off (MFC had none: an empty list was the off switch)
+    [[nodiscard]] bool ipFilterEnabled() const;
+    void setIpFilterEnabled(bool val);
 
 
     /// ipfilter source for the Security page's "Update from URL".
@@ -3046,6 +3056,14 @@ private:
     /// the list. Shared by setIndexerFeeds() and the YAML loader — a hand-edited
     /// file is exactly as capable of writing nonsense as an IPC client is.
     [[nodiscard]] static QList<IndexerFeed> sanitizeFeeds(const QList<IndexerFeed>& feeds);
+
+    /// Drop unusable news servers, hold each field to its range, mint missing account
+    /// ids, cap the list. Shared by setUsenetServers() and the YAML loader.
+    [[nodiscard]] static QList<NewsServer> sanitizeUsenetServers(const QList<NewsServer>& servers);
+
+    /// Drop unusable and duplicate indexers, cap the list. Shared by setIndexers() and
+    /// the YAML loader.
+    [[nodiscard]] static QList<IndexerConfig> sanitizeIndexers(const QList<IndexerConfig>& indexers);
 
     /// Drop what is structurally unusable, de-duplicate on key(), cap the list.
     ///

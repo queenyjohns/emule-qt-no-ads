@@ -22,6 +22,7 @@
 #include "dialogs/PortChangeNotice.h"
 #include "dialogs/PortMapStatusText.h"
 #include "utils/AsyncMessageBox.h"
+#include "utils/IpcFeedback.h"
 
 #include "app/AppConfig.h"
 #include "app/AutoStart.h"
@@ -38,12 +39,14 @@
 #include "controls/ContentScrollArea.h"
 #include "panels/StatisticsPanel.h"
 #include "net/DohResolver.h"
+#include "ipfilter/IpFilterUpdater.h"
 #include "net/HttpFileDownload.h"
 #include "prefs/Preferences.h"
 #include "prefs/SpeedRules.h"
 #include "net/SmtpClient.h"
 #include "dialogs/PortTest.h"
 #include "dialogs/RouterPage.h"
+#include "dialogs/TextFileEditDialog.h"
 #include "utils/Appearance.h"
 #include "utils/CountryFlags.h"
 #include "utils/DialogSizing.h"
@@ -123,6 +126,7 @@
 #include <QFileInfo>
 #include <QVBoxLayout>
 #include "utils/DateTimeFormat.h"
+#include "utils/SliderSpeedTip.h"
 
 namespace eMule {
 
@@ -322,6 +326,10 @@ OptionsDialog::OptionsDialog(IpcClient* ipc, StatisticsPanel* statsPanel,
     // Connection page
     connect(m_capacityDownloadSpin, &QSpinBox::valueChanged, this, &OptionsDialog::markDirty);
     connect(m_capacityUploadSpin, &QSpinBox::valueChanged, this, &OptionsDialog::markDirty);
+    // their value waits for the end of typing, Apply does not
+    for (QSpinBox* spin : {m_capacityDownloadSpin, m_capacityUploadSpin})
+        if (auto* edit = spin->findChild<QLineEdit*>())
+            connect(edit, &QLineEdit::textEdited, this, &OptionsDialog::markDirty);
     connect(m_downloadLimitCheck, &QCheckBox::toggled, this, &OptionsDialog::markDirty);
     connect(m_uploadLimitCheck, &QCheckBox::toggled, this, &OptionsDialog::markDirty);
     connect(m_downloadLimitSlider, &QSlider::valueChanged, this, &OptionsDialog::markDirty);
@@ -447,6 +455,7 @@ OptionsDialog::OptionsDialog(IpcClient* ipc, StatisticsPanel* statsPanel,
 
     // Security page
     connect(m_filterServersByIPCheck, &QCheckBox::toggled, this, &OptionsDialog::markDirty);
+    connect(m_ipFilterEnabledCheck, &QCheckBox::toggled, this, &OptionsDialog::markDirty);
     connect(m_ipFilterLevelSpin, &QSpinBox::valueChanged, this, &OptionsDialog::markDirty);
     connect(m_viewSharedGroup, &QButtonGroup::idToggled, this, &OptionsDialog::markDirty);
     connect(m_cryptLayerRequestedCheck, &QCheckBox::toggled, this, &OptionsDialog::markDirty);
@@ -467,7 +476,6 @@ OptionsDialog::OptionsDialog(IpcClient* ipc, StatisticsPanel* statsPanel,
     connect(m_maxHalfOpenSpin, &QSpinBox::valueChanged, this, &OptionsDialog::markDirty);
     connect(m_maxServedBuddiesSpin, &QSpinBox::valueChanged, this, &OptionsDialog::markDirty);
     connect(m_serverKeepAliveSpin, &QSpinBox::valueChanged, this, &OptionsDialog::markDirty);
-    connect(m_cryptPaddingSpin, &QSpinBox::valueChanged, this, &OptionsDialog::markDirty);
     for (const auto& [id, check] : std::as_const(m_searchMethodChecks))
         connect(check, &QCheckBox::toggled, this, &OptionsDialog::markDirty);
     connect(m_useCreditSystemCheck, &QCheckBox::toggled, this, &OptionsDialog::markDirty);
@@ -544,8 +552,8 @@ OptionsDialog::OptionsDialog(IpcClient* ipc, StatisticsPanel* statsPanel,
             m_ipc->sendRequest(std::move(req), [this, self = QPointer<OptionsDialog>(this)](const Ipc::IpcMessage& resp) {
                 if (!self)
                     return;
-                m_reloadIPFilterBtn->setEnabled(true);
-                if (resp.fieldBool(0)) {
+                m_reloadIPFilterBtn->setEnabled(m_ipFilterEnabledCheck->isChecked());
+                if (IpcFeedback::checkIpFilterReload(resp, this, tr("IP Filter"))) {
                     auto count = resp.fieldInt(1);
                     AsyncMessageBox::information(this, tr("IP Filter"),
                         tr("IP filter reloaded: %1 entries.").arg(count));
@@ -678,6 +686,9 @@ void OptionsDialog::checkAndSave(bool close)
 {
     if (m_checking)
         return;
+    // macOS: a button click leaves the focus, so typed text may still be pending
+    m_capacityDownloadSpin->interpretText();
+    m_capacityUploadSpin->interpretText();
     if (m_folderTreeModel->walking()) {
         // "with subdirectories" still reads the disk: saving now would share the top folder only
         m_checking = true;
@@ -1093,16 +1104,10 @@ QWidget* OptionsDialog::createGeneralPage()
     m_preventStandbyCheck = new QCheckBox(tr("Prevent standby mode while running"), miscGroup);
     miscLayout->addWidget(m_preventStandbyCheck);
 
+#ifndef Q_OS_MACOS
     // Button row
     auto* miscBtnLayout = new QHBoxLayout;
-    auto* webServicesBtn = new QPushButton(tr("Edit Web Services..."), miscGroup);
-    connect(webServicesBtn, &QPushButton::clicked, this, [this] {
-        if (!WebServices::edit()) {
-            QMessageBox::warning(this, tr("Web Services"),
-                                 tr("webservices.dat was not found in the config folder."));
-        }
-    });
-    miscBtnLayout->addWidget(webServicesBtn);
+#endif
 #ifdef Q_OS_MACOS
     // no MFC original to match here, and LaunchServices can give the scheme back
     m_associateEd2kCheck = new QCheckBox(tr("Open eD2K and ed3k links with eMule Qt"), miscGroup);
@@ -1118,9 +1123,9 @@ QWidget* OptionsDialog::createGeneralPage()
         eMule::registerEd2kUrlScheme();
     });
     miscBtnLayout->addWidget(ed2kLinksBtn);
-#endif
     miscBtnLayout->addStretch();
     miscLayout->addLayout(miscBtnLayout);
+#endif
     // #116: skip the confirmation for clicked links; only matters while eMule Qt takes them
     m_addLinksDirectCheck = new QCheckBox(tr("Add clicked links without asking"), miscGroup);
     m_addLinksDirectCheck->setToolTip(
@@ -1177,6 +1182,8 @@ QWidget* OptionsDialog::createGeneralPage()
     // --- Core group ---
     auto* coreGroup = new QGroupBox(tr("Core"), page);
     auto* coreLayout = new QFormLayout(coreGroup);
+    // macOS keeps fields at their size hint: too short for the token
+    coreLayout->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
 
     // The core this GUI uses now, and whether it stops with the GUI (#106).
     // Acts at once, like Shutdown below: runtime state, not a preference.
@@ -1641,12 +1648,14 @@ QWidget* OptionsDialog::createConnectionPage()
     m_capacityDownloadSpin = new QSpinBox(capGroup);
     m_capacityDownloadSpin->setRange(1, 1000000);
     m_capacityDownloadSpin->setSuffix(tr(" KB/s"));
+    m_capacityDownloadSpin->setKeyboardTracking(false);   // typing "125000" must not pass through 1: it cut the limit to 1
     capLayout->addWidget(m_capacityDownloadSpin, 0, 1);
 
     capLayout->addWidget(new QLabel(tr("Upload"), capGroup), 1, 0);
     m_capacityUploadSpin = new QSpinBox(capGroup);
     m_capacityUploadSpin->setRange(1, 1000000);
     m_capacityUploadSpin->setSuffix(tr(" KB/s"));
+    m_capacityUploadSpin->setKeyboardTracking(false);
     capLayout->addWidget(m_capacityUploadSpin, 1, 1);
 
     row1->addWidget(capGroup);
@@ -1900,9 +1909,11 @@ QWidget* OptionsDialog::createConnectionPage()
     // --- Wire slider ↔ label sync ---
     connect(m_downloadLimitSlider, &QSlider::valueChanged, this, [this](int val) {
         m_downloadLimitLabel->setText(limitText(val));
+        showDragSpeed(m_downloadLimitSlider, val);
     });
     connect(m_uploadLimitSlider, &QSlider::valueChanged, this, [this](int val) {
         m_uploadLimitLabel->setText(limitText(val));
+        showDragSpeed(m_uploadLimitSlider, val);
     });
 
     // --- Wire capacity spin → slider max ---
@@ -1926,7 +1937,10 @@ QWidget* OptionsDialog::createConnectionPage()
         m_slotRateSlider->setEnabled(on);
         updateSlotRateLabel();
     });
-    connect(m_slotRateSlider, &QSlider::valueChanged, this, &OptionsDialog::updateSlotRateLabel);
+    connect(m_slotRateSlider, &QSlider::valueChanged, this, [this] {
+        updateSlotRateLabel();
+        showDragSpeed(m_slotRateSlider, static_cast<int>(slotRateValue()));
+    });
     // The slider max follows the line: limit, capacity when unlimited
     connect(m_uploadLimitSlider, &QSlider::valueChanged, this, &OptionsDialog::updateSlotRateRange);
     connect(m_uploadLimitCheck, &QCheckBox::toggled, this, &OptionsDialog::updateSlotRateRange);
@@ -3185,8 +3199,16 @@ QWidget* OptionsDialog::createSecurityPage()
     auto* ipFilterGroup = new QGroupBox(tr("IP Filter"), page);
     auto* ipFilterLayout = new QVBoxLayout(ipFilterGroup);
 
+    // MFC had no switch: an empty list was the only way off
+    auto* enableRow = new QHBoxLayout;
+    m_ipFilterEnabledCheck = new QCheckBox(tr("Enable"), ipFilterGroup);
+    m_ipFilterEnabledCheck->setChecked(true);
+    m_ipFilterEnabledCheck->setToolTip(tr("Off: ipfilter.dat is not loaded"));
+    enableRow->addWidget(m_ipFilterEnabledCheck);
     m_filterServersByIPCheck = new QCheckBox(tr("Filter servers too"), ipFilterGroup);
-    ipFilterLayout->addWidget(m_filterServersByIPCheck);
+    enableRow->addWidget(m_filterServersByIPCheck);
+    enableRow->addStretch();
+    ipFilterLayout->addLayout(enableRow);
 
     // Filter level row: label "Filter level:  <", spin (0-255), Reload button, Edit button
     auto* filterLevelRow = new QHBoxLayout;
@@ -3200,19 +3222,21 @@ QWidget* OptionsDialog::createSecurityPage()
     m_reloadIPFilterBtn = new QPushButton(tr("Reload"), ipFilterGroup);
     filterLevelRow->addWidget(m_reloadIPFilterBtn);
     auto* editBtn = new QPushButton(tr("Edit..."), ipFilterGroup);
-    connect(editBtn, &QPushButton::clicked, this, []() {
-        const QString path = QDir(thePrefs.configDir()).filePath(QStringLiteral("ipfilter.dat"));
-        if (!QFileInfo::exists(path)) {
-            // Create empty file so the editor can open it
-            QFile f(path);
-            if (!f.open(QIODevice::WriteOnly))
-                return;
-        }
-        QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+    connect(editBtn, &QPushButton::clicked, this, [this]() {
+        // own editor: the OS may hand .dat to a media player; the core's file over IPC
+        TextFileEditDialog::editConfig(m_ipc, Ipc::ConfigFileName::IpFilter,
+            QDir(thePrefs.configDir()).filePath(QStringLiteral("ipfilter.dat")), tr("Edit IP Filter"), this,
+            [self = QPointer<OptionsDialog>(this)](const QString&) {
+                if (self && self->m_reloadIPFilterBtn->isEnabled())
+                    self->m_reloadIPFilterBtn->click();
+            });
     });
     filterLevelRow->addWidget(editBtn);
     filterLevelRow->addStretch();
     ipFilterLayout->addLayout(filterLevelRow);
+    connect(m_ipFilterEnabledCheck, &QCheckBox::toggled, m_filterServersByIPCheck, &QWidget::setEnabled);
+    connect(m_ipFilterEnabledCheck, &QCheckBox::toggled, m_ipFilterLevelSpin, &QWidget::setEnabled);
+    connect(m_ipFilterEnabledCheck, &QCheckBox::toggled, m_reloadIPFilterBtn, &QWidget::setEnabled);
 
     // Update from URL row
     ipFilterLayout->addWidget(new QLabel(
@@ -3257,14 +3281,7 @@ QWidget* OptionsDialog::createSecurityPage()
             return;
         }
 
-        // Most public lists ship compressed; the names are the ones MFC looks for inside
-        // an archive (srchybrid/PPgSecurity.cpp:246-250).
-        eMule::HttpFileDownload::Options opts;
-        opts.preferredNames = {QStringLiteral("ipfilter.dat"),
-                               QStringLiteral("guarding.p2p"),
-                               QStringLiteral("guardian.p2p")};
-
-        eMule::HttpFileDownload::fetch(this, QUrl(url), opts,
+        eMule::HttpFileDownload::fetch(this, QUrl(url), eMule::IpFilterUpdater::downloadOptions(),
             [this, loadBtn](const eMule::HttpFileDownload::Result& r) {
                 loadBtn->setEnabled(true);
                 loadBtn->setText(tr("Load"));
@@ -3783,6 +3800,16 @@ QWidget* OptionsDialog::createWebInterfacePage()
     guestLayout->addLayout(guestPwLayout);
 
     layout->addWidget(guestGroup);
+
+    // webservices.dat, also reachable via Tools › Links
+    auto* webServicesRow = new QHBoxLayout;
+    auto* webServicesBtn = new QPushButton(tr("Edit Web Services..."));
+    connect(webServicesBtn, &QPushButton::clicked, this, [this] {
+        TextFileEditDialog::editWebServices(m_ipc, this);
+    });
+    webServicesRow->addWidget(webServicesBtn);
+    webServicesRow->addStretch();
+    layout->addLayout(webServicesRow);
     layout->addStretch();
 
     // --- Enable/disable logic ---
@@ -4127,7 +4154,7 @@ QWidget* OptionsDialog::createUsenetPage()
     form->addRow(tr("Password:"), m_usenetPassEdit);
 
     m_usenetConnSpin = new QSpinBox(details);
-    m_usenetConnSpin->setRange(1, 100);
+    m_usenetConnSpin->setRange(1, Preferences::kMaxUsenetConnections);
     m_usenetConnSpin->setValue(kDefaultMaxConnections);
     m_usenetConnSpin->setToolTip(
         tr("Never set this above what your provider allows — exceeding the limit "
@@ -6816,19 +6843,7 @@ QWidget* OptionsDialog::createExtendedPage()
     tcpRow4->addStretch();
     tcpLayout->addLayout(tcpRow4);
 
-    // MorphXT IDS_CRYPTTCPPADDINGLENGTH (PPgTweaks.cpp:550)
-    auto* tcpRow5 = new QHBoxLayout;
-    tcpRow5->addWidget(new QLabel(tr("Max. obfuscation handshake padding [bytes]:"), tcpGroup));
-    m_cryptPaddingSpin = new QSpinBox(tcpGroup);
-    m_cryptPaddingSpin->setObjectName(QStringLiteral("cryptPadding"));
-    m_cryptPaddingSpin->setRange(0, Preferences::kMaxCryptTCPPadding);
-    m_cryptPaddingSpin->setToolTip(
-        tr("Each obfuscated TCP connection to a client starts with a random number of filler "
-           "bytes, up to this many. More filler varies the size of the first packets. It does "
-           "not make the encryption stronger. Applies to new connections. Default: 128."));
-    tcpRow5->addWidget(m_cryptPaddingSpin);
-    tcpRow5->addStretch();
-    tcpLayout->addLayout(tcpRow5);
+    // MorphXT IDS_CRYPTTCPPADDINGLENGTH: YAML only (cryptTCPPaddingLength)
 
     scrollLayout->addWidget(tcpGroup);
 
@@ -7275,7 +7290,7 @@ QWidget* OptionsDialog::createExtendedPage()
     // --- preferences.yml: edited by hand while the core runs ---
     auto* prefsFileRow = new QHBoxLayout;
     m_openPrefsFileBtn = new QPushButton(tr("Open preferences.yml"), page);
-    m_openPrefsFileBtn->setToolTip(tr("Open the core's preferences file with the default app for it"));
+    m_openPrefsFileBtn->setToolTip(tr("Edit the core's preferences file, also on a remote core; Save reloads it"));
     m_reloadPrefsFileBtn = new QPushButton(tr("Reload Preferences File"), page);
     m_reloadPrefsFileBtn->setToolTip(
         tr("Have the core read preferences.yml again and use the changed values without a restart"));
@@ -8480,6 +8495,8 @@ void OptionsDialog::saveSettings()
         req.append(m_commentFilterEdit->text());
 
         // Security page (daemon-side)
+        req.append(QStringLiteral("ipFilterEnabled"));
+        req.append(m_ipFilterEnabledCheck->isChecked());
         req.append(QStringLiteral("filterServerByIP"));
         req.append(m_filterServersByIPCheck->isChecked());
         req.append(QStringLiteral("ipFilterLevel"));
@@ -8742,8 +8759,6 @@ void OptionsDialog::saveSettings()
         req.append(static_cast<qint64>(m_maxServedBuddiesSpin->value()));
         req.append(QStringLiteral("serverKeepAliveTimeout"));
         req.append(static_cast<qint64>(m_serverKeepAliveSpin->value()) * 60000); // min to ms
-        req.append(QStringLiteral("cryptTCPPaddingLength"));
-        req.append(static_cast<qint64>(m_cryptPaddingSpin->value()));
         req.append(QStringLiteral("filterLANIPs"));
         req.append(m_filterLANIPsCheck->isChecked());
         req.append(QStringLiteral("checkDiskspace"));
@@ -9152,6 +9167,7 @@ void OptionsDialog::saveSettings()
         thePrefs.setCommentFilter(m_commentFilterEdit->text());
 
         // Security page (daemon-side) fallback
+        thePrefs.setIpFilterEnabled(m_ipFilterEnabledCheck->isChecked());
         thePrefs.setFilterServerByIP(m_filterServersByIPCheck->isChecked());
         thePrefs.setIpFilterLevel(static_cast<uint32>(m_ipFilterLevelSpin->value()));
         thePrefs.setViewSharedFilesAccess(m_viewSharedGroup->checkedId());
@@ -9190,7 +9206,6 @@ void OptionsDialog::saveSettings()
         thePrefs.setMaxHalfConnections(static_cast<uint16>(m_maxHalfOpenSpin->value()));
         thePrefs.setMaxServedBuddies(static_cast<uint16>(m_maxServedBuddiesSpin->value()));
         thePrefs.setServerKeepAliveTimeout(static_cast<uint32>(m_serverKeepAliveSpin->value()) * 60000);
-        thePrefs.setCryptTCPPaddingLength(static_cast<uint8>(m_cryptPaddingSpin->value()));
         thePrefs.setFilterLANIPs(m_filterLANIPsCheck->isChecked());
         thePrefs.setCheckDiskspace(m_checkDiskspaceCheck->isChecked());
         thePrefs.setMinFreeDiskSpace(static_cast<uint64>(m_minFreeDiskSpaceSpin->value()) * 1024 * 1024);
@@ -9364,8 +9379,6 @@ void OptionsDialog::fillDaemonSettings(const QCborMap& prefs)
     auto tcpPort = static_cast<int>(prefs.value(QStringLiteral("port")).toInteger(5662));
     auto udpPort = static_cast<int>(prefs.value(QStringLiteral("udpPort")).toInteger(5672));
     m_tcpPortSpin->setValue(tcpPort);
-    m_loadedTcpPort = tcpPort;
-    m_loadedUdpPort = udpPort;
     if (udpPort != 0)
         m_udpPortSpin->setValue(udpPort);
     else if (m_udpPortSpin->value() <= 1)
@@ -9531,6 +9544,7 @@ void OptionsDialog::fillDaemonSettings(const QCborMap& prefs)
     m_commentFilterEdit->setText(prefs.value(QStringLiteral("commentFilter")).toString());
 
     // Security page (daemon-side)
+    m_ipFilterEnabledCheck->setChecked(prefs.value(QStringLiteral("ipFilterEnabled")).toBool(true));
     m_filterServersByIPCheck->setChecked(prefs.value(QStringLiteral("filterServerByIP")).toBool());
     m_ipFilterLevelSpin->setValue(static_cast<int>(prefs.value(QStringLiteral("ipFilterLevel")).toInteger(127)));
     m_viewSharedGroup->button(static_cast<int>(prefs.value(QStringLiteral("viewSharedFilesAccess")).toInteger(1)))->setChecked(true);
@@ -9785,7 +9799,6 @@ void OptionsDialog::fillDaemonSettings(const QCborMap& prefs)
     m_maxHalfOpenSpin->setValue(static_cast<int>(prefs.value(QStringLiteral("maxHalfConnections")).toInteger(50)));
     m_maxServedBuddiesSpin->setValue(static_cast<int>(prefs.value(QStringLiteral("maxServedBuddies")).toInteger(0)));
     m_serverKeepAliveSpin->setValue(static_cast<int>(prefs.value(QStringLiteral("serverKeepAliveTimeout")).toInteger(0)) / 60000);
-    m_cryptPaddingSpin->setValue(static_cast<int>(prefs.value(QStringLiteral("cryptTCPPaddingLength")).toInteger(128)));
     m_useCreditSystemCheck->setChecked(prefs.value(QStringLiteral("useCreditSystem")).toBool(true));
     // toBool(true), not bare toBool(): the default is on, and an older daemon that does not
     // send the key at all must not read back as "user turned it off".
@@ -10059,11 +10072,7 @@ void OptionsDialog::openPortTest(QPushButton* button)
     // IPv4 untested, and vice versa. The daemon is the authority here: it may run on a different
     // host than this GUI, in which case our own addresses would be the wrong ones to test.
     const auto browser = [this, tcp, udp] { PortTest::open(m_ipc, this, tcp, udp); };
-    // The core tests the ports it listens on (#156); edited, unsaved ones only the page can
-    if (tcp != m_loadedTcpPort || udp != m_loadedUdpPort) {
-        browser();
-        return;
-    }
+    // Always the ports the core listens on (#156, #340): nothing answers on edited, unsaved ones
     PortTest::NetworkTest::run(m_ipc, this, button, PortTest::Network::Ed2k, browser);
 }
 
@@ -10825,39 +10834,20 @@ QStringList OptionsDialog::skippedShareExtensionList() const
 
 void OptionsDialog::openPreferencesFile()
 {
-    const auto openPath = [this](const QString& path) {
-        if (path.isEmpty() || !QFileInfo::exists(path)) {
-            QMessageBox::warning(this, tr("Preferences File"),
-                                 tr("The preferences file was not found:\n%1").arg(QDir::toNativeSeparators(path)));
-            return;
-        }
-        if (!QDesktopServices::openUrl(QUrl::fromLocalFile(path)))
-            QMessageBox::warning(this, tr("Preferences File"),
-                                 tr("No application could open:\n%1").arg(QDir::toNativeSeparators(path)));
-    };
-
     // Without a core the GUI's own copy is the file
-    if (!m_ipc || !m_ipc->isConnected()) {
-        openPath(thePrefs.filePath());
+    const bool core = m_ipc && m_ipc->isConnected();
+    const QString local = core ? QString() : thePrefs.filePath();
+    if (!core && (local.isEmpty() || !QFileInfo::exists(local))) {
+        QMessageBox::warning(this, tr("Preferences File"),
+                             tr("The preferences file was not found:\n%1").arg(QDir::toNativeSeparators(local)));
         return;
     }
-
-    Ipc::IpcMessage req(Ipc::IpcMsgType::GetPreferences);
-    m_ipc->sendRequest(std::move(req), [self = QPointer<OptionsDialog>(this), openPath](const Ipc::IpcMessage& resp) {
-        if (!self || !resp.isValid())
-            return;
-        const QString path = resp.fieldBool(0)
-            ? resp.fieldMap(1).value(QStringLiteral("preferencesFile")).toString() : QString();
-        // A core on another host: its file is there, not here
-        if (!self->m_ipc || !self->m_ipc->isLocalConnection()) {
-            QMessageBox::information(self, tr("Preferences File"),
-                path.isEmpty()
-                    ? tr("The core runs on another host. Open preferences.yml on that host.")
-                    : tr("The core runs on another host. Open preferences.yml on that host at:\n%1").arg(path));
-            return;
-        }
-        openPath(path);
-    });
+    // own editor, not the OS file association; the core's file over IPC, also a remote one
+    TextFileEditDialog::editConfig(m_ipc, Ipc::ConfigFileName::Preferences, local, tr("Preferences File"), this,
+        [self = QPointer<OptionsDialog>(this)](const QString&) {
+            if (self && self->m_ipc && self->m_ipc->isConnected())
+                self->reloadPreferencesFile();
+        });
 }
 
 void OptionsDialog::reloadPreferencesFile()

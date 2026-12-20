@@ -10,6 +10,7 @@
 
 #include "app/AppContext.h"
 #include "app/CoreOps.h"
+#include "app/TranslationRouter.h"
 #include "client/ClientList.h"
 #include "client/UpDownClient.h"
 #include "files/Collection.h"
@@ -27,12 +28,16 @@
 #include "transfer/DownloadQueue.h"
 #include "transfer/Scheduler.h"
 #include "utils/ArgStr.h"
+#include "utils/CoreConnectScript.h"
 #include "utils/OtherFunctions.h"
 #include "utils/StringUtils.h"
 #include "utils/UsenetDisplay.h"
 
 #include <QCborArray>
 #include <QCborMap>
+#include <QDir>
+#include <QHash>
+#include <QHostAddress>
 #include <QHttpServerRequest>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -44,6 +49,7 @@
 #include <QUrlQuery>
 
 #include <algorithm>
+#include <optional>
 
 namespace eMule {
 
@@ -64,16 +70,19 @@ using L = QLatin1StringView;
                                static_cast<QHttpServerResponse::StatusCode>(code));
 }
 
+/// The core's IPC listener is out of reach for other computers. A name is taken as reachable:
+/// looking it up would hold up the page.
+[[nodiscard]] bool ipcLocalOnly(const QString& listenAddress)
+{
+    const QString v = listenAddress.trimmed();
+    return v.isEmpty() || v.compare(u"localhost", Qt::CaseInsensitive) == 0 || QHostAddress(v).isLoopback();
+}
+
 /// "12.3" for a percentage bar.
 [[nodiscard]] QString pctText(qint64 done, qint64 size)
 {
     const double pct = size > 0 ? 100.0 * double(qBound<qint64>(0, done, size)) / double(size) : 0.0;
     return QString::number(pct, 'f', 1);
-}
-
-[[nodiscard]] QString rateText(qint64 bytesPerSec)
-{
-    return bytesPerSec > 0 ? formatByteRate(double(bytesPerSec)) : QString();
 }
 
 /// A one-shot notice, emptied as it is shown.
@@ -97,6 +106,12 @@ using L = QLatin1StringView;
 }
 
 // --- ed3k -------------------------------------------------------------------
+
+[[nodiscard]] bool isEd3kRoot(const QString& id)
+{
+    static const QRegularExpression hex(QStringLiteral("^[0-9a-fA-F]{64}$"));
+    return hex.match(id).hasMatch();
+}
 
 /// Ed3kDownloadInfo::State as a filter key; index = wire value.
 [[nodiscard]] QString ed3kStateKey(int state)
@@ -254,8 +269,27 @@ QString WebServer::downloadStatusText(const QString& statusKey)
     return tr("Waiting");
 }
 
-void WebServer::addUiHeaderVars(QHash<QString, QString>& vars)
+QString WebServer::priorityText(uint8 priority, bool isAuto)
 {
+    if (isAuto)
+        return tr("Auto");
+    switch (priority) {
+    case kPrVeryLow:  return tr("Very Low");
+    case kPrLow:      return tr("Low");
+    case kPrHigh:     return tr("High");
+    case kPrVeryHigh: return tr("Release");
+    default:          return tr("Normal");
+    }
+}
+
+void WebServer::addUiHeaderVars(QHash<QString, QString>& vars, bool isAdmin)
+{
+    // Remote GUI dialog; a guest's page learns nothing of it
+    vars[QStringLiteral("IpcPort")] = isAdmin && m_preferences ? QString::number(m_preferences->ipcPort()) : QString();
+    vars[QStringLiteral("IpcPrefsFile")] = isAdmin && m_preferences
+        ? htmlText(QDir::toNativeSeparators(m_preferences->filePath())) : QString();
+    vars[QStringLiteral("IpcLocalOnly")] = isAdmin && m_preferences
+        && ipcLocalOnly(m_preferences->ipcListenAddress()) ? QStringLiteral("1") : QStringLiteral("0");
     if (m_preferences) {
         vars[QStringLiteral("LimitDown")] = QString::number(m_preferences->configuredMaxDownload());
         vars[QStringLiteral("LimitUp")] = QString::number(m_preferences->configuredMaxUpload());
@@ -269,6 +303,40 @@ void WebServer::addUiHeaderVars(QHash<QString, QString>& vars)
     vars[QStringLiteral("ChatIn")] = QString::number(m_chatIncoming);
     vars[QStringLiteral("Ed3kTabHidden")] =
         m_ed3kBackend && m_ed3kBackend->available() ? QString() : QStringLiteral("hidden");
+}
+
+QHttpServerResponse WebServer::handleRemoteGuiScript(const QHttpServerRequest& request)
+{
+    const WebSessionCheck ses = webSession(request);
+    const TranslationRouter::Scope language(m_translations, webLanguage(ses.id));
+    if (!ses.valid)
+        return uiJsonError(401, tr("Session expired — log in again"));
+    if (!ses.admin)
+        return uiJsonError(403, tr("Admin login required"));
+
+    using Script = CoreConnectScript;
+    const QUrlQuery query(request.url());
+    const QString os = query.queryItemValue(QStringLiteral("os"));
+    const auto target = os == u"windows" ? Script::Target::Windows
+                      : os == u"macos"   ? Script::Target::MacOS
+                                         : Script::Target::Linux;
+    if (target == Script::Target::Linux && os != u"linux")
+        return uiJsonError(400, QStringLiteral("os: windows, macos or linux"));
+    const QString host = Script::normalizedHost(query.queryItemValue(QStringLiteral("host"), QUrl::FullyDecoded));
+    if (!Script::isValidHost(host))
+        return uiJsonError(400, tr("Not a valid IP address or domain."));
+    const uint port = query.queryItemValue(QStringLiteral("port")).toUInt();
+    if (port == 0 || port > 65535)
+        return uiJsonError(400, tr("Not a valid port."));
+
+    // no token, no program path: this computer's means nothing on the other one
+    const QByteArray bytes = Script::generate(Script::kindOf(target),
+                                              {.host = host, .port = static_cast<uint16_t>(port), .token = {}, .appPath = {}});
+    QString script = QString::fromUtf8(bytes);
+    if (target == Script::Target::Windows && !script.startsWith(QChar(0xFEFF)))
+        script.prepend(QChar(0xFEFF));   // fromUtf8 drops the BOM PowerShell 5.1 needs
+    return QHttpServerResponse(QJsonObject{{QStringLiteral("name"), Script::suggestedFileName(host, target)},
+                                           {QStringLiteral("script"), script}});
 }
 
 QHttpServerResponse WebServer::webManifest()
@@ -333,7 +401,7 @@ QHttpServerResponse WebServer::handleUiStatus(const QHttpServerRequest& request)
         for (const auto* file : m_downloadQueue->files()) {
             if (file->status() == PartFileStatus::Complete)
                 add(done, QStringLiteral("e:") + md4str(file->fileHash()), file->fileName());
-            else if (file->status() == PartFileStatus::Error)
+            else if (file->status() == PartFileStatus::Error && file->missingFolder().isEmpty())   // unplugged: no failure
                 add(failed, QStringLiteral("e:") + md4str(file->fileHash()), file->fileName());
         }
     }
@@ -344,7 +412,7 @@ QHttpServerResponse WebServer::handleUiStatus(const QHttpServerRequest& request)
             const QString key = QStringLiteral("3:") + r.value(L("root")).toString();
             if (state == 3)
                 add(done, key, r.value(L("name")).toString());
-            else if (state == 4)
+            else if (state == 4 && r.value(L("missing")).toString().isEmpty())
                 add(failed, key, r.value(L("name")).toString());
         }
     }
@@ -511,7 +579,7 @@ void WebServer::webAddAction(const QUrlQuery& form, const QList<WebUpload>& uplo
                 ++added;
             else
                 refuse(link, tr("not added"));
-        } else if (lower.startsWith(u"ed3k://")) {
+        } else if (lower.startsWith(u"ed3k:")) {   // "ed3k:file?b3=…", no slashes
             if (!m_ed3kBackend || !m_ed3kBackend->available()) {
                 refuse(link, tr("ed3k is off."));
                 continue;
@@ -636,7 +704,7 @@ void WebServer::webAddAction(const QUrlQuery& form, const QList<WebUpload>& uplo
 // ed3k page
 // ---------------------------------------------------------------------------
 
-QString WebServer::buildEd3kPage(bool isAdmin)
+QString WebServer::buildEd3kPage()
 {
     if (!m_ed3kBackend || !m_ed3kBackend->available())
         return WebTemplateEngine::substitute(m_templateEngine->section(QStringLiteral("ED3K_UNAVAILABLE")));
@@ -659,95 +727,116 @@ QString WebServer::buildEd3kPage(bool isAdmin)
     vars[QStringLiteral("Ed3kRates")] = htmlText(tr("Down: %1, up: %2").arg(
         formatByteRate(double(st.value(L("rateDown")).toInteger())),
         formatByteRate(double(st.value(L("rateUp")).toInteger()))));
-
-    // only ed3k's own rows: a single-transfer join of another network has no 64-hex root
-    static const QRegularExpression hexRoot(QStringLiteral("^[0-9a-fA-F]{64}$"));
-    QList<QCborMap> rows;
-    for (const QCborValue& v : m_ed3kBackend->downloads())
-        if (hexRoot.match(v.toMap().value(L("root")).toString()).hasMatch())
-            rows.append(v.toMap());
-    std::ranges::sort(rows, [](const QCborMap& a, const QCborMap& b) {
-        return a.value(L("name")).toString().compare(b.value(L("name")).toString(), Qt::CaseInsensitive) < 0;
-    });
-    const QString lineTmpl = m_templateEngine->section(QStringLiteral("ED3K_LINE"));
-    QString lines;
-    qint64 rate = 0;
-    for (const QCborMap& r : std::as_const(rows)) {
-        const qint64 size = r.value(L("size")).toInteger();
-        const int state = int(r.value(L("state")).toInteger());
-        rate += r.value(L("rate")).toInteger();
-        QHash<QString, QString> v;
-        const QString name = r.value(L("name")).toString();
-        v[QStringLiteral("Ed3kRoot")] = htmlText(r.value(L("root")).toString());
-        v[QStringLiteral("Ed3kName")] = htmlText(name);
-        v[QStringLiteral("Ed3kFileType")] = fileTypeToken(name);
-        v[QStringLiteral("Ed3kPath")] = htmlText(r.value(L("path")).toString());
-        v[QStringLiteral("Ed3kSize")] = size > 0 ? formatByteSize(size) : QString();
-        v[QStringLiteral("Ed3kPercent")] = pctText(r.value(L("done")).toInteger(), size);
-        v[QStringLiteral("Ed3kStatusKey")] = ed3kStateKey(state);
-        QString status = ed3kStateText(state);
-        if (const QString err = r.value(L("error")).toString(); state == 4 && !err.isEmpty())
-            status += QStringLiteral(": ") + err;
-        v[QStringLiteral("Ed3kStatus")] = htmlText(status);
-        v[QStringLiteral("Ed3kStatusName")] = htmlText(ed3kStateText(state));
-        v[QStringLiteral("Ed3kSpeed")] = rateText(r.value(L("rate")).toInteger());
-        {
-            const qint64 left = size - r.value(L("done")).toInteger();
-            v[QStringLiteral("Ed3kRemaining")] =
-                state == 3 || size <= 0 ? QString()
-                                        : formatRemaining(etaSeconds(left, r.value(L("rate")).toInteger()), left);
-        }
-        v[QStringLiteral("Ed3kSources")] = QStringLiteral("%1 (%2)").arg(
-            argStr(r.value(L("transferring")).toInteger()), argStr(r.value(L("sources")).toInteger()));
-        v[QStringLiteral("Ed3kPriority")] = htmlText(ed3kPriorityText(int(r.value(L("priority")).toInteger())));
-        lines += WebTemplateEngine::substitute(lineTmpl, v);
-    }
-    vars[QStringLiteral("Ed3kLines")] = lines;
-    vars[QStringLiteral("Ed3kSummary")] = htmlText(
-        tr("%n download(s)", nullptr, int(rows.size())) + QStringLiteral(" — ") + formatByteRate(double(rate)));
-    vars[QStringLiteral("FormOff")] = isAdmin ? QString() : QStringLiteral("disabled");
-    vars[QStringLiteral("CategoryPicker")] = categoryPicker(isAdmin);
     return WebTemplateEngine::substitute(m_templateEngine->section(QStringLiteral("ED3K")), vars);
 }
 
-void WebServer::webEd3kAction(const QUrlQuery& form)
+QString WebServer::ed3kTransferLines(bool isAdmin, qsizetype& count) const
+{
+    if (!m_ed3kBackend || !m_ed3kBackend->available())
+        return {};
+    static const QHash<QString, QString> icons{
+        {QStringLiteral("downloading"), QStringLiteral("t_downloading")}, {QStringLiteral("paused"), QStringLiteral("t_paused")},
+        {QStringLiteral("hashing"), QStringLiteral("t_waitinghash")}, {QStringLiteral("complete"), QStringLiteral("t_complete")},
+        {QStringLiteral("error"), QStringLiteral("t_error")}};
+    const QString lineTmpl = m_templateEngine->section(QStringLiteral("TRANSFER_DOWN_LINE"));
+    const QList<DownloadCategory> categories = m_preferences ? m_preferences->categories() : QList<DownloadCategory>{};
+    QString lines;
+    for (const QCborValue& value : m_ed3kBackend->downloads()) {
+        const QCborMap r = value.toMap();
+        const QString root = r.value(L("root")).toString();
+        // a single-transfer join of another network has no 64-hex root
+        if (!isEd3kRoot(root))
+            continue;
+        ++count;
+        const QString name = r.value(L("name")).toString();
+        const qint64 size = r.value(L("size")).toInteger();
+        const qint64 done = r.value(L("done")).toInteger();
+        const qint64 rate = r.value(L("rate")).toInteger();
+        const int state = int(r.value(L("state")).toInteger());
+        const int priority = int(r.value(L("priority")).toInteger());
+        const qint64 cat = r.value(L("category")).toInteger();
+        const QString gone = r.value(L("missing")).toString();   // its disk unplugged
+        const QString key = gone.isEmpty() ? ed3kStateKey(state) : QStringLiteral("error");
+        const QString status = gone.isEmpty() ? ed3kStateText(state) : tr("Files missing: %1 is not available").arg(gone);
+        const QString error = state == 4 && gone.isEmpty() ? r.value(L("error")).toString() : QString();
+        const qint64 eta = state == 3 || size <= 0 || !gone.isEmpty() ? -1 : etaSeconds(size - done, rate);
+        lines += WebTemplateEngine::substitute(lineTmpl, QHash<QString, QString>{
+            {QStringLiteral("DownloadFileName"), htmlText(name)},
+            {QStringLiteral("DownloadFileType"), fileTypeToken(name)},
+            {QStringLiteral("DownloadFileHash"), root},
+            {QStringLiteral("DownloadNetwork"), QStringLiteral("ed3k")},
+            // ratings and the fake check are the eD2K part file's
+            {QStringLiteral("DownloadCommentIcon"), QStringLiteral("none")},
+            {QStringLiteral("DownloadRating"), QStringLiteral("none")},
+            {QStringLiteral("DownloadRatingTitle"), QString()},
+            {QStringLiteral("DownloadFake"), QStringLiteral("none")},
+            {QStringLiteral("DownloadFakeTitle"), QString()},
+            {QStringLiteral("DownloadConfidence"), QString()},
+            {QStringLiteral("DownloadConfidenceKey"), QStringLiteral("none")},
+            {QStringLiteral("DownloadConfidenceTitle"), QString()},
+            {QStringLiteral("DownloadFileSize"), size > 0 ? formatByteSize(size) : QString()},
+            {QStringLiteral("DownloadSizeV"), QString::number(size)},
+            {QStringLiteral("DownloadCompleted"), formatByteSize(done)},
+            {QStringLiteral("DownloadCompletedV"), QString::number(done)},
+            {QStringLiteral("DownloadPercent"), pctText(gone.isEmpty() ? done : 0, size)},
+            {QStringLiteral("DownloadSpeed"), formatByteRate(double(rate))},
+            {QStringLiteral("DownloadSpeedV"), QString::number(rate)},
+            {QStringLiteral("DownloadRemaining"),
+             state == 3 || size <= 0 || !gone.isEmpty() ? QString() : formatRemaining(eta, size - done)},
+            {QStringLiteral("DownloadRemainingV"), QString::number(eta)},
+            {QStringLiteral("DownloadSources"), QStringLiteral("%1 (%2)").arg(
+                argStr(r.value(L("transferring")).toInteger()), argStr(r.value(L("sources")).toInteger()))},
+            {QStringLiteral("DownloadPriority"), htmlText(ed3kPriorityText(priority))},
+            // very low (4) sorts below low (0)
+            {QStringLiteral("DownloadPriorityV"), QString::number(priority == 4 ? -1 : priority)},
+            {QStringLiteral("DownloadStatus"), icons.value(key, QStringLiteral("t_waiting"))},
+            {QStringLiteral("DownloadStatusKey"), key},
+            {QStringLiteral("DownloadStatusText"), htmlText(gone.isEmpty() ? downloadStatusText(key) : tr("Files missing"))},
+            {QStringLiteral("DownloadStatusTitle"), htmlText(error.isEmpty() ? status : status + QStringLiteral(": ") + error)},
+            {QStringLiteral("DownloadCat"), QString::number(cat)},
+            {QStringLiteral("DownloadCatText"),
+             htmlText(cat > 0 && cat < categories.size() ? categories.at(cat).displayName() : tr("No category"))},
+            {QStringLiteral("AdminHidden"), isAdmin ? QString() : QStringLiteral("hidden")},
+        });
+    }
+    return lines;
+}
+
+void WebServer::webEd3kTransferAction(const QUrlQuery& form, const QString& op)
 {
     if (!m_ed3kBackend || !m_ed3kBackend->available())
         return;
     using C = Ed3kWebBackend::Control;
-    const QString op = form.queryItemValue(QStringLiteral("op"));
-    if (op == u"add") {
-        webAddAction(form, {});
-        return;
-    }
     if (op == u"clearcompleted") {
         m_ed3kBackend->control({}, C::ClearCompleted, 0);
         return;
     }
-    static const QRegularExpression hex(QStringLiteral("^[0-9a-fA-F]{64}$"));
-    int done = 0;
-    const QStringList ids = form.allQueryItemValues(QStringLiteral("ids"));
-    for (const QString& root : ids) {
-        if (!hex.match(root).hasMatch())
-            continue;
+    struct Action { C control; qint64 arg = 0; };
+    static const QHash<QString, Action> actions{
+        {QStringLiteral("pause"), {C::Pause}}, {QStringLiteral("stop"), {C::Pause}},   // ed3k has no Stop
+        {QStringLiteral("resume"), {C::Resume}}, {QStringLiteral("cancel"), {C::Cancel}},
+        {QStringLiteral("priolow"), {C::Priority, 0}}, {QStringLiteral("prionormal"), {C::Priority, 1}},
+        {QStringLiteral("priohigh"), {C::Priority, 2}}};
+    std::optional<Action> action;   // none: "prioauto", which ed3k does not have
+    if (const auto it = actions.constFind(op); it != actions.cend())
+        action = *it;
+    if (op == u"category") {
         bool ok = false;
-        if (op == u"pause")
-            ok = m_ed3kBackend->control(root, C::Pause, 0);
-        else if (op == u"resume")
-            ok = m_ed3kBackend->control(root, C::Resume, 0);
-        else if (op == u"cancel")
-            ok = m_ed3kBackend->control(root, C::Cancel, 0);
-        else if (op == u"priolow")
-            ok = m_ed3kBackend->control(root, C::Priority, 0);
-        else if (op == u"prionormal")
-            ok = m_ed3kBackend->control(root, C::Priority, 1);
-        else if (op == u"priohigh")
-            ok = m_ed3kBackend->control(root, C::Priority, 2);
-        done += ok ? 1 : 0;
+        const int cat = form.queryItemValue(QStringLiteral("cat")).toInt(&ok);
+        if (ok && m_preferences && cat >= 0 && cat < m_preferences->categoryCount())
+            action = Action{C::Category, cat};
     }
-    if (!ids.isEmpty() && done < ids.size()) {
+    int asked = 0;
+    int done = 0;
+    for (const QString& root : form.allQueryItemValues(QStringLiteral("file"))) {
+        if (!isEd3kRoot(root))
+            continue;
+        ++asked;
+        done += action && m_ed3kBackend->control(root, action->control, action->arg) ? 1 : 0;
+    }
+    if (done < asked) {
         notices().uiFailed = true;
-        notices().ui = tr("%1 of %2 download(s) did not take it.").arg(argStr(ids.size() - done), argStr(ids.size()));
+        notices().ui = tr("%1 of %2 download(s) did not take it.").arg(argStr(asked - done), argStr(asked));
     }
 }
 
@@ -842,7 +931,10 @@ QString WebServer::buildMessagesPage(bool isAdmin, const QUrlQuery& query)
             v[QStringLiteral("ChatTime")] = line.when.toString(QStringLiteral("HH:mm:ss"));
             v[QStringLiteral("ChatName")] = htmlText(line.incoming ? (line.name.isEmpty() ? peerName : line.name)
                                                                    : (m_preferences ? m_preferences->nick() : tr("Me")));
-            v[QStringLiteral("ChatText")] = htmlText(line.text);
+            v[QStringLiteral("ChatText")] = line.imagePng.isEmpty() ? htmlText(line.text)
+                : QStringLiteral("<img alt=\"captcha\" src=\"data:image/png;base64,%1\"> %2").arg(
+                      QString::fromLatin1(line.imagePng.toBase64()),
+                      htmlText(tr("Type what the picture shows and send it, or your message is not delivered.")));
             chatLines += WebTemplateEngine::substitute(chatTmpl, v);
         }
     }
