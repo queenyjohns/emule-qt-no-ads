@@ -409,6 +409,17 @@ MainWindow::MainWindow(QWidget* parent)
         const QString current = QCoreApplication::applicationVersion();
         // Below manifest "minVersion": possible major bugs, no "No" - both buttons quit
         const bool required = info.isBelowMinimum(current);
+        if (required && qEnvironmentVariableIntValue("EMULEQT_DOCKER_GUI") == 1) {
+            // run.sh restarts a closed GUI with the same old version: warn, keep running
+            const QString text = tr("%1\n\nYou are running %2, but at least %3 is required: this version may "
+                                    "have major bugs. To update, pull the new Docker image and recreate the container.")
+                                     .arg(head, current.toHtmlEscaped(), info.minVersion.toHtmlEscaped())
+                                     .replace(QLatin1Char('\n'), QStringLiteral("<br>"));
+            QMessageBox box(QMessageBox::Warning, tr("Update Required"), text, QMessageBox::Ok, this);
+            box.setTextFormat(Qt::RichText);
+            box.exec();
+            return;
+        }
         const QString body = (required
             ? tr("%1\n\nYou are running %2, but at least %3 is required: this version may "
                  "have major bugs. eMule Qt will exit now. Open the eMule Qt website?")
@@ -719,6 +730,7 @@ void MainWindow::showOptionsDialog(int page)
         update();
 
     // Rebuild toolbar if speed graph visibility changed
+    applyToolbarKeyTips();   // extended controls may have changed
     if (thePrefs.showSpeedGraph() != hadSpeedGraph)
         rebuildToolbar();
     else if (m_speedGraph)
@@ -1717,7 +1729,7 @@ bool MainWindow::eventFilter(QObject* obj, QEvent* event)
 }
 
 // ---------------------------------------------------------------------------
-// Clipboard monitoring — prompt user when ed2k/ed3k file links are copied
+// Clipboard monitoring — prompt user when ed2k/ed3k file links or magnets are copied
 // ---------------------------------------------------------------------------
 
 void MainWindow::onClipboardChanged()
@@ -1757,10 +1769,15 @@ void MainWindow::onClipboardChanged()
     // Check if any line contains a link we act on. HTTP Cache configuration links
     // count: copying one off a server's install page is how it is meant to be
     // used, and Ed2kLinkImporter always confirms before storing anything.
-    // ed3k file links too (the importer hands them to ExternalLinkHandler, which asks)
+    // ed3k file links and BitTorrent magnets too: the importer asks once for all of them
     const auto kinds = Ed2kLinkImporter::linkKindsIn(text);
+#ifdef EMULE_HAVE_BITTORRENT
+    const bool magnets = thePrefs.btEnabled() && Ed2kLinkImporter::hasClipboardMagnet(text);
+#else
+    constexpr bool magnets = false;
+#endif
     const bool ed3kFiles = thePrefs.ed3kEnabled() && Ed2kLinkImporter::hasEd3kClipboardFileLink(text);
-    if (!(kinds & (Ed2kLinkImporter::LinkKind::File | Ed2kLinkImporter::LinkKind::HttpCache)) && !ed3kFiles) {
+    if (!(kinds & (Ed2kLinkImporter::LinkKind::File | Ed2kLinkImporter::LinkKind::HttpCache)) && !ed3kFiles && !magnets) {
         m_lastClipboardContents = text;  // nothing here for us; never look at it again
         return;
     }
@@ -2310,6 +2327,14 @@ void MainWindow::rebuildToolbar()
         auto* action = m_toolbar->addAction(icon, tr(def->label));
         action->setProperty("baseIcon", icon);   // the icon without the unread badge
         m_toolbarActions[id] = action;
+        // MFC's toolbar & mnemonics (Alt+T Transfers, ...); hidden button = key off.
+        // Not on macOS: Option+letter types text there (Option+L is @ on German layouts)
+#ifndef Q_OS_MACOS
+        const QKeySequence mnemonic(Qt::ALT | Qt::Key(def->mnemonic));
+        action->setProperty("mnemonicKeys", mnemonic);
+        if (id != ToolbarButtonId::Tools)
+            action->setShortcut(mnemonic);
+#endif
 
         if (def->tabIndex >= 0) {
             // Tab button
@@ -2332,6 +2357,9 @@ void MainWindow::rebuildToolbar()
                     m_toolbar->widgetForAction(action))) {
                 toolsBtn->setMenu(m_toolsMenu);
                 toolsBtn->setPopupMode(QToolButton::InstantPopup);
+                // the action itself never fires on a menu button: open the menu
+                if (const auto keys = action->property("mnemonicKeys").value<QKeySequence>(); !keys.isEmpty())
+                    connect(new QShortcut(keys, toolsBtn), &QShortcut::activated, toolsBtn, &QToolButton::showMenu);
             }
         } else if (id == ToolbarButtonId::Help) {
             connect(action, &QAction::triggered, this, [] {
@@ -2374,6 +2402,7 @@ void MainWindow::rebuildToolbar()
 
     applyFeatureTabs();
     applyToolbarBadges();
+    applyToolbarKeyTips();
     m_toolbarSizer->update();   // style may have changed: no layout request then
 }
 
@@ -4120,6 +4149,22 @@ void MainWindow::loadCoreWebServices()
         if (!text.isEmpty())
             WebServices::instance().setCoreText(QString::fromUtf8(text));
     });
+}
+
+void MainWindow::applyToolbarKeyTips()
+{
+    // the key in the tooltip, as context menus show theirs: extended controls only
+    const bool show = thePrefs.showExtControls();
+    for (auto it = m_toolbarActions.cbegin(); it != m_toolbarActions.cend(); ++it) {
+        QAction* action = it.value();
+        // Connect's text changes with the state: its default tooltip follows it
+        if (it.key() == ToolbarButtonId::Connect)
+            continue;
+        const auto keys = action->property("mnemonicKeys").value<QKeySequence>();
+        action->setToolTip(show && !keys.isEmpty()
+            ? QStringLiteral("%1 (%2)").arg(action->iconText(), keys.toString(QKeySequence::NativeText))
+            : QString());
+    }
 }
 
 } // namespace eMule
