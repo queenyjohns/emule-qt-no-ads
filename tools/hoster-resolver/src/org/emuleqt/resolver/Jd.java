@@ -272,6 +272,17 @@ final class Jd {
         return p == null ? null : p.getDisplayName();
     }
 
+    /** Simple class name of the crawler plugin that takes @p url; null: none. No network. */
+    static String crawlerClass(final String url) {
+        for (final LazyCrawlerPlugin p : CrawlerPluginController.getInstance().list()) {
+            if (!isGeneric(p.getDisplayName()) && p.canHandle(url)) {
+                final String c = p.getClassName();
+                return c.substring(c.lastIndexOf('.') + 1);
+            }
+        }
+        return null;
+    }
+
     /** Runs the link through JD's crawler: decrypters first, then host plugins. */
     static List<DownloadLink> crawl(final String url) throws InterruptedException {
         return crawl(url, false);
@@ -292,6 +303,11 @@ final class Jd {
             final DownloadLink dl = cl.getDownloadLink();
             if (dl == null || dl.getDefaultPlugin() == null) {
                 continue;
+            }
+            // the package the plugin gave (a video's title) sits on the crawled link only
+            final jd.controlling.linkcrawler.PackageInfo pi = cl.getDesiredPackageInfo();
+            if (pi != null && pi.getName() != null && !pi.getName().isEmpty()) {
+                dl.getTempProperties().setProperty(Variants.PACKAGE, pi.getName());
             }
             final String name = dl.getDefaultPlugin().getHost();
             final String found = dl.getPluginPatternMatcher();

@@ -19,7 +19,7 @@ PasteTextDialog::Chrome pasteLinksChrome(const QStringList& categories,
 {
     PasteTextDialog::Chrome chrome{TransferPanel::pasteLinksText(),
                                    QStringLiteral(":/icons/eD2kLinkPaste.ico"),
-                                   PasteLinksDialog::tr("eD2K Links:"),
+                                   PasteLinksDialog::tr("eD&2K Links:"),
                                    PasteLinksDialog::tr("Paste one or more ed2k:// links here, one per line..."),
                                    PasteLinksDialog::tr("Download")};
     // without "New..." only when there is a category to pick (MFC hides its tabs then)
@@ -70,6 +70,8 @@ void PasteLinksDialog::onAccepted()
                 ScrollMessageBox::warning(self, tr("Invalid Links"),
                     tr("The following links could not be parsed:\n\n%1")
                         .arg(result.invalid.join(QLatin1Char('\n'))));
+                if (!self)
+                    return;   // gone while the message was open
             }
 
             // Skipped links report themselves — the importer logs each one and, for a single

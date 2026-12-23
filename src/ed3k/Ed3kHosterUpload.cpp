@@ -14,7 +14,9 @@
 #include "archive/ArchiveVolumeWriter.h"
 #include "utils/BackgroundFileWriter.h"
 #include "utils/ArgStr.h"
+#include "utils/HashReads.h"
 #include "utils/Log.h"
+#include "utils/OwnerOnly.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -95,6 +97,14 @@ bool domainMatches(const QString& account, const QString& domain)
     return a == d || a.endsWith(QLatin1Char('.') + d) || d.endsWith(QLatin1Char('.') + a);
 }
 
+/// Packing, one at a time. Not waited for at shutdown: a job stopped in it is queued again at
+/// the next start and writes every volume anew.
+QThreadPool& packPool()
+{
+    static QThreadPool* const p = HashReads::makePool(1);
+    return *p;
+}
+
 /// hashes the volumes of an external tool (one read each)
 std::optional<QString> hashFiles(std::vector<UploadVolume>& volumes, const std::atomic<bool>& cancel)
 {
@@ -159,7 +169,8 @@ std::optional<lockerup::Session> jdSession(const QByteArray& json)
             out.cookies.append(QJsonObject{{QStringLiteral("name"), name},
                                            {QStringLiteral("value"), c.value(QStringLiteral("value")).toString()},
                                            {QStringLiteral("domain"), domain},
-                                           {QStringLiteral("path"), path}});
+                                           {QStringLiteral("path"), path},
+                                           {QStringLiteral("secure"), c.value(QStringLiteral("secure")).toBool()}});
         }
     }
     if (out.cookies.isEmpty())
@@ -576,6 +587,7 @@ void Ed3kHosterUpload::load()
     QFile f(configPath(QStringLiteral("jobs.json")));
     if (!f.open(QIODevice::ReadOnly))
         return;
+    (void)makeOwnerOnly(f.fileName());   // written by an older version
     const QJsonObject root = QJsonDocument::fromJson(f.readAll()).object();
     for (const QJsonValue& v : root.value(QStringLiteral("jobs")).toArray())
         if (auto j = jobFromJson(v.toObject()))
@@ -605,8 +617,12 @@ void Ed3kHosterUpload::save()
     // nothing on disk until there is something to keep (config-folder-layout)
     if (m_jobs.empty() && m_keep.isEmpty() && !QFile::exists(configPath(QStringLiteral("jobs.json"))))
         return;
+    // signing seeds, volume keys, passwords, delete links
     BackgroundFileWriter::instance().write(configPath(QStringLiteral("jobs.json")), QJsonDocument(root).toJson(QJsonDocument::Compact),
-                                           &BackgroundFileWriter::saveFile);
+                                           [](const QString& path, const QByteArray& data) {
+                                               QDir().mkpath(QFileInfo(path).absolutePath());
+                                               return writeOwnerOnly(path, data);
+                                           });
 }
 
 void Ed3kHosterUpload::tick()
@@ -755,10 +771,12 @@ void Ed3kHosterUpload::startPack(UploadJob& job)
     const QPointer<Ed3kHosterUpload> self(this);
     const QString id = job.id;
     logHosterUpload(QStringLiteral("hoster upload: packing %1 (%2 MiB volumes)").arg(name).arg(job.partBytes >> 20));
-    QThreadPool::globalInstance()->start([self, id, o, input, name, external, command, cancel, oldRoots] {
+    packPool().start([self, id, o, input, name, external, command, cancel, oldRoots] {
         std::vector<UploadVolume> out;
         QString error;
         if (external) {
+            // volumes of a pack cut short: the tool would refuse or extend them
+            ArchiveVolumeWriter::removeVolumes(o);
             auto r = ArchiveVolumeWriter::runExternal(command, input, o, cancel.get());
             if (!r.ok()) {
                 error = r.error;
@@ -1156,6 +1174,11 @@ void Ed3kHosterUpload::publish(UploadJob& job)
             if (!l.offline)
                 live.push_back(&l);
         if (job.mode == 1) {
+            // jobs.json damaged: no one could open these copies
+            if (!live.empty() && (v.key.size() != 32 || v.iv.size() != 16 || v.digest.size() != 32)) {
+                logHosterUploadWarning(QStringLiteral("hoster upload: sealed links of %1 not shared: its key is damaged").arg(v.name));
+                continue;
+            }
             std::vector<ffi::LinkSourceIn> sources;
             for (const UploadLink* l : live) {
                 if (int(sources.size()) >= kShareLinks)
@@ -1169,7 +1192,7 @@ void Ed3kHosterUpload::publish(UploadJob& job)
                 sealed.alg = 1;
                 std::copy_n(reinterpret_cast<const std::uint8_t*>(v.key.constData()), 32, sealed.key.begin());
                 std::copy_n(reinterpret_cast<const std::uint8_t*>(v.iv.constData()), 16, sealed.iv.begin());
-                std::copy_n(reinterpret_cast<const std::uint8_t*>(v.digest.constData()), std::min<qsizetype>(v.digest.size(), 32), sealed.digest.begin());
+                std::copy_n(reinterpret_cast<const std::uint8_t*>(v.digest.constData()), 32, sealed.digest.begin());
                 s.sealed = sealed;
                 sources.push_back(std::move(s));
             }

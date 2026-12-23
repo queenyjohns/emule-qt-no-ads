@@ -338,6 +338,7 @@
     <ClCompile Include="utils\BackgroundFileWriter.cpp" />
     <ClCompile Include="utils\BlockFileWriter.cpp" />
     <ClCompile Include="utils\DiskLoadLimiter.cpp" />
+    <ClCompile Include="utils\HashReads.cpp" />
     <ClCompile Include="utils\DiskPool.cpp" />
     <ClCompile Include="utils\StorageWatch.cpp" />
     <ClCompile Include="utils\ReadOnceHint.cpp" />
@@ -407,6 +408,7 @@
     <ClCompile Include="stats\CardinalitySketch.cpp" />
     <ClCompile Include="stats\CountryCensus.cpp" />
     <ClCompile Include="client\ClientCensus.cpp" />
+    <ClCompile Include="stats\RouteCensus.cpp" />
     <ClCompile Include="client\DlpLoader.cpp" />
     <ClCompile Include="stats\StatsHistory.cpp" />
     <ClCompile Include="stats\SaveFolderSpace.cpp" />
@@ -696,6 +698,7 @@
     <ClInclude Include="files\HashProgress.h" />
     <ClInclude Include="files\SideHasher.h" />
     <ClInclude Include="utils\DiskLoadLimiter.h" />
+    <ClInclude Include="utils\HashReads.h" />
     <ClInclude Include="utils\ReadOnceHint.h" />
     <ClInclude Include="utils\StallWatchdog.h" />
     <ClInclude Include="utils\BuildId.h" />
@@ -709,6 +712,7 @@
     <ClInclude Include="utils\CandidateName.h" />
     <ClInclude Include="utils\PathUtils.h" />
     <ClInclude Include="utils\DiskPool.h" />
+    <ClInclude Include="utils\ShutdownFlag.h" />
     <ClInclude Include="utils\StorageWatch.h" />
     <ClInclude Include="utils\PrefetchFileDevice.h" />
     <ClInclude Include="utils\SafeRemove.h" />
@@ -777,6 +781,7 @@
     <ClInclude Include="files\StatisticFile.h" />
     <ClInclude Include="stats\CardinalitySketch.h" />
     <ClInclude Include="stats\CountryCensus.h" />
+    <ClInclude Include="stats\RouteCensus.h" />
     <ClInclude Include="client\ClientCensus.h" />
     <ClInclude Include="client\DlpLoader.h" />
     <ClInclude Include="stats\NetworkCounters.h" />

@@ -97,6 +97,9 @@ using Kind = PrefSpec::Kind;
               "to. Empty = any. A change closes every connection and reconnects on the new "
               "interface at once, no restart. While the selected interface is missing nothing "
               "connects.");
+    t << flag("versionCheckEnabled", "Check for a new eMuleQt version every versionCheckDays days.");
+    t << number("versionCheckDays", 1, 14, "days", "How often the new version check runs; with "
+                "--autoupdate also how often the core updates itself.");
 
     // --- Speed and connection limits ---
     section("connection");
@@ -122,7 +125,7 @@ using Kind = PrefSpec::Kind;
     t << number("queueSize", 2000, 50000, "", "Upload queue length in clients.");
     t << number("uploadSlotTargetRate", 0, Preferences::kMaxUploadSlotTargetRate, "KiB/s",
                 "Target rate per upload slot; fewer slots at a higher rate. 0 = automatic, else 12 or more "
-                "(Options slider up to 256, 512 from a 500 Mbit/s upload line).");
+                "(Options slider up to 384, 1024 from a 500 Mbit/s upload line).");
     t << flag("uploadUnderfillSlots", "Open extra upload slots, up to twice the normal count, while the "
               "upload limit is not reached because the peers take too little.");
     t << number("powerShareMode", 0, 2, "", "PowerShare for shared files without a mode of their own: their "
@@ -274,6 +277,8 @@ using Kind = PrefSpec::Kind;
                                     "client lists. Always on in single transfer mode.");
     t << number("btListenPort", 1, 65535, "", "TCP and UDP port for BitTorrent peers.");
     t << text("btDownloadDir", 4096, "Folder torrents are saved to. Empty = the incoming folder.");
+    t << text("btWatchDir", 4096, "Folder watched for .torrent files: each one dropped there is added. "
+              "Empty = none.");
     t << number("btMaxDownloadKb", 0, kMaxU32, "KiB/s", "BitTorrent download limit. 0 = unlimited.");
     t << number("btMaxUploadKb", 0, kMaxU32, "KiB/s", "BitTorrent upload limit. 0 = unlimited.");
     t << flag("btStopAfterMetadata", "Stop new torrents once their file list is known, to pick files first.");
@@ -453,6 +458,10 @@ using Kind = PrefSpec::Kind;
     t << number("ed3kHosterMaxStreams", 1, 16, "", "Hoster downloads at once (one per hoster and account in any case).");
     t << number("ed3kHosterMaxPerHoster", 0, 16, "", "Hoster downloads at once per hoster, so one hoster cannot take all; "
                                                      "0 = off (only the limit over all hosters).");
+    t << number("ed3kHosterDownloadMaxRate", 0, 4194304, "KiB/s", "Download speed cap for all hoster downloads on top of "
+                                                                 "the bandwidth split; 0 = none.");
+    t << number("ed3kHosterDownloadRateShare", 1, 99, "%", "Share of the download limit kept for hoster downloads while "
+                                                          "eD2K, Usenet and BitTorrent download too; idle line is borrowed.");
     t << flag("ed3kHosterSolversEnabled", "Send hoster puzzles to the captcha solver services given first.");
     t << flag("ed3kHosterDebridEnabled", "Download links of hosters without an own premium account through the "
                                          "multi-hoster accounts given (Real-Debrid, AllDebrid, ...).");
@@ -467,11 +476,17 @@ using Kind = PrefSpec::Kind;
                                  "interface (e.g. a VPN) and leave directly, like JDownloader. The hoster sees "
                                  "this computer's own address. P2P stays on the bound interface.");
     t << flag("ed3kHosterFromPeers", "Use hoster links that peers and Kad name for a download.");
+    t << flag("ed3kHosterFindOnEd3k", "Look hoster links and folder links up on ed3k: a known file also comes from ed3k "
+                                      "users. Unfinished downloads are looked up again every hour. Off: no lookup is sent, "
+                                      "and files bought from credit proxies are not proven by such records.");
     t << flag("ed3kHosterExtract", "Unpack finished hoster archives into incoming/<package>/ and share the files. "
                                    "The archives stay in Temp.");
     t << flag("ed3kHosterShareFiles", "Share finished hoster downloads (and what their archives held) on eD2K/Kad "
                                      "(and ed3k). Off: never shared there, also inside incoming.");
     t << flag("ed3kHosterDeleteArchives", "Delete hoster archives after a good unpack (only with ed3kHosterExtract).");
+    t << advanced(flag("ed3kHosterKeepWritesAtStop", "At shutdown, hoster block writes still queued land on disk "
+                                                     "and count, instead of being dropped and downloaded again. "
+                                                     "Exit waits for the disk."));
     t << flag("ed3kHosterClipboard", "The GUI watches the clipboard for http/https hoster links.");
     t << flag("ed3kHosterLinkGrabber", "Hoster links collect in the Link Grabber (crawled, checked, editable) before downloading.");
     t << flag("ed3kHosterGrabAll", "Click'n'Load, Add Links and DLC files go to the Link Grabber too; search results never do.");

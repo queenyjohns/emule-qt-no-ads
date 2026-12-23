@@ -13,6 +13,7 @@
 #include "net/EMSocket.h"
 #include "net/ListenSocket.h"
 #include "net/Packet.h"
+#include "net/ProxySettings.h"
 #include "net/quic/QuicNatConnection.h"
 #include "net/quic/QuicNatEndpoint.h"
 #include "net/quic/QuicNatIo.h"
@@ -144,7 +145,17 @@ uint32 AppNatEnv::udpSeenIPv4() const
 
 Address AppNatEnv::ourPublicIPv6() const
 {
-    return theApp.hasConfidentPublicIPv6() ? theApp.publicIPv6() : Address();
+    return theApp.hasConfidentPublicIPv6() && !proxied() ? theApp.publicIPv6() : Address();
+}
+
+bool AppNatEnv::proxied() const
+{
+    return thePrefs.proxySettings().useProxy;
+}
+
+bool AppNatEnv::proxyReachesIPv6() const
+{
+    return eMule::proxyReachesIPv6(thePrefs.proxySettings());
 }
 
 bool AppNatEnv::firewalled() const

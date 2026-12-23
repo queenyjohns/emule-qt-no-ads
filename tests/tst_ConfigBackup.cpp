@@ -4,10 +4,12 @@
 #include "TestHelpers.h"
 
 #include "app/ConfigBackup.h"
+#include "utils/OwnerOnly.h"
 #include "utils/BackgroundFileWriter.h"
 
 #include <QDir>
 #include <QFile>
+#include <QProcess>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -37,6 +39,9 @@ class tst_ConfigBackup : public QObject {
 private slots:
     void copiesTheProfileWithoutLogsAndCaches();
     void refusesAFolderInsideTheConfig();
+    void refusesFoldersOthersCanRead();
+    void theFolderIsTheOwnersOnly();
+    void refusesAFolderItCannotClose();
     void refusesAMissingFolder();
     void skipRules();
     void saveKeepsThePreviousFileAsBak();
@@ -56,7 +61,7 @@ void tst_ConfigBackup::copiesTheProfileWithoutLogsAndCaches()
     put(cfg.filePath(QStringLiteral("crashes/a.dmp")), "x");
 
     const auto out = ConfigBackup::run(cfg.path(), dest.path());
-    QVERIFY2(out.has_value(), qPrintable(out ? QString() : out.error()));
+    QVERIFY2(out.has_value(), qPrintable(out ? QString() : out.error().text));
     QCOMPARE(out->files, 3);
     QCOMPARE(out->failed, 0);
     const QDir b(out->folder);
@@ -81,6 +86,61 @@ void tst_ConfigBackup::refusesAFolderInsideTheConfig()
     QDir(cfg.path()).mkpath(QStringLiteral("backups"));
     QVERIFY(!ConfigBackup::run(cfg.path(), cfg.filePath(QStringLiteral("backups"))).has_value());
     QVERIFY(!ConfigBackup::run(cfg.path(), cfg.path()).has_value());
+}
+
+void tst_ConfigBackup::refusesFoldersOthersCanRead()
+{
+    QTemporaryDir cfg;
+    QTemporaryDir dest;
+    put(cfg.filePath(QStringLiteral("preferences.yml")), "a: 1\n");
+    QVERIFY(QDir(dest.path()).mkpath(QStringLiteral("shared/deep")));
+    QVERIFY(QDir(dest.path()).mkpath(QStringLiteral("shared2")));
+    const QStringList refused{dest.filePath(QStringLiteral("shared")), dest.filePath(QStringLiteral("gone")), {}};
+    QVERIFY(!ConfigBackup::run(cfg.path(), dest.filePath(QStringLiteral("shared")), refused).has_value());
+    QVERIFY(!ConfigBackup::run(cfg.path(), dest.filePath(QStringLiteral("shared/deep")), refused).has_value());
+    QVERIFY(ConfigBackup::run(cfg.path(), dest.filePath(QStringLiteral("shared2")), refused).has_value());
+    QVERIFY(ConfigBackup::run(cfg.path(), dest.path(), refused).has_value());   // the parent is not shared
+#ifndef Q_OS_WIN
+    QVERIFY(QFile::link(refused.first(), dest.filePath(QStringLiteral("link"))));
+    QVERIFY(!ConfigBackup::run(cfg.path(), dest.filePath(QStringLiteral("link")), refused).has_value());
+#endif
+}
+
+void tst_ConfigBackup::theFolderIsTheOwnersOnly()
+{
+    QTemporaryDir cfg;
+    QTemporaryDir dest;
+    put(cfg.filePath(QStringLiteral("preferences.yml")), "a: 1\n");
+    const auto out = ConfigBackup::run(cfg.path(), dest.path());
+    QVERIFY(out.has_value());
+    QVERIFY(isOwnerOnly(out->folder));
+}
+
+/// its access cannot be set: refused, no secret copied and no folder left; made when allowed
+void tst_ConfigBackup::refusesAFolderItCannotClose()
+{
+#ifndef Q_OS_WIN
+    QSKIP("Windows ACLs");
+#else
+    QTemporaryDir cfg;
+    QTemporaryDir dest;
+    put(cfg.filePath(QStringLiteral("preferences.yml")), "a: 1\n");
+    // OWNER RIGHTS: what is made in it cannot have its DACL changed, not even by its owner
+    QCOMPARE(QProcess::execute(QStringLiteral("icacls"), {QDir::toNativeSeparators(dest.path()), QStringLiteral("/deny"),
+                                                          QStringLiteral("*S-1-3-4:(OI)(CI)(IO)(WDAC)")}), 0);
+    const auto out = ConfigBackup::run(cfg.path(), dest.path());
+    QVERIFY(!out.has_value());
+    QVERIFY(out.error().readable);
+    QVERIFY(QDir(dest.path()).isEmpty());
+
+    const auto allowed = ConfigBackup::run(cfg.path(), dest.path(), {}, true);
+    QVERIFY2(allowed.has_value(), qPrintable(allowed ? QString() : allowed.error().text));
+    QCOMPARE(slurp(QDir(allowed->folder).filePath(QStringLiteral("preferences.yml"))), QByteArray("a: 1\n"));
+    // allowed says nothing about the folders never backed up to
+    const auto shared = ConfigBackup::run(cfg.path(), dest.path(), {dest.path()}, true);
+    QVERIFY(!shared.has_value());
+    QVERIFY(!shared.error().readable);
+#endif
 }
 
 void tst_ConfigBackup::refusesAMissingFolder()

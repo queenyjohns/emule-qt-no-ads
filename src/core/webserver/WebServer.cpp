@@ -894,6 +894,13 @@ void WebServer::stop()
     delete m_eventHeartbeat;
     m_eventHeartbeat = nullptr;
 
+    // Same for answers still pending (pool read, byte wait): ~QHttpServerResponder
+    // touches its stream, which dies with the server.
+    for (const auto& weak : m_pendingResponders)
+        if (const PendingResponder pending = weak.lock())
+            pending->reset();
+    m_pendingResponders.clear();
+
     m_server.reset();   // Destroys QHttpServer + owned QTcpServer
     m_tcpServer = nullptr;
     m_qbitSessions.clear();
@@ -1189,7 +1196,7 @@ bool WebServer::requestBodyTooLarge(const QHttpServerRequest& req)
     if (size <= kAnonBodyCap)
         return false;
     const bool tooLarge = size > kAuthBodyCap
-        || !(apiKeyMatches(req.headers()) || webSession(req).valid);
+        || !(apiKeyMatches(req.headers()) || webSession(req).valid || hasQBitSession(req));
     if (tooLarge) {
         logDebug([&]() -> QString { return QStringLiteral("WebServer: 413 — %1 byte body from %2 to %3")
                        .arg(size).arg(req.remoteAddress().toString(), req.url().path()); });
@@ -1228,15 +1235,21 @@ void WebServer::handlePreviewStream(const QString& hash, const QHttpServerReques
     // the preallocated part file. Off: the part file as it is on disk.
     const QByteArray rangeHeader = req.headers().combinedValue(QByteArrayLiteral("Range"));
     const bool seeking = m_preferences && m_preferences->downloadSeeking();
-    auto pending = std::make_shared<QHttpServerResponder>(std::move(responder));
+    auto pending = holdResponder(responder);
     auto drop = streamConnection(req);
 
     // ed3k: a 64-hex root names its part file (or the finished file)
     if (hash.size() == 64 && seeking && m_ed3kStreamResolver) {
         auto probe = [this, hash, claim = claimPlayer(hash)](qint64 offset) {
-            return m_ed3kStreamResolver
+            UsenetStreamSource src = m_ed3kStreamResolver
                 ? m_ed3kStreamResolver(hash, offset, steersPlayer(hash, claim.get()))
                 : UsenetStreamSource{};
+            // no download of it: a whole shared file (upload lists' Preview)
+            QString path;
+            QString fileName;
+            if (!src.found && m_ed3kFileResolver && m_ed3kFileResolver(hash, path, fileName))
+                return wholeFileSource(path, fileName);
+            return src;
         };
         serveWhenAvailable(std::move(pending), std::move(probe), rangeHeader, kDownloadStreamWaitMs,
                            QStringLiteral("ed3k preview"), std::move(drop));
@@ -1257,14 +1270,14 @@ void WebServer::handlePreviewStream(const QString& hash, const QHttpServerReques
 
     if (!m_downloadQueue) {
         logDebug([&]() -> QString { return QStringLiteral("Preview: 500 — download queue not available"); });
-        pending->sendResponse(jsonError(500, QStringLiteral("Download queue not available")));
+        (*pending)->sendResponse(jsonError(500, QStringLiteral("Download queue not available")));
         return;
     }
 
     std::array<uint8, 16> hashBytes{};
     if (hash.size() != 32 || decodeBase16(hash, hashBytes.data(), 16) != 16) {
         logDebug([&]() -> QString { return QStringLiteral("Preview: 400 — invalid hash format: %1").arg(hash); });
-        pending->sendResponse(jsonError(400, QStringLiteral("Invalid hash format")));
+        (*pending)->sendResponse(jsonError(400, QStringLiteral("Invalid hash format")));
         return;
     }
 
@@ -1347,7 +1360,7 @@ void WebServer::handleTorrentPreviewStream(const QString& id, const QString& fil
     auto resolve = [this, id, fileIndex](bool fetch, qint64 offset) {
         return m_btStreamResolver ? m_btStreamResolver(id, fileIndex, offset, fetch) : UsenetStreamSource{};
     };
-    serveDownloadPreview(std::make_shared<QHttpServerResponder>(std::move(responder)), std::move(resolve),
+    serveDownloadPreview(holdResponder(responder), std::move(resolve),
                          rangeHeader, kDownloadStreamWaitMs, QStringLiteral("Torrent preview"), true,
                          streamConnection(req));
 }
@@ -1367,7 +1380,7 @@ void WebServer::handleHosterPreviewStream(const QString& id, const QHttpServerRe
     auto resolve = [this, id](bool fetch, qint64 offset) {
         return m_hosterStreamResolver ? m_hosterStreamResolver(id, offset, fetch) : UsenetStreamSource{};
     };
-    serveDownloadPreview(std::make_shared<QHttpServerResponder>(std::move(responder)), std::move(resolve),
+    serveDownloadPreview(holdResponder(responder), std::move(resolve),
                          rangeHeader, kDownloadStreamWaitMs, QStringLiteral("Hoster preview"), true,
                          streamConnection(req));
 }
@@ -1432,12 +1445,21 @@ void WebServer::handleUsenetPreviewStream(const QString& itemId, const QString& 
         ask.wantOffset = offset;
         return m_usenetStreamResolver ? m_usenetStreamResolver(ask) : UsenetStreamSource{};
     };
-    serveDownloadPreview(std::make_shared<QHttpServerResponder>(std::move(responder)), std::move(resolve),
+    serveDownloadPreview(holdResponder(responder), std::move(resolve),
                          rangeHeader, kStreamWaitMs, QStringLiteral("Usenet preview"), true,
                          streamConnection(req));
 }
 
-void WebServer::serveDownloadPreview(std::shared_ptr<QHttpServerResponder> responder,
+WebServer::PendingResponder WebServer::holdResponder(QHttpServerResponder& responder)
+{
+    std::erase_if(m_pendingResponders, [](const auto& weak) { return weak.expired(); });
+    auto pending = std::make_shared<std::unique_ptr<QHttpServerResponder>>(
+        std::make_unique<QHttpServerResponder>(std::move(responder)));
+    m_pendingResponders.push_back(pending);
+    return pending;
+}
+
+void WebServer::serveDownloadPreview(PendingResponder responder,
                                      std::function<UsenetStreamSource(bool fetch, qint64 offset)> resolve,
                                      const QByteArray& rangeHeader, int waitMs, const QString& what,
                                      bool alwaysFetch, StreamConnection conn)
@@ -1455,7 +1477,7 @@ void WebServer::serveDownloadPreview(std::shared_ptr<QHttpServerResponder> respo
                        std::move(conn));
 }
 
-void WebServer::serveWhenAvailable(std::shared_ptr<QHttpServerResponder> responder,
+void WebServer::serveWhenAvailable(PendingResponder responder,
                                    std::function<UsenetStreamSource(qint64 offset)> probe,
                                    const QByteArray& rangeHeader, int waitMs, const QString& what,
                                    StreamConnection conn)
@@ -1472,7 +1494,7 @@ void WebServer::serveWhenAvailable(std::shared_ptr<QHttpServerResponder> respond
                       const UsenetStreamSource& now, bool timedOut) -> bool {
         if (!now.found) {
             logDebug([&]() -> QString { return QStringLiteral("%1: 404 — file gone").arg(what); });
-            responder->sendResponse(jsonError(404, QStringLiteral("File not found")));
+            (*responder)->sendResponse(jsonError(404, QStringLiteral("File not found")));
             return true;
         }
         // A compressed, solid or encrypted archive will never be mappable. Waiting
@@ -1480,12 +1502,12 @@ void WebServer::serveWhenAvailable(std::shared_ptr<QHttpServerResponder> respond
         // reason says "not ever", which is what the user needs to know.
         if (!now.notSeekableReason.isEmpty()) {
             logDebug([&]() -> QString { return QStringLiteral("%1: 406 — %2").arg(what, now.notSeekableReason); });
-            responder->sendResponse(jsonError(406, now.notSeekableReason));
+            (*responder)->sendResponse(jsonError(406, now.notSeekableReason));
             return true;
         }
         const bool pastEnd = now.totalSize > 0 && wantStart >= now.totalSize;
         if (now.availableEnd > wantStart || pastEnd) {
-            streamWindow(*responder, now, probe, rangeHeader, waitMs, what, conn);
+            streamWindow(**responder, now, probe, rangeHeader, waitMs, what, conn);
             return true;
         }
         if (!timedOut)
@@ -1495,7 +1517,7 @@ void WebServer::serveWhenAvailable(std::shared_ptr<QHttpServerResponder> respond
         // a player hanging on a request that might take the rest of the download.
         logDebug([&]() -> QString { return QStringLiteral("%1: 416 — timed out waiting for byte %2 of \"%3\" (have %4)")
                        .arg(argStr(what), argStr(wantStart), argStr(now.fileName), argStr(now.availableEnd)); });
-        responder->sendResponse(rangeNotSatisfiable(now.totalSize > 0 ? now.totalSize : now.availableEnd));
+        (*responder)->sendResponse(rangeNotSatisfiable(now.totalSize > 0 ? now.totalSize : now.availableEnd));
         return true;
     };
 
@@ -1510,7 +1532,8 @@ void WebServer::serveWhenAvailable(std::shared_ptr<QHttpServerResponder> respond
     // This runs on the daemon's event loop — the same thread as the downloads —
     // so sleeping here would stall the very transfers being waited for. The
     // responder is held instead and answered from the poll.
-    auto* timer = new QTimer(this);
+    // The server's child: a wait must not outlive stop().
+    auto* timer = new QTimer(m_server.get());
     timer->setInterval(kStreamPollMs);
     // A download still gaining bytes renews the wait: a 416 stops the player for good,
     // and a seek's bytes may queue behind what the sources were already asked for
@@ -1528,7 +1551,7 @@ void WebServer::serveWhenAvailable(std::shared_ptr<QHttpServerResponder> respond
         if (alive && !alive()) {
             logDebug([&]() -> QString { return QStringLiteral("%1: player gone while waiting for byte %2")
                            .arg(argStr(what), argStr(wantStart)); });
-            responder->sendResponse(rangeNotSatisfiable(0));
+            (*responder)->sendResponse(rangeNotSatisfiable(0));
             timer->stop();
             timer->deleteLater();
             return;
@@ -1727,7 +1750,7 @@ void WebServer::sendWindow(QHttpServerResponder& responder, PreviewWindow w, con
     // Usually one piece — but a window landing on a volume boundary spans two
     // files, and stitching them is what makes a RAR set look like one file.
     // Read on the pool, answered back here
-    auto pending = std::make_shared<QHttpServerResponder>(std::move(responder));
+    auto pending = holdResponder(responder);
     auto window = std::make_shared<PreviewWindow>(std::move(w));
     QThreadPool::globalInstance()->start([self = QPointer<WebServer>(this), window, fileName, rangeEnd,
                                           pending]() mutable {
@@ -1736,8 +1759,8 @@ void WebServer::sendWindow(QHttpServerResponder& responder, PreviewWindow w, con
         QMetaObject::invokeMethod(QCoreApplication::instance(), [self, window = std::move(window), fileName,
                                                                  data = std::move(data),
                                                                  pending = std::move(pending)] {
-            if (self)
-                pending->sendResponse(self->windowResponse(*window, fileName, data));
+            if (self && *pending)
+                (*pending)->sendResponse(self->windowResponse(*window, fileName, data));
         });
     });
 }
@@ -2202,15 +2225,15 @@ void WebServer::handleIncomingStream(const QHttpServerRequest& req,
     const QByteArray rangeHeader = req.headers().combinedValue(QByteArrayLiteral("Range"));
 
     // Resolve, stat, sniff and open on the pool; answer back here
-    auto pending = std::make_shared<QHttpServerResponder>(std::move(responder));
+    auto pending = holdResponder(responder);
     QThreadPool::globalInstance()->start([self = QPointer<WebServer>(this), dirs = incomingDirs(), rel,
                                           rangeHeader, pending]() mutable {
         auto send = prepareIncomingSend(dirs, rel, &rangeHeader);
         // Moved, not copied: the responder must die on the core thread
         QMetaObject::invokeMethod(QCoreApplication::instance(), [self, send = std::move(send),
                                                                  pending = std::move(pending)] {
-            if (self)
-                self->sendIncomingStream(*pending, *send);
+            if (self && *pending)
+                self->sendIncomingStream(**pending, *send);
         });
     });
 }
@@ -2327,13 +2350,13 @@ void WebServer::handleIncomingDownload(const QHttpServerRequest& req,
     const QString rel = query.queryItemValue(QStringLiteral("file"), QUrl::FullyDecoded);
 
     // Resolve, stat and open on the pool; answer back here
-    auto pending = std::make_shared<QHttpServerResponder>(std::move(responder));
+    auto pending = holdResponder(responder);
     QThreadPool::globalInstance()->start([self = QPointer<WebServer>(this), dirs = incomingDirs(), rel, pending]() mutable {
         auto send = prepareIncomingSend(dirs, rel, nullptr);
         QMetaObject::invokeMethod(QCoreApplication::instance(), [self, send = std::move(send),
                                                                  pending = std::move(pending)] {
-            if (self)
-                self->sendIncomingDownload(*pending, *send);
+            if (self && *pending)
+                self->sendIncomingDownload(**pending, *send);
         });
     });
 }
@@ -2419,6 +2442,7 @@ WebServer::IncomingDirs WebServer::incomingDirs() const
     if (!m_preferences)
         return dirs;
     dirs.global = m_preferences->incomingDir();
+    dirs.config = m_preferences->configDir();
     const auto categories = m_preferences->categories();
     for (int i = 1; i < categories.size(); ++i) {
         // Only a category with a folder of its own is addressable as "!N". One that
@@ -2467,8 +2491,14 @@ QString WebServer::resolveIncomingPath(const IncomingDirs& dirs, const QString& 
     const QString root = selected.root;
     if (root.isEmpty())
         return {};
+    // keys, tokens and passwords; with --config incoming itself may sit in the config folder
+    const auto isConfig = [&](const QString& path) {
+        return holdsAppSecrets(dirs.config, path)
+            || (atOrBelowOnDisk(dirs.config, path)
+                && (sameOnDisk(dirs.config, root) || !atOrBelowOnDisk(dirs.config, root)));
+    };
     if (selected.remainder.isEmpty())
-        return root;
+        return isConfig(root) ? QString{} : root;
 
     const QString rel = selected.remainder;
     if (QDir::isAbsolutePath(rel))
@@ -2492,7 +2522,7 @@ QString WebServer::resolveIncomingPath(const IncomingDirs& dirs, const QString& 
     if (abs != root && !abs.startsWith(root + QLatin1Char('/')))
         return {};
 
-    return abs;
+    return isConfig(abs) ? QString{} : abs;
 }
 
 QString WebServer::resolveWebAsset(const QString& fileName) const
@@ -2804,12 +2834,12 @@ QByteArray WebServer::renderIncomingPlayer(const QString& relPath, const QString
             "<form onsubmit=\"return false\">"
             "<input id=\"u\" readonly value=\"%2\">"
             "<button id=\"c\">%4</button></form></div>"
-            // location.origin rather than a URL built on the server: the daemon
+            // resolved by the browser rather than a URL built on the server: the daemon
             // does not reliably know the scheme, host or port it was reached
             // through, and the browser does.
             "<script>"
             "var i=document.getElementById('u');"
-            "i.value=location.origin+i.value;"
+            "i.value=new URL(i.value,location.href).href;"
             "document.getElementById('c').onclick=function(){"
             "i.select();"
             // navigator.clipboard is undefined over plain HTTP to anything but
@@ -4270,6 +4300,20 @@ QString hosterStatusName(int state)
     }
 }
 
+/// JD's Priority (-3..3) as words; the Qt window's.
+QString hosterPriorityName(int priority)
+{
+    switch (priority) {
+    case 3: return WebServer::tr("Highest");
+    case 2: return WebServer::tr("Higher");
+    case 1: return WebServer::tr("High");
+    case -1: return WebServer::tr("Low");
+    case -2: return WebServer::tr("Lower");
+    case -3: return WebServer::tr("Lowest");
+    default: return WebServer::tr("Default");
+    }
+}
+
 /// A proxy's state of GetHosterProxyBuy.
 QString proxyStateName(const QString& state, qint64 resumeAt)
 {
@@ -4479,6 +4523,13 @@ QString WebServer::hosterLine(const QCborMap& r, qint64 packageId) const
                 ? QString()
                 : formatRemaining(etaSeconds(left, r.value(QStringLiteral("speed")).toInteger()), left);
     }
+    {
+        const int own = int(r.value(QStringLiteral("priority")).toInteger());
+        const int pkgPrio = int(r.value(QStringLiteral("packagePriority")).toInteger());
+        v[QStringLiteral("HosterPriority")] = own != 0 ? htmlText(hosterPriorityName(own)) : QString();
+        v[QStringLiteral("HosterPriorityTitle")] = own == 0 && pkgPrio != 0
+            ? htmlText(tr("Follows its package: %1").arg(hosterPriorityName(pkgPrio))) : QString();
+    }
     v[QStringLiteral("HosterStatus")] = htmlText(hosterStatusName(int(r.value(QStringLiteral("state")).toInteger())));
     v[QStringLiteral("HosterStatusKey")] = QStringLiteral("s%1").arg(r.value(QStringLiteral("state")).toInteger());
     // technical, not localized: what the GUI words from the reason
@@ -4536,6 +4587,8 @@ QString WebServer::hosterPackageLine(qint64 packageId, const QList<QCborMap>& it
     v[QStringLiteral("HosterRemaining")] =
         whole || left <= 0 || missing == int(items.size()) ? QString() : formatRemaining(etaSeconds(left, speed), left);
     v[QStringLiteral("HosterStatus")] = htmlText(status);
+    const int prio = int(items.constFirst().value(QStringLiteral("packagePriority")).toInteger());
+    v[QStringLiteral("HosterPriority")] = prio != 0 ? htmlText(hosterPriorityName(prio)) : QString();
     return WebTemplateEngine::substitute(m_templateEngine->section(QStringLiteral("HOSTER_PACKAGE_LINE")), v);
 }
 
@@ -4637,7 +4690,7 @@ void WebServer::webTorrentAction(const QUrlQuery& form, const QList<WebUpload>& 
         int added = 0;
         QStringList errors;
         for (const QString& link : pastedLines(form)) {
-            const TorrentWebAddResult r = m_torrentBackend->addMagnet(link, {}, paused);
+            const TorrentWebAddResult r = m_torrentBackend->addMagnet(link, {}, paused, 0);
             if (r.outcome == TorrentWebAddOutcome::Added)
                 ++added;
             else if (!r.message.isEmpty())
@@ -4646,7 +4699,7 @@ void WebServer::webTorrentAction(const QUrlQuery& form, const QList<WebUpload>& 
         for (const WebUpload& file : uploads) {
             if (file.field != QLatin1String("torrents"))
                 continue;
-            const TorrentWebAddResult r = m_torrentBackend->addTorrentFile(file.data, {}, paused);
+            const TorrentWebAddResult r = m_torrentBackend->addTorrentFile(file.data, {}, paused, 0);
             if (r.outcome == TorrentWebAddOutcome::Added)
                 ++added;
             else
@@ -4705,6 +4758,10 @@ void WebServer::webHosterAction(const QUrlQuery& form, const QList<WebUpload>& u
         return;
     }
 
+    if (op == QStringLiteral("priority")) {
+        webHosterPriority(form);
+        return;
+    }
     static const QStringList kOps = {QStringLiteral("pause"), QStringLiteral("resume"), QStringLiteral("retry"),
                                      QStringLiteral("remove"), QStringLiteral("delete"), QStringLiteral("proxy"),
                                      QStringLiteral("proxystop")};
@@ -4744,6 +4801,34 @@ void WebServer::webHosterAction(const QUrlQuery& form, const QList<WebUpload>& u
     if (!ids.isEmpty() && done < ids.size()) {
         notices().hosterFailed = true;
         notices().hoster = tr("%1 of %2 download(s) did not take it.").arg(ids.size() - done).arg(ids.size());
+    }
+}
+
+void WebServer::webHosterPriority(const QUrlQuery& form)
+{
+    // as the Qt window: a ticked package sets its own priority, not its items'
+    bool ok = false;
+    const int prio = form.queryItemValue(QStringLiteral("prio")).toInt(&ok);
+    if (!ok || prio < -3 || prio > 3)
+        return;
+    QList<quint32> pkgs;
+    for (const QString& id : form.allQueryItemValues(QStringLiteral("pkgs")))
+        if (const quint32 p = id.toUInt(); p != 0)
+            pkgs << p;
+    QHash<quint32, quint32> packageOf;
+    for (const QCborValue& v : m_hosterBackend->items())
+        packageOf.insert(quint32(v.toMap().value(QStringLiteral("id")).toInteger()),
+                         quint32(v.toMap().value(QStringLiteral("packageId")).toInteger()));
+    QList<quint32> ids;
+    for (const QString& id : form.allQueryItemValues(QStringLiteral("ids")))
+        if (const quint32 i = id.toUInt(); i != 0 && !pkgs.contains(packageOf.value(i)))
+            ids << i;
+    if (pkgs.isEmpty() && ids.isEmpty())
+        return;
+    const int done = m_hosterBackend->setPriority(pkgs, ids, prio);
+    if (done < pkgs.size() + ids.size()) {
+        notices().hosterFailed = true;
+        notices().hoster = tr("%1 of %2 download(s) did not take it.").arg(pkgs.size() + ids.size() - done).arg(pkgs.size() + ids.size());
     }
 }
 

@@ -11,9 +11,12 @@
 #include "prefs/Preferences.h"
 #include "utils/BackgroundFileWriter.h"
 
+#include <libtorrent/bencode.hpp>
 #include <libtorrent/i2p_stream.hpp>
 #include <libtorrent/load_torrent.hpp>
 #include <libtorrent/read_resume_data.hpp>
+#include <libtorrent/session_handle.hpp>
+#include <libtorrent/session_params.hpp>
 #include <libtorrent/version.hpp>
 
 #include <QDir>
@@ -25,8 +28,11 @@
 #include <QSignalSpy>
 #include <QTcpServer>
 #include <QTcpSocket>
+#include <QSemaphore>
 #include <QTemporaryDir>
 #include <QTest>
+
+#include <atomic>
 #include <QUrl>
 
 using namespace eMule::bt;
@@ -37,6 +43,7 @@ class tst_BtSmoke : public QObject {
 private slots:
     void constructs();
     void startStopIsIdempotent();
+    void stopWaitsForItsOwnFilesOnly();
     void bindSelectionMapsToInterfaces();
     void blockedStartsPausedThenResumes();
     void listenSocketRules();
@@ -64,7 +71,9 @@ private slots:
     void peerFlagsChokeDirection();
     void addDoesNotWait();
     void stopRightAfterAddKeepsIt();
+    void categoriesPersistAndRemap();
     void resumeFilesReadOnAWorker();
+    void savedDhtNodesOutliveASessionWithout();
     void removeWhileAdding();
     void watchFolderAddsTorrents();
 };
@@ -508,6 +517,8 @@ void tst_BtSmoke::proxySettingsMap()
     BtSettings s;
     lt::settings_pack p = BtSettingsMap::toPack(s);
     QCOMPARE(p.get_int(lt::settings_pack::proxy_type), int(lt::settings_pack::none));
+    const std::string bootstrap = p.get_str(lt::settings_pack::dht_bootstrap_nodes);
+    QVERIFY(!bootstrap.empty());
 
     // the Proxy page reaches BitTorrent (report 34)
     s.proxyKind = BtSettings::ProxyKind::Socks5;
@@ -521,6 +532,25 @@ void tst_BtSmoke::proxySettingsMap()
     QVERIFY(p.get_bool(lt::settings_pack::proxy_tracker_connections));
     QVERIFY(p.get_bool(lt::settings_pack::proxy_hostnames));
 
+    // UDP works, names go around the proxy: only when nothing is saved
+    QCOMPARE(p.get_str(lt::settings_pack::dht_bootstrap_nodes), bootstrap);
+    QVERIFY(BtSettingsMap::dhtNamesAllowed(s));
+    s.dhtLookup = false;
+    QVERIFY(!BtSettingsMap::dhtNamesAllowed(s));
+    // a torrent's own node list: addresses stay, names would go to the system DNS
+    lt::add_torrent_params atp;
+    atp.dht_nodes = {{"router.example", 6881}, {"192.0.2.7", 6881}, {"2001:db8::1", 6882}, {"10", 1}};
+    BtSettingsMap::dropDhtNames(atp);
+    QCOMPARE(atp.dht_nodes.size(), std::size_t(2));
+    QCOMPARE(atp.dht_nodes[0].first, std::string("192.0.2.7"));
+    QVERIFY(BtSettingsMap::toPack(s).get_str(lt::settings_pack::dht_bootstrap_nodes).empty());
+    constexpr qint64 kDay = 86400, kNow = 1000 * kDay;
+    QVERIFY(BtSettingsMap::dhtNodesExpired(0, kNow, 30));
+    QVERIFY(!BtSettingsMap::dhtNodesExpired(kNow - 29 * kDay, kNow, 30));
+    QVERIFY(BtSettingsMap::dhtNodesExpired(kNow - 30 * kDay, kNow, 30));
+    QVERIFY(BtSettingsMap::dhtNodesExpired(kNow + 400 * kDay, kNow, 30));
+    QVERIFY(BtSettingsMap::dhtNodesExpired(kNow, kNow, 0));
+
     s.proxyUser = QStringLiteral("u");
     s.proxyPassword = QStringLiteral("pw");
     p = BtSettingsMap::toPack(s);
@@ -530,14 +560,19 @@ void tst_BtSmoke::proxySettingsMap()
     s.proxyKind = BtSettings::ProxyKind::Http;
     p = BtSettingsMap::toPack(s);
     QCOMPARE(p.get_int(lt::settings_pack::proxy_type), int(lt::settings_pack::http_pw));
+    // no UDP through it, so no DHT name lookup around it either
+    QVERIFY(p.get_str(lt::settings_pack::dht_bootstrap_nodes).empty());
 
     s.proxyKind = BtSettings::ProxyKind::Socks4;
     p = BtSettingsMap::toPack(s);
     QCOMPARE(p.get_int(lt::settings_pack::proxy_type), int(lt::settings_pack::socks4));
 
+    QVERIFY(p.get_str(lt::settings_pack::dht_bootstrap_nodes).empty());
+
     // no host: off again
     s.proxyHost.clear();
     p = BtSettingsMap::toPack(s);
+    QCOMPARE(p.get_str(lt::settings_pack::dht_bootstrap_nodes), bootstrap);
     QCOMPARE(p.get_int(lt::settings_pack::proxy_type), int(lt::settings_pack::none));
 }
 
@@ -1086,6 +1121,82 @@ void tst_BtSmoke::stopRightAfterAddKeepsIt()
     again.stop();
 }
 
+// download categories: on the row, across a restart, renumbered running and stopped, dropped on remove
+void tst_BtSmoke::categoriesPersistAndRemap()
+{
+    QTemporaryDir dir;
+    const QString stateDir = quietSettings(dir).stateDir;
+    QString id;
+    {
+        BtSession session;
+        session.start(quietSettings(dir));
+        id = session.addMagnet(kMagnet, {}, true).id;
+        QVERIFY(!id.isEmpty());
+        QVERIFY(!session.setCategory(QStringLiteral("bt:v1:0000000000000000000000000000000000000000"), 1));
+        QSignalSpy changed(&session, &BtSession::torrentChanged);
+        QVERIFY(session.setCategory(id, 3));
+        QCOMPARE(changed.count(), 1);
+        QTRY_VERIFY(session.torrent(id).has_value());
+        QCOMPARE(session.torrent(id)->category, 3);
+        QCOMPARE(session.torrents().value(0).category, 3);
+        // 3 moved to 2 while running
+        session.remapCategories([](int c) { return c == 3 ? 2 : c; });
+        QCOMPARE(session.torrent(id)->category, 2);
+        session.stop();
+    }
+    {
+        // renumbered while the files are still read on the worker: 2 -> 4 -> 2
+        BtSession late;
+        late.setBackgroundResumeReads(true);
+        late.start(quietSettings(dir));
+        QVERIFY(late.isResuming(id));
+        late.remapCategories([](int c) { return c == 2 ? 4 : c; });
+        QTRY_VERIFY(late.torrent(id).has_value());
+        QCOMPARE(late.torrent(id)->category, 4);
+        late.remapCategories([](int c) { return c == 4 ? 2 : c; });
+        late.stop();
+    }
+    // stopped: the file is renumbered, 2 -> 5
+    BtSession::remapCategoriesOnDisk(stateDir, [](int c) { return c == 2 ? 5 : c; });
+    {
+        BtSession again;
+        again.start(quietSettings(dir));
+        QTRY_VERIFY(again.torrent(id).has_value());
+        QCOMPARE(again.torrent(id)->category, 5);
+        // a deleted category: none
+        again.remapCategories([](int) { return 0; });
+        QCOMPARE(again.torrent(id)->category, 0);
+        QVERIFY(again.setCategory(id, 1));
+        QVERIFY(again.remove(id, false));
+        eMule::BackgroundFileWriter::instance().flush();
+        QVERIFY(!QFileInfo::exists(QDir(stateDir).filePath(QStringLiteral("categories.json"))));
+        again.stop();
+    }
+}
+
+// a hoster file stuck on a cloud mount held the stop, and every save after it, for 67 s
+void tst_BtSmoke::stopWaitsForItsOwnFilesOnly()
+{
+    QTemporaryDir dir;
+    QTemporaryDir other;
+    BtSession session;
+    session.start(quietSettings(dir));
+    QSemaphore stuck;
+    std::atomic<bool> landed{false};
+    eMule::BackgroundFileWriter::instance().write(other.filePath(QStringLiteral("a.hoster.part.hash")), "x",
+                                                  [&](const QString&, const QByteArray&) {
+        (void)stuck.tryAcquire(1, 30'000);
+        landed = true;
+        return true;
+    });
+    session.stop();
+    const bool before = landed.load();
+    stuck.release();
+    eMule::BackgroundFileWriter::instance().flush();
+    QVERIFY(!before);
+    QVERIFY(landed.load());
+}
+
 // the daemon's start: resume files, sidecars and session.dat read on a worker, every id
 // resuming until then
 void tst_BtSmoke::resumeFilesReadOnAWorker()
@@ -1137,6 +1248,36 @@ void tst_BtSmoke::resumeFilesReadOnAWorker()
     QTRY_VERIFY(again.torrent(id2).has_value());
     again.stop();
     QCOMPARE(stopIds(), both);
+}
+
+// was: rewritten at each stop, empty with the DHT off; the stamp tells the nodes' age
+void tst_BtSmoke::savedDhtNodesOutliveASessionWithout()
+{
+    namespace lt = libtorrent;
+    QTemporaryDir dir;
+    const BtSettings s = quietSettings(dir);   // DHT off
+    QVERIFY(QDir().mkpath(s.stateDir));
+    lt::session_params params;
+    params.dht_state.nodes.push_back({lt::make_address("203.0.113.7"), 6881});
+    lt::entry e = lt::write_session_params(params, lt::session_handle::save_dht_state);
+    e["eMuleQt-dht-seen"] = 1700000000;
+    std::vector<char> raw;
+    lt::bencode(std::back_inserter(raw), e);
+    const QByteArray saved(raw.data(), qsizetype(raw.size()));
+    const QString path = QDir(s.stateDir).filePath(QStringLiteral("session.dat"));
+    QFile f(path);
+    QVERIFY(f.open(QIODevice::WriteOnly) && f.write(saved) == saved.size());
+    f.close();
+    for (const bool background : {false, true}) {
+        BtSession session;
+        session.setBackgroundResumeReads(background);
+        session.start(s);
+        QVERIFY(session.isRunning());
+        session.stop();
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QCOMPARE(f.readAll(), saved);
+        f.close();
+    }
 }
 
 // removed before libtorrent had it: gone, also after its answer and a restart

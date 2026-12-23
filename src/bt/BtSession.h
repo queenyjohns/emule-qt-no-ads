@@ -142,6 +142,8 @@ public:
     /// own hashes). Proved ones are used where they are (not copied), then the torrent is
     /// rechecked. Remove with files keeps them. @p done: nullopt = unknown id, busy or stopped.
     void locateFiles(const QString& id, const QStringList& folders, std::function<void(std::optional<BtLocateReport>)> done);
+    /// Called once the found files are asked of libtorrent, before its answers are read.
+    void setLinksAskedHookForTests(std::function<void()> hook);
     /// Files used in place (file index → path).
     [[nodiscard]] std::map<int, QString> locatedFiles(const QString& id) const;
     bool reannounce(const QString& id);
@@ -152,6 +154,16 @@ public:
     bool setFilePriorities(const QString& id, const QList<int>& priorities);
 
     /// Per-torrent speed, peer and seed limits. nullopt: unknown id.
+    /// Download category of @p id (Preferences::categories() index), 0 = none. Kept in
+    /// BT/categories.json. false: unknown id.
+    bool setCategory(const QString& id, int category);
+    /// After the category list changed: every stored index through @p remap (0 = gone).
+    /// Stopped: the file on disk is rewritten instead, for the next start. May be kept and
+    /// called later (the last run's files still being read): capture by value.
+    void remapCategories(const std::function<int(int)>& remap);
+    /// remapCategories() for an engine never started this run: the file in @p stateDir.
+    static void remapCategoriesOnDisk(const QString& stateDir, const std::function<int(int)>& remap);
+
     [[nodiscard]] std::optional<BtTorrentOptions> options(const QString& id) const;
     bool setOptions(const QString& id, const BtTorrentOptions& options);
     /// Adds trackers to the last tier, skipping those already there.

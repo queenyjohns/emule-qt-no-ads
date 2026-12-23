@@ -31,7 +31,9 @@
 #include "transfer/UploadDiskIOThread.h"
 #include "utils/FileDate.h"
 #include "utils/PathUtils.h"
+#include "utils/ShutdownFlag.h"
 #include "utils/FolderMounts.h"
+#include "utils/HashReads.h"
 #include "utils/Log.h"
 #include "utils/ArgStr.h"
 
@@ -167,6 +169,8 @@ void HashingThread::run()
             m_queue.pop_front();
         }
 
+        // left behind in a read when the core stops; saving the AICH set is waited for
+        const HashReads::Scope hashing;
         if (job.isRehash()) {
             runRehash(job);
             continue;
@@ -265,8 +269,14 @@ SharedFileList::~SharedFileList()
 {
     for (HashingThread* worker : m_hashWorkers)
         worker->requestStop();
-    for (HashingThread* worker : m_hashWorkers)
-        worker->wait();
+    const QDeadlineTimer grace(HashReads::kLeaveMs);   // one for all
+    for (HashingThread* worker : m_hashWorkers) {
+        if (HashReads::leave(worker, grace))
+            continue;
+        logInfo(QStringLiteral("Hashing: not waiting for a read of %1, hashed at the next start")
+                    .arg(QDir::toNativeSeparators(worker->currentPath())));
+        worker->setParent(nullptr);   // never deleted
+    }
     // An unfinished rehash pass changes nothing: the old records stay
     for (const auto& [item, fresh] : m_fullRehash.changed)
         delete fresh;
@@ -699,11 +709,13 @@ QString SharedFileList::pathKey(const QString& path)
 SharedFileList::ShareRules SharedFileList::shareRules() const
 {
     ShareRules rules;
-    for (const QString& dir : thePrefs.allIncomingDirs())
-        if (!dir.isEmpty())
+    rules.configDir = pathKey(QDir(thePrefs.configDir()).absolutePath());
+    const QStringList incoming = thePrefs.allIncomingDirs();
+    for (const QString& dir : incoming)
+        if (!dir.isEmpty() && pathKey(dir) != rules.configDir)
             rules.incomingDirs.insert(pathKey(dir));
     for (const QString& dir : thePrefs.sharedDirs())
-        if (!dir.isEmpty())
+        if (!dir.isEmpty() && pathKey(dir) != rules.configDir)
             rules.sharedDirs.insert(pathKey(dir));
     if (const QString root = thePrefs.usenetTempDir(); !root.isEmpty())
         rules.usenetTempRoot = pathKey(QDir(root).absolutePath());
@@ -711,11 +723,11 @@ SharedFileList::ShareRules SharedFileList::shareRules() const
     // #124: downloads land in subfolders (torrents, Usenet jobs, hoster packages).
     // Incoming dirs only: a separate BT download dir or a shared dir stays flat (#131)
     // Always on, no setting (#163): finished torrents/other networks' files need it; browsing stays gated by viewSharedFilesAccess
-    for (const QString& dir : thePrefs.allIncomingDirs()) {
+    for (const QString& dir : incoming) {
         if (dir.isEmpty())
             continue;
         const QString clean = QDir::cleanPath(QDir(dir).absolutePath());
-        if (!rules.treeRootKeys.contains(pathKey(clean))) {
+        if (pathKey(clean) != rules.configDir && !rules.treeRootKeys.contains(pathKey(clean))) {
             rules.treeRoots.append(clean);
             rules.treeRootKeys.append(pathKey(clean));
         }
@@ -808,6 +820,12 @@ bool SharedFileList::shouldBeShared(const ShareRules& rules, const QString& dirP
         return false;
 
     const QString dirKey = pathKey(dirPath);
+    if (!rules.configDir.isEmpty()
+        && (dirKey == rules.configDir || (dirKey.startsWith(rules.configDir + u'/') && std::ranges::any_of(appSecretFolders(), [&](const QString& sub) {
+               const QString key = pathKey(QDir(rules.configDir).filePath(sub));
+               return dirKey == key || dirKey.startsWith(key + u'/');
+           }))))
+        return false;   // keys, tokens and passwords, before every other rule
 
     // The incoming directory is always shared and can never be unshared, and so
     // is every category that has an incoming directory of its own — those are
@@ -932,7 +950,9 @@ QStringList SharedFileList::addSingleSharedFiles(const QStringList& filePaths)
         }
 
         const QString dirPath = QFileInfo(filePath).absolutePath();
-        if (!thePrefs.isShareableDirectory(dirPath)) {
+        // the file's own folder too: it may be a link into the config folder
+        if (!thePrefs.isShareableDirectory(dirPath) || holdsAppSecrets(thePrefs.configDir(), dirPath)
+            || holdsAppSecrets(thePrefs.configDir(), QFileInfo(filePath).canonicalPath())) {
             logWarning(QStringLiteral("Cannot share \"%1\": its directory is not shareable")
                            .arg(filePath));
             refused.append(filePath);
@@ -2172,7 +2192,7 @@ QStringList SharedFileList::shareRoots(const ShareRules& rules) const
     QStringList roots;
     QSet<QString> seen;
     const auto add = [&](const QString& dir) {
-        if (dir.isEmpty() || seen.contains(pathKey(dir)))
+        if (dir.isEmpty() || pathKey(dir) == rules.configDir || seen.contains(pathKey(dir)))
             return;
         seen.insert(pathKey(dir));
         roots.append(dir);
@@ -2201,6 +2221,7 @@ QStringList SharedFileList::walkShareTrees(const ShareRules& rules)
     QSet<QString> walked;
     QString rootKey;   // the tree being walked: only folders below it are excluded
     const QStringList skipped = thePrefs.skippedShareExtensions();   // "@eadir/" ...
+    const QString configDir = thePrefs.configDir();
     const auto excluded = [&rules, &rootKey](const QString& key) {
         const auto hit = [&](const QString& ex) {
             return !ex.isEmpty() && ex.startsWith(rootKey + u'/')
@@ -2213,6 +2234,8 @@ QStringList SharedFileList::walkShareTrees(const ShareRules& rules)
         if (canonical.isEmpty() || walked.contains(canonical))
             return;
         walked.insert(canonical);
+        if (sameOnDisk(configDir, dir))   // reached by a link or another spelling
+            return;
         for (const QFileInfo& fi : QDir(dir).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)) {
             if (fi.fileName().startsWith(u'.') || Preferences::isSkippedFolder(fi.fileName(), skipped))
                 continue;
@@ -2242,7 +2265,7 @@ QString SharedFileList::treeKey(const ShareRules& rules)
 QList<ListedFile> SharedFileList::scanDirectory(const QString& dir)
 {
     QList<ListedFile> listing;
-    if (!QDir(dir).exists())
+    if (!QDir(dir).exists() || holdsAppSecrets(thePrefs.configDir(), dir))
         return listing;
     // user list (Files page): other apps' unfinished downloads, never hashed;
     // folder entries ("@eadir/") drop the whole folder, also one shared by hand
@@ -2274,6 +2297,11 @@ QList<ListedFile> SharedFileList::scanDirectory(const QString& dir)
                 continue;
         }
 #endif
+        // a link to a key or the preferences: its own folder is clean, the target's is not
+        // (sharedDirectory set: a shell link's target, no link itself any more)
+        if ((fi.isSymLink() || !sharedDirectory.isEmpty())
+            && holdsAppSecrets(thePrefs.configDir(), QFileInfo(fi.canonicalFilePath()).path()))
+            continue;
         // after link resolving: ".lnk" in the list must not kill resolveShellLinks (Windows)
         if (Preferences::hasSkippedExtension(fi.fileName(), skippedExts))
             continue;
@@ -2383,7 +2411,7 @@ void SharedFileList::rescan(const QStringList& onlyDirs, RescanFollowUps follow)
     for (auto single = m_singleSharedFiles.cbegin(); single != m_singleSharedFiles.cend(); ++single) {
         const QFileInfo fi(single.value());   // path strings only, no stat
         const QString key = pathKey(fi.absoluteFilePath());
-        if (!full && !scope.contains(pathKey(fi.absolutePath())))
+        if (pathKey(fi.absolutePath()) == rules.configDir || (!full && !scope.contains(pathKey(fi.absolutePath()))))
             continue;
         singlesInScope = true;
         if (onDisk.contains(key))
@@ -2934,8 +2962,11 @@ void SharedFileList::stepMetaDataRebuild()
     QThreadPool::globalInstance()->start([self = QPointer<SharedFileList>(this), batch = std::move(batch)] {
         std::vector<KnownFile::MetaDataRead> reads;
         reads.reserve(batch.size());
-        for (const auto& [key, path] : batch)
+        for (const auto& [key, path] : batch) {
+            if (shuttingDown())
+                return;   // read again next start
             reads.push_back(KnownFile::readMetaData(path));
+        }
         QMetaObject::invokeMethod(QCoreApplication::instance(), [self, batch, reads = std::move(reads)] {
             if (!self)
                 return;
@@ -3244,8 +3275,11 @@ void SharedFileList::warmContainerChecks()
 
     m_containerReadBusy = true;
     QThreadPool::globalInstance()->start([self = QPointer<SharedFileList>(this), batch = std::move(batch)]() mutable {
-        for (auto& item : batch.items)
+        for (auto& item : batch.items) {
+            if (shuttingDown())
+                return;   // a head not read would count as no container
             item.head = ShareableFile::readContainerHead(item.source);
+        }
         QMetaObject::invokeMethod(QCoreApplication::instance(), [self, batch = std::move(batch)] {
             if (self)
                 self->applyContainerReads(batch);
@@ -3755,12 +3789,18 @@ SharedFileList::DirListings SharedFileList::listByVolume(const QStringList& dirs
 
 void SharedFileList::requestSingleStats()
 {
-    diskWorker()->run(QStringLiteral("singles"), [this, files = m_singleSharedFiles]() -> ShareDiskApply {
+    diskWorker()->run(QStringLiteral("singles"), [this, files = m_singleSharedFiles, configDir = thePrefs.configDir()]() -> ShareDiskApply {
         QHash<QString, std::optional<DiskEntry>> stats;
+        // shared before the config folder was closed, or a link into it: a known file joins unasked
+        QHash<QString, bool> secretDirs;
+        const auto isSecret = [&](const QString& dir) {
+            const auto it = secretDirs.constFind(dir);
+            return it != secretDirs.cend() ? *it : *secretDirs.insert(dir, holdsAppSecrets(configDir, dir));
+        };
         for (auto file = files.cbegin(); file != files.cend(); ++file) {
             const QFileInfo fi(file.value());
             std::optional<DiskEntry> entry;
-            if (!fi.isShortcut() && isShareableFile(fi))
+            if (!fi.isShortcut() && isShareableFile(fi) && !isSecret(fi.canonicalPath()))
                 entry = DiskEntry{fi.absolutePath(), fi.fileName(), {}, static_cast<uint64>(fi.size()),
                                   static_cast<time_t>(fi.lastModified().toSecsSinceEpoch())};
             stats.insert(file.key(), std::move(entry));

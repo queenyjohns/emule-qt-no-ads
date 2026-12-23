@@ -30,8 +30,9 @@ enum class NotifierEvent : int {
     OutOfDiskSpace   = 2,   ///< text: file name (MFC PartFile.cpp:4292)
     PortBindFailed   = 3,   ///< text: port number (MFC emuleDlg.cpp:718-730)
     DownloadAdded    = 4,   ///< text: file names, '\n' separated, batched ~1 s (MFC DownloadQueue.cpp:317)
-    /// text: file name, field 2: networks ("eD2K/Kad"): an ed3k file of the anonymous key is
-    /// also shared there, its address shows (ed3k hops.md §1 SHOULD warn)
+    /// text: file name, field 2: [networks ("eD2K/Kad"), more: int]: an ed3k file of the
+    /// anonymous key (and that many more) is also shared there, its address shows (ed3k
+    /// hops.md §1 SHOULD warn)
     Ed3kAnonExposed  = 5,
     /// text: file name: an ed3k download of a root or eD2K hash in decline.txt was added
     /// paused (ed3k declined-records.md §2)
@@ -193,8 +194,10 @@ enum class IpcMsgType : int {
     /// [id] -> [ok, {found, row of GetKadIncoming, wanted, own: {id}, asker: {id, addr, cc,
     /// version}, handed: [{id, addr, cc, version}]}] — one request for the incoming search graph
     GetKadIncomingGraph  = 228,
-    /// [destFolder: string] -> [ok, {folder, files, bytes, failed}] | [false, error] — copy of
-    /// the config folder into destFolder/eMuleQt-config-<stamp> on the core's disk (#268)
+    /// [destFolder: string, allowReadable?: bool] -> [ok, {folder, files, bytes, failed}] |
+    /// [false, error, readable: bool] — copy of the config folder into
+    /// destFolder/eMuleQt-config-<stamp> on the core's disk (#268). readable: others could read
+    /// it there; asked again with allowReadable it is made
     BackupConfig         = 229,
     SaveSchedules        = 222,  ///< [enabled: bool, schedules: CborArray] — replace all
     ScanImportFolder     = 230,  ///< [folder: string, removeSource: bool] → scan + queue + return jobs
@@ -405,7 +408,7 @@ enum class IpcMsgType : int {
     /// "Known" side of the collection editor (MFC CopyKnownFileMap).
     GetKnownFiles           = 288,
 
-    // 289 free (was RecoverArchivePreview, now CreateArchivePreview 1237)
+    // 289 was RecoverArchivePreview (now CreateArchivePreview 1237), now ReleaseIPFilter
 
     /// [hash: string] -> [ok, swapped: int]. Moves the download's idle A4AF sources
     /// to it (Source Handling > Swap All A4AF Sources to This File).
@@ -429,7 +432,9 @@ enum class IpcMsgType : int {
 
     // -- IP Filter dialog (MFC CIPFilterDlg, Tools > IP Filter...) -------------
 
-    /// [] -> [ok, {list: bytes, modified: bool}]. list = qCompress'd UTF-8 lines
+    /// [hold: bool] -> [ok, {list: bytes, modified: bool, enabled: bool}]. hold: the dialog
+    /// opens; a filter switched off is read for display/edit until ReleaseIPFilter or the
+    /// client goes (one hold per client). list = qCompress'd UTF-8 lines
     /// "family\tstart\tend\tlevel\thits\tdesc\n"; v4 bounds decimal host order,
     /// v6 bounds 32 hex chars. Compressed: a full list would pass MaxPayloadSize.
     GetIPFilter             = 294,
@@ -444,6 +449,10 @@ enum class IpcMsgType : int {
 
     /// [] -> [ok]. Writes the current ranges to ipfilter.dat.
     SaveIPFilter            = 297,
+
+    /// [] -> [ok]. The IP Filter dialog closed: ends GetIPFilter's hold; a filter switched
+    /// off leaves memory again (unsaved edits too).
+    ReleaseIPFilter         = 289,
 
     // -- Indexers (700-719) --------------------------------------------------
     //
@@ -791,7 +800,7 @@ enum class IpcMsgType : int {
     /// [] -> [ok, count]. Remove every Complete item from the list, files kept.
     /// The Usenet twin of ClearCompleted.
     ClearUsenetCompleted    = 742,
-    /// [previewToken, (coverUrl)] -> [true, {images: [{name, kind: posted|frame|cover,
+    /// [previewToken] (field 1, the cover's URL, is ignored: the token names it) -> [true, {images: [{name, kind: posted|frame|cover,
     /// data: bytes}], note}] or [false, error]. Search Details › Images: pictures of
     /// an NZB that InspectNzb/FetchMetaFile/InspectIndexerResult returned a
     /// `previewToken` for. Fetches only the articles needed; once per token (3 h).
@@ -895,15 +904,17 @@ enum class IpcMsgType : int {
     ///         activeSeconds, haveBytes, totalSize, availability}]
     /// [since: int64] -> {serial, full, count, rows, removed}, as GetUsenetQueue.
     GetTorrents             = 800,
-    /// [data: bytes, savePath: string (empty = BT download dir), paused: bool,
-    ///  i2pOnly: bool?, stopAfterMetadata: bool?, wantedFiles: [int]?] -> {outcome, id, message};
+    /// [data: bytes, savePath: string (empty = BT download dir, or the category's folder), paused: bool,
+    ///  i2pOnly: bool?, stopAfterMetadata: bool?, wantedFiles: [int]?, category: int?] -> {outcome, id, message};
     /// outcome is BtAddOutcome (0 added, 1 duplicate, 2 invalid, 3 not running,
     /// 4 failed). An optional field absent or null = the core's default.
     /// wantedFiles: file indices to download, the rest skipped; absent/empty = all.
     /// On a duplicate those files are switched on in the listed torrent.
+    /// category: download category index; absent/null/0 = auto-category by name. Added only,
+    /// a duplicate keeps its own.
     AddTorrentFile          = 801,
     /// [uri: string, savePath: string, paused: bool, i2pOnly: bool?,
-    ///  stopAfterMetadata: bool?] -> {outcome, id, message}
+    ///  stopAfterMetadata: bool?, (field 5 unused: null), category: int?] -> {outcome, id, message}
     AddMagnet               = 802,
     /// [id: string, deleteFiles: bool] -> bool
     RemoveTorrent           = 803,
@@ -994,6 +1005,9 @@ enum class IpcMsgType : int {
     /// .torrent without adding it: the Add Torrent dialog's file tree. `files[].index` is
     /// what AddTorrentFile's wantedFiles names. Works with the engine off.
     InspectTorrentFile      = 826,
+    /// [ids: [string], category: int (0 = none)] -> [ok, changed: int]. Files stay where they
+    /// are; the category's folder only decides where a new torrent is saved.
+    SetTorrentCategory      = 827,
 
     // -- ed3k (1000-1049; more in 1100-1149) -----------------------------------------------------
     //
@@ -1012,7 +1026,8 @@ enum class IpcMsgType : int {
     ///   rateUp, rateDown (B/s), limitUpKb, limitDownKb (0 = none),
     ///   stats: {connections, lookups, records, recordBytes, published, queueLen,
     ///           bannedNodes, bannedHosts, sentFile, sentOther, recvFile, recvOther},
-    ///   session, cumulative: Ed3kCounters (stats/NetworkCounters.h; session = this daemon run),
+    ///   session, cumulative: Ed3kCounters (stats/NetworkCounters.h; session = this daemon run)
+    ///     + clientsIPv4, clientsIPv6 (distinct nodes connected, RouteCensus),
     ///   queue: {slotCount, holders, waiting} (engine's upload queue policy, while running;
     ///          holders, waiting of both nodes while hiding),
     ///   credit: {enabled, configured, endpoints, address, problem, balance (µ, -1 unknown),
@@ -1022,7 +1037,9 @@ enum class IpcMsgType : int {
     ///           0 not read, 1 too little, 2 enough), spent (µ signed, not settled), nextSettle
     ///           (unix s, 0 none), settling, viaRelay, earnRate (µ/h),
     ///           wrongChain: [endpoint], stakeRate (uint256 hex, "" unknown), stakeDelay (s),
-    ///           claims: [{id, to, amount (uint256 hex), readyAt, state}]}}]
+    ///           claims: [{id, to, amount (uint256 hex), readyAt, state}]},
+    ///   hoster: {..., loading?: {listed (-1: still listing), read, all: any package may get items, packages[]: else these ids}: unfinished items still read
+    ///           from the temp dirs, they come in as found}}]
     GetEd3kStatus           = 1000,
 
     // ed3k friends and chat (1001-1009, src/daemon/Ed3kFriendsBridge.cpp). Keys (32 B) and
@@ -1170,7 +1187,9 @@ enum class IpcMsgType : int {
     // -- Link Grabber (1210-1219, hoster.md "Link Grabber"), Ed3kHosterBridge.cpp. A package:
     // {id, name, passwords: [string], source, destDir (empty: incoming), added (ms)}; a link: {id, packageId, url, name, host,
     // size, status (Ed3kHosterJoin::LinkStatus: 0 checking, 1 online, 2 offline, 3 unknown),
-    // enabled, dupe (a hoster download already)}. Failure: [false, {error}]
+    // enabled, dupe (a hoster download already), priority (package and link: JD's, -3..3, 0 default;
+    // the downloads keep it), variants?: [{name, height (0: no video)}] (media
+    // qualities, JD variants), variant?: index of the chosen one}. Failure: [false, {error}]
     /// [] -> [ok, {packages: [package], links: [link], crawling: int, deep: bool (crawls pages)}]
     GetLinkGrabber          = 1210,
     /// [text: string, source: string, deep: bool, package: string, passwords: [string], ask: bool,
@@ -1214,6 +1233,15 @@ enum class IpcMsgType : int {
     /// [] -> [ok]; background checks of the stored logins not checked for an hour;
     /// PushHosterAccount each (Ed3kStatus hoster.accounts: checking)
     CheckHosterAccounts     = 1224,
+    /// [linkIds: [int], name: string] -> [ok, {changed: int}]; the Link Grabber links with a variant
+    /// of that name (a media quality) switch to it and are checked again
+    SetGrabberLinkVariant   = 1226,
+    /// [packageIds: [int], linkIds: [int], priority: int (-3..3)] -> [ok]; JD's Priority, the
+    /// downloads made of them keep it
+    SetGrabberPriority      = 1227,
+    /// [packageIds: [int], linkIds: [int], find: int] -> [ok]; "Find links on ed3k" of them alone:
+    /// 1 on, -1 off, 0 as the package, else as the switch; the downloads made of them keep it
+    SetGrabberFind          = 1228,
 
     // -- remote streaming + pairing (1230-1239): daemon/IpcStreamBridge.cpp. File bytes over the
     // IPC link itself, so a phone (qDonkey) needs no second port. id: 32 hex (eD2K hash of a
@@ -1326,7 +1354,8 @@ enum class IpcMsgType : int {
     // hoster links (1100-1109, hoster.md), Ed3kHosterBridge.cpp. An item: {id, url, host,
     // name, size, done, speed, state (Ed3kHosterJoin::State), reason (Ed3kHosterJoin::Reason, the
     // GUI words it), reasonArg (technical, not localized), waitUntil (ms), verified, file, root,
-    // packageId (0: none), package (its name), viaProxy (downloaded through hoster proxies), unverified
+    // packageId (0: none), package (its name), priority / packagePriority (JD's, -3..3, 0 default;
+    // an item at 0 follows its package's; the free stream goes to the highest queued), viaProxy (downloaded through hoster proxies), unverified
     // (Complete, downloaded and not proven: not shared), hadProxy (details to ask: GetHosterProxyBuy)}
     /// [] -> [ok, {items: [item], status: {...GetEd3kStatus "hoster"...}}]
     /// [true] -> [ok, {sources: {id: [GetDownloadSources ed3k row + fileName]}}]: the ed3k
@@ -1347,7 +1376,11 @@ enum class IpcMsgType : int {
     /// delete also removes a complete file; retry starts over from the first link and asks the
     /// puzzles of its hosters again; password: an archive password for its encrypted set, kept
     /// with its package and tried first, the extraction runs again (failure: none is wanted);
-    /// proxy: downloaded through hoster proxies from now on (credits), proxyStop: no longer
+    /// proxy: downloaded through hoster proxies from now on (credits), proxyStop: no longer.
+    /// [[id], op, priority?] -> [ok, {done}]: many at once (pause|resume|retry|remove|delete|priority);
+    /// op "packagePriority": field 0 holds package ids. priority: -3..3 (JD's Priority), 0 default.
+    /// ops "find" / "packageFind" the same way, value 1 on, -1 off, 0 follows: "Find links on ed3k"
+    /// of these alone (item fields find, packageFind)
     HosterAction            = 1102,
     /// [puzzle: int, text: string, skipHoster?: bool] -> [ok]; empty text skips the puzzle;
     /// skipHoster: also every later puzzle of that hoster, until a retry
@@ -1885,7 +1918,7 @@ enum class IpcMsgType : int {
     /// the puzzle, answer with AnswerHosterPuzzle. page: no image but a captcha page for the browser,
     /// the answer is the response it shows; user: the login being checked. timeout 0: ended, close it
     PushHosterPuzzle       = 1152,
-    /// [item: int, links: [{url, name, host, size, package, passwords}], container?: {token,
+    /// [item: int, links: [{url, name, host, size, package, passwords, variants?, variant?}], container?: {token,
     ///  fileName, code, text}] — a folder link: ask which to add (AddHosterLinks). Item 0 with
     ///  container: an OpenHosterContainer result; no links: it failed, code says why ("limit":
     ///  the DLC service refuses for a while, "invalid", "password", "noPlugin", "bad": the

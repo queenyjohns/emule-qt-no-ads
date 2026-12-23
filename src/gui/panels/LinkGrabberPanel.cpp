@@ -3,11 +3,13 @@
 
 #include "pch.h"
 #include "panels/LinkGrabberPanel.h"
+#include "panels/HosterPriority.h"
 
 #include "app/IpcClient.h"
 #include "app/UiState.h"
 #include "dialogs/AddLinksDialog.h"
 #include "dialogs/FolderPickerDialog.h"
+#include "utils/AsyncMessageBox.h"
 #include "utils/Clipboard.h"
 #include "utils/FileTypeIcons.h"
 #include "utils/HosterHostsDelegate.h"
@@ -23,6 +25,7 @@
 
 #include <QApplication>
 #include <QCborArray>
+#include <QCheckBox>
 #include <QClipboard>
 #include <QDesktopServices>
 #include <QDir>
@@ -32,6 +35,7 @@
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
+#include <QCursor>
 #include <QMenu>
 #include <QMessageBox>
 #include <QPushButton>
@@ -48,7 +52,7 @@ using Ipc::IpcMsgType;
 
 namespace {
 
-enum Column { ColName, ColSize, ColHoster, ColStatus, ColSource, ColNumber, ColFolder, ColCount };   // append only: saved layouts
+enum Column { ColName, ColSize, ColHoster, ColStatus, ColSource, ColNumber, ColFolder, ColQuality, ColPriority, ColCount };   // append only: saved layouts
 
 /// ColName data: the link id (0 on a package row) and the package id of a package row
 constexpr int kLinkIdRole = Qt::UserRole + 1;
@@ -115,6 +119,13 @@ LinkGrabberPanel::LinkGrabberPanel(QWidget* parent)
     bar->addWidget(title);
     m_statusLabel = new QLabel(this);
     bar->addWidget(m_statusLabel, 1);
+    m_findCheck = new QCheckBox(tr("Find links on ed3k"), this);
+    m_findCheck->setObjectName(QStringLiteral("grabberFindOnEd3k"));
+    m_findCheck->setToolTip(tr("Asks the ed3k network which files are behind links and folder links. Known files also come "
+                               "from ed3k users. Off: no link is looked up, for downloads too."));
+    m_findCheck->setChecked(true);
+    connect(m_findCheck, &QCheckBox::clicked, this, &LinkGrabberPanel::findOnEd3kClicked);
+    bar->addWidget(m_findCheck);
     auto* addBtn = new QPushButton(menuIcon("ListAdd.ico"), tr("Add Links..."), this);
     addBtn->setToolTip(tr("Links to crawl into the list, one per line"));
     bar->addWidget(addBtn);
@@ -129,7 +140,9 @@ LinkGrabberPanel::LinkGrabberPanel(QWidget* parent)
     m_tree = new ListTreeWidget(this);
     m_tree->setColumnCount(ColCount);
     m_tree->setHeaderLabels({tr("File Name"), tr("Size"), tr("Hoster"), tr("Status"), tr("Link"), tr("Number"),
-                             tr("Download folder")});
+                             tr("Download folder"), tr("Quality"), tr("Priority")});
+    m_tree->headerItem()->setToolTip(ColPriority, tr("Which queued download starts first (Default: its package's); the downloads keep it"));
+    m_tree->headerItem()->setToolTip(ColQuality, tr("Media links: the quality downloaded (double-click to change)"));
     m_tree->headerItem()->setToolTip(ColNumber, tr("The order the links were added in"));
     m_tree->headerItem()->setToolTip(ColFolder, tr("Empty: the default download folder"));
     m_tree->setRootIsDecorated(true);
@@ -141,7 +154,7 @@ LinkGrabberPanel::LinkGrabberPanel(QWidget* parent)
     m_tree->setContextMenuPolicy(Qt::CustomContextMenu);
     layout->addWidget(m_tree, 1);
     const int savedColumns = theUiState.headerStateSectionCount(QStringLiteral("linkGrabberList"));
-    m_tree->bindColumns(QStringLiteral("linkGrabberList"), {320, 0, 0, 0, 0, 0, 220}, {ColFolder});
+    m_tree->bindColumns(QStringLiteral("linkGrabberList"), {320, 0, 0, 0, 0, 0, 220, 200, 0}, {ColFolder});
     placeAddedOrderColumn(m_tree, QStringLiteral("linkGrabberList"), ColNumber, ColStatus, savedColumns);
     m_tree->header()->setSectionResizeMode(QHeaderView::Interactive);
     m_tree->header()->setStretchLastSection(true);
@@ -173,6 +186,15 @@ LinkGrabberPanel::LinkGrabberPanel(QWidget* parent)
     });
     connect(m_tree, &QTreeWidget::customContextMenuRequested, this, &LinkGrabberPanel::showContextMenu);
     connect(m_tree, &QTreeWidget::itemChanged, this, &LinkGrabberPanel::onItemChanged);
+    // a media link's Quality cell: its choices, as JD's Variant column
+    connect(m_tree, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem* row, int column) {
+        const qint64 id = row ? row->data(ColName, kLinkIdRole).toLongLong() : 0;
+        if (column != ColQuality || id == 0 || m_links.value(id).value(QStringLiteral("variants")).toArray().isEmpty())
+            return;
+        QMenu menu(this);
+        addQualityMenu(&menu, id);
+        menu.exec(QCursor::pos());
+    });
 
     ListKeyHandlers keys;
     keys.activate = [this](const QModelIndex&) { confirm(selectedPackageIds(), selectedLinkIds()); };
@@ -207,6 +229,11 @@ void LinkGrabberPanel::setIpcClient(IpcClient* ipc)
         refresh();
 }
 
+void LinkGrabberPanel::setFindOnEd3k(bool on)
+{
+    m_findCheck->setChecked(on);
+}
+
 void LinkGrabberPanel::promptAddLinks(const QStringList& prefill)
 {
     // nothing handed in: the clipboard's http(s) links, if any
@@ -233,7 +260,7 @@ void LinkGrabberPanel::grab(const QString& text, const QString& source, bool dee
                            // the clipboard asks quietly: a copied text without new links is no error
                            if (self && r.isValid() && !clipboard)
                                if (const QString error = AddLinksDialog::replyError(r); !error.isEmpty())
-                                   QMessageBox::warning(self, tr("Link Grabber"), error);
+                                   AsyncMessageBox::warning(self, tr("Link Grabber"), error);
                        });
 }
 
@@ -389,8 +416,12 @@ void LinkGrabberPanel::updatePackage(qint64 id)
         r->setToolTip(ColFolder, folder);
     };
     setFolder(row);
-    for (int i = 0; i < row->childCount(); ++i)
+    const int pkgPrio = int(p.value(QStringLiteral("priority")).toInteger());
+    gui::setHosterPriorityCell(row, ColPriority, pkgPrio, pkgPrio);
+    for (int i = 0; i < row->childCount(); ++i) {
         setFolder(row->child(i));
+        setLinkPriority(row->child(i), m_links.value(row->child(i)->data(ColName, kLinkIdRole).toLongLong()));
+    }
     row->setText(ColName, QStringLiteral("%1 (%2)").arg(argStr(p.value(QStringLiteral("name")).toString()), argStr(row->childCount())));
     const QStringList pw = p.value(QStringLiteral("passwords")).toVariant().toStringList();
     QStringList tip;
@@ -449,6 +480,12 @@ void LinkGrabberPanel::fillLink(QTreeWidgetItem* row, const QCborMap& k)
     row->setIcon(ColStatus, gui::linkStatusIcon(status));
     row->setText(ColSource, url);
     row->setToolTip(ColSource, url);
+    const QCborArray variants = k.value(QStringLiteral("variants")).toArray();
+    const qint64 variant = k.value(QStringLiteral("variant")).toInteger(-1);
+    row->setText(ColQuality, variant >= 0 && variant < variants.size()
+                                 ? variants.at(variant).toMap().value(QStringLiteral("name")).toString()
+                                 : QString());
+    setLinkPriority(row, k);
     // disabled, offline or a dupe: greyed, they are not started
     const bool grey = !enabled || status == gui::LinkOffline || k.value(QStringLiteral("dupe")).toBool();
     const QVariant fg = grey ? QVariant(palette().brush(QPalette::Disabled, QPalette::Text)) : QVariant();
@@ -485,12 +522,47 @@ void LinkGrabberPanel::showContextMenu(const QPoint& pos)
     QAction* rename = menu.addAction(menuIcon("Rename.ico"), tr("Rename Package..."));
     QAction* password = menu.addAction(menuIcon("Security.ico"), tr("Set Passwords..."));
     QAction* folder = menu.addAction(menuIcon("Folders.ico"), tr("Download to..."));
-    QAction* merge = menu.addAction(menuIcon("ListAdd.ico"), tr("Merge into New Package..."));
+    // several packages: merged under a name picked from theirs (or a new one)
+    QAction* merge = menu.addAction(menuIcon("ListAdd.ico"),
+                                    pkgs.size() > 1 ? tr("Merge Packages...") : tr("Merge into New Package..."));
     QAction* split = menu.addAction(menuIcon("SplitWindow.ico"), tr("Split by Hoster"));
     menu.addSeparator();
     QAction* enable = menu.addAction(tr("Enable"));
     QAction* disable = menu.addAction(tr("Disable"));
     QAction* recheck = menu.addAction(menuIcon("Restore.ico"), tr("Check Again"));
+    // the media link under the cursor (else the first selected one): its qualities
+    qint64 mediaLink = 0;
+    if (const QTreeWidgetItem* at = m_tree->itemAt(pos))
+        mediaLink = at->data(ColName, kLinkIdRole).toLongLong();
+    if (m_links.value(mediaLink).value(QStringLiteral("variants")).toArray().isEmpty())
+        mediaLink = 0;
+    for (const qint64 id : links)
+        if (mediaLink == 0 && !m_links.value(id).value(QStringLiteral("variants")).toArray().isEmpty())
+            mediaLink = id;
+    if (mediaLink != 0)
+        addQualityMenu(menu.addMenu(tr("Quality")), mediaLink);
+    // JD's priority: a package row sets the package's (its links at Default follow), a link row its own
+    QList<qint64> prioPackages;
+    QList<qint64> prioLinks;
+    QSet<int> prioNow;
+    gui::HosterFindNow findNow;
+    for (const QTreeWidgetItem* r : m_tree->selectedItems()) {
+        if (const qint64 pkg = r->data(ColName, kPackageIdRole).toLongLong(); pkg != 0 && m_packages.contains(pkg)) {
+            prioPackages << pkg;
+            prioNow << int(m_packages.value(pkg).value(QStringLiteral("priority")).toInteger());
+            findNow.add(int(m_packages.value(pkg).value(QStringLiteral("find")).toInteger()), 0);
+        } else if (const qint64 link = r->data(ColName, kLinkIdRole).toLongLong(); link != 0 && m_links.contains(link)) {
+            prioLinks << link;
+            const QCborMap k = m_links.value(link);
+            prioNow << int(k.value(QStringLiteral("priority")).toInteger());
+            findNow.add(int(k.value(QStringLiteral("find")).toInteger()),
+                        int(m_packages.value(k.value(QStringLiteral("packageId")).toInteger()).value(QStringLiteral("find")).toInteger()));
+        }
+    }
+    QActionGroup* prioGroup = gui::addHosterPriorityMenu(menu, prioNow, !prioPackages.isEmpty() || !prioLinks.isEmpty());
+    // its own "Find links on ed3k": "Show more controls" only
+    QActionGroup* findGroup = thePrefs.showExtControls()
+        ? gui::addHosterFindMenu(menu, findNow, m_findCheck->isChecked(), !prioPackages.isEmpty() || !prioLinks.isEmpty()) : nullptr;
     menu.addSeparator();
     QAction* remove = menu.addAction(menuIcon("ListRemove.ico"), tr("Remove"));
     QMenu* cleanMenu = menu.addMenu(menuIcon("DeleteSelected.ico"), tr("Remove from List"));
@@ -515,7 +587,13 @@ void LinkGrabberPanel::showContextMenu(const QPoint& pos)
     QAction* chosen = menu.exec(m_tree->viewport()->mapToGlobal(pos));
     if (!chosen)
         return;
-    if (chosen == start) {
+    if (chosen->actionGroup() == prioGroup || (findGroup && chosen->actionGroup() == findGroup)) {
+        IpcMessage req(chosen->actionGroup() == prioGroup ? IpcMsgType::SetGrabberPriority : IpcMsgType::SetGrabberFind);
+        req.append(toCbor(prioPackages));
+        req.append(toCbor(prioLinks));
+        req.append(qint64(chosen->data().toInt()));
+        send(std::move(req));
+    } else if (chosen == start) {
         confirm(selectedPackageIds(), links);
     } else if (chosen == rename) {
         renamePackage();
@@ -584,9 +662,12 @@ void LinkGrabberPanel::onItemChanged(QTreeWidgetItem* row, int column)
 QList<qint64> LinkGrabberPanel::selectedLinkIds() const
 {
     QList<qint64> out;
-    const auto take = [&out](const QTreeWidgetItem* row) {
-        if (const qint64 id = row->data(ColName, kLinkIdRole).toLongLong(); id != 0 && !out.contains(id))
+    QSet<qint64> seen;   // a long selection: no search of the list per row
+    const auto take = [&out, &seen](const QTreeWidgetItem* row) {
+        if (const qint64 id = row->data(ColName, kLinkIdRole).toLongLong(); id != 0 && !seen.contains(id)) {
+            seen.insert(id);
             out << id;
+        }
     };
     for (QTreeWidgetItem* row : m_tree->selectedItems()) {
         take(row);
@@ -608,10 +689,13 @@ QList<qint64> LinkGrabberPanel::selectedPackageIds() const
 QList<qint64> LinkGrabberPanel::touchedPackageIds() const
 {
     QList<qint64> out;
+    QSet<qint64> seen;
     for (QTreeWidgetItem* row : m_tree->selectedItems()) {
         const QTreeWidgetItem* pkg = row->parent() ? row->parent() : row;
-        if (const qint64 id = pkg->data(ColName, kPackageIdRole).toLongLong(); id != 0 && !out.contains(id))
+        if (const qint64 id = pkg->data(ColName, kPackageIdRole).toLongLong(); id != 0 && !seen.contains(id)) {
+            seen.insert(id);
             out << id;
+        }
     }
     return out;
 }
@@ -630,14 +714,14 @@ void LinkGrabberPanel::confirm(const QList<qint64>& packageIds, const QList<qint
             return;
         const QCborMap res = r.fieldMap(1);
         if (!r.fieldBool(0))
-            QMessageBox::warning(self, tr("Link Grabber"), res.value(QStringLiteral("error")).toString());
+            AsyncMessageBox::warning(self, tr("Link Grabber"), res.value(QStringLiteral("error")).toString());
         else if (const int kept = int(res.value(QStringLiteral("kept")).toInteger()); kept > 0)
-            QMessageBox::warning(self, tr("Link Grabber"),
+            AsyncMessageBox::warning(self, tr("Link Grabber"),
                                  tr("%n link(s) not started: the hoster download list is full. Remove finished "
                                     "downloads, or raise ed3k: hoster: maxItems in preferences.yml.",
                                     nullptr, kept));
         else if (res.value(QStringLiteral("ids")).toArray().isEmpty())
-            QMessageBox::information(self, tr("Link Grabber"),
+            AsyncMessageBox::information(self, tr("Link Grabber"),
                                      tr("Nothing to start: the links are disabled, offline or downloading already."));
     });
 }
@@ -708,10 +792,15 @@ void LinkGrabberPanel::mergeSelection()
     if (links.isEmpty())
         return;
     const QList<qint64> pkgs = touchedPackageIds();
-    const QString suggest = pkgs.isEmpty() ? QString() : m_packages.value(pkgs.first()).value(QStringLiteral("name")).toString();
+    QStringList names;
+    for (const qint64 id : pkgs)
+        if (const QString n = m_packages.value(id).value(QStringLiteral("name")).toString(); !n.isEmpty() && !names.contains(n))
+            names << n;
+    if (names.isEmpty())
+        names << QString();
     bool ok = false;
-    const QString name = QInputDialog::getText(this, tr("Merge into New Package"), tr("Package name:"), QLineEdit::Normal,
-                                               suggest, &ok)
+    const QString name = QInputDialog::getItem(this, pkgs.size() > 1 ? tr("Merge Packages") : tr("Merge into New Package"),
+                                               tr("Package name:"), names, 0, true, &ok)
                              .trimmed();
     if (!ok || name.isEmpty())
         return;
@@ -771,7 +860,7 @@ void LinkGrabberPanel::send(IpcMessage req)
     QPointer<LinkGrabberPanel> self(this);
     m_ipc->sendRequest(std::move(req), [self](const IpcMessage& r) {
         if (self && r.isValid() && !r.fieldBool(0))
-            QMessageBox::warning(self, tr("Link Grabber"), r.fieldMap(1).value(QStringLiteral("error")).toString());
+            AsyncMessageBox::warning(self, tr("Link Grabber"), r.fieldMap(1).value(QStringLiteral("error")).toString());
     });
 }
 
@@ -791,6 +880,38 @@ IpcMessage LinkGrabberPanel::grabRequest(const QString& text, const QString& sou
     req.append(destDir);   // empty: the remembered one
     req.append(remember);
     return req;
+}
+
+void LinkGrabberPanel::addQualityMenu(QMenu* menu, qint64 linkId)
+{
+    const QCborMap k = m_links.value(linkId);
+    const QCborArray variants = k.value(QStringLiteral("variants")).toArray();
+    const qint64 current = k.value(QStringLiteral("variant")).toInteger(-1);
+    for (qsizetype i = 0; i < variants.size(); ++i) {
+        const QString name = variants.at(i).toMap().value(QStringLiteral("name")).toString();
+        QAction* a = menu->addAction(name);
+        a->setCheckable(true);
+        a->setChecked(i == current);
+        // the selected links that have it switch too; the link itself always
+        connect(a, &QAction::triggered, this, [this, linkId, name] {
+            QList<qint64> ids = selectedLinkIds();
+            if (!ids.contains(linkId))
+                ids = {linkId};
+            IpcMessage req(IpcMsgType::SetGrabberLinkVariant);
+            req.append(toCbor(ids));
+            req.append(name);
+            send(std::move(req));
+        });
+    }
+}
+
+void LinkGrabberPanel::setLinkPriority(QTreeWidgetItem* row, const QCborMap& k) const
+{
+    const int own = int(k.value(QStringLiteral("priority")).toInteger());
+    const int pkg = int(m_packages.value(k.value(QStringLiteral("packageId")).toInteger())
+                            .value(QStringLiteral("priority")).toInteger());
+    gui::setHosterPriorityCell(row, ColPriority, own, own != 0 ? own : pkg,
+                               own == 0 && pkg != 0 ? gui::hosterPriorityFollowsTip(pkg) : QString());
 }
 
 } // namespace eMule

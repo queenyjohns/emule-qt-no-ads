@@ -138,7 +138,7 @@ bool cancelDeletesFile(const DownloadRow* d)
 /// Cancel reads "Delete" once a selected row's file goes from disk (#197)
 QString cancelActionText(const std::vector<const DownloadRow*>& rows)
 {
-    return std::ranges::any_of(rows, cancelDeletesFile) ? QObject::tr("Delete") : QObject::tr("Cancel");
+    return std::ranges::any_of(rows, cancelDeletesFile) ? QObject::tr("Delete") : QObject::tr("&Cancel");
 }
 
 /// Any row with this fixed (non-auto) download priority — keeps a hidden menu entry visible
@@ -232,6 +232,11 @@ ClientRow parseClient(const QCborMap& m, bool downloadSide = false)
     row.uploadFilePriority = static_cast<int>(m.value(QStringLiteral("uploadFilePriority")).toInteger(-1));
     row.uploadFileAutoPriority = m.value(QStringLiteral("uploadFileAutoPriority")).toBool();
     row.uploadFileSize = m.value(QStringLiteral("uploadFileSize")).toInteger();
+    if (row.network == ClientNetwork::Ed2k || row.network == ClientNetwork::Ed3k) {   // md4 / ed3k root
+        row.uploadFileHash = m.value(QStringLiteral("uploadFileHash")).toString();
+        row.uploadFilePath = m.value(QStringLiteral("uploadFilePath")).toString();
+        row.uploadFilePartial = m.value(QStringLiteral("uploadFilePartial")).toBool();
+    }
     row.uploadFileTransferred = m.value(QStringLiteral("uploadFileTransferred")).toInteger();
     row.uploadFileAllTimeTransferred =
         m.value(QStringLiteral("uploadFileAllTimeTransferred")).toInteger();
@@ -572,7 +577,7 @@ void TransferPanel::onDownloadContextMenu(const QPoint& pos)
 
     // -- 2. Pause / Stop / Resume (batch — enabled if ANY selected supports the action) --
     {
-        auto* pauseAct = m_downloadMenu->addAction(menuIcon("Pause.ico"), tr("Pause"), this, [this, allHashes]() {
+        auto* pauseAct = m_downloadMenu->addAction(menuIcon("Pause.ico"), tr("&Pause"), this, [this, allHashes]() {
             sendDownloadActionBatch(allHashes, 0);
         });
         bool canPause = std::any_of(selectedDls.begin(), selectedDls.end(), [](const DownloadRow* d) {
@@ -582,7 +587,7 @@ void TransferPanel::onDownloadContextMenu(const QPoint& pos)
         showListKey(pauseAct, ListKey::Pause);
     }
     {
-        auto* stopAct = m_downloadMenu->addAction(menuIcon("Stop.ico"), tr("Stop"), this, [this, allHashes]() {
+        auto* stopAct = m_downloadMenu->addAction(menuIcon("Stop.ico"), tr("&Stop"), this, [this, allHashes]() {
             sendStopDownloadBatch(allHashes);
         });
         bool canStop = std::any_of(selectedDls.begin(), selectedDls.end(), [](const DownloadRow* d) {
@@ -592,7 +597,7 @@ void TransferPanel::onDownloadContextMenu(const QPoint& pos)
         showListKey(stopAct, ListKey::Stop);
     }
     {
-        auto* resumeAct = m_downloadMenu->addAction(menuIcon("Start.ico"), tr("Resume"), this, [this, allHashes]() {
+        auto* resumeAct = m_downloadMenu->addAction(menuIcon("Start.ico"), tr("&Resume"), this, [this, allHashes]() {
             sendDownloadActionBatch(allHashes, 1);
         });
         bool canResume = std::any_of(selectedDls.begin(), selectedDls.end(), [](const DownloadRow* d) {
@@ -629,7 +634,7 @@ void TransferPanel::onDownloadContextMenu(const QPoint& pos)
     QAction* openAct = folder
         ? m_downloadMenu->addAction(menuIcon("FolderOpen.ico"), tr("Open Folder"), this,
                                     [this, singleHash]() { sendOpenFolder(singleHash); })
-        : m_downloadMenu->addAction(menuIcon("FileOpen.ico"), tr("Open File"), this,
+        : m_downloadMenu->addAction(menuIcon("FileOpen.ico"), tr("&Open File"), this,
                                     [this, singleHash]() { openDownload(singleHash); });
     openAct->setEnabled(singleSel && dl && (dl->isComplete() || folder));
     showListKey(openAct, ListKey::Activate);
@@ -639,9 +644,9 @@ void TransferPanel::onDownloadContextMenu(const QPoint& pos)
     const bool canPreview = singleSel && dl && (dl->isPreviewPossible || previewsAsArchive(dl));
     QMenu* previewHost = m_downloadMenu;
     if (ext)
-        previewHost = m_downloadMenu->addMenu(menuIcon("Preview.ico"), tr("Preview"));
+        previewHost = m_downloadMenu->addMenu(menuIcon("Preview.ico"), tr("Pre&view"));
     {
-        auto* act = previewHost->addAction(menuIcon("Preview.ico"), tr("Preview"), this,
+        auto* act = previewHost->addAction(menuIcon("Preview.ico"), tr("Pre&view"), this,
                                            [this, singleHash]() { sendPreview(singleHash); });
         act->setEnabled(canPreview);
     }
@@ -680,7 +685,7 @@ void TransferPanel::onDownloadContextMenu(const QPoint& pos)
     }
 
     // Several files open one combined sheet (MFC DownloadListCtrl.cpp:2383-2400)
-    QAction* detailsAct = m_downloadMenu->addAction(menuIcon("FileInfo.ico"), tr("Details..."), this,
+    QAction* detailsAct = m_downloadMenu->addAction(menuIcon("FileInfo.ico"), tr("&Details..."), this,
         [this, focusHash, allHashes]() {
             if (allHashes.size() > 1)
                 fetchAndShowFileDetails(allHashes, FileDetailDialog::General);
@@ -690,7 +695,7 @@ void TransferPanel::onDownloadContextMenu(const QPoint& pos)
     detailsAct->setEnabled(hasSel);
     showListKey(detailsAct, ListKey::Details);
     {
-        auto* act = m_downloadMenu->addAction(menuIcon("FileComments.ico"), tr("Comments..."), this,
+        auto* act = m_downloadMenu->addAction(menuIcon("FileComments.ico"), tr("Comme&nts..."), this,
             [this, focusHash, allHashes]() {
                 if (allHashes.size() > 1)
                     fetchAndShowFileDetails(allHashes, FileDetailDialog::Comments);
@@ -758,7 +763,7 @@ void TransferPanel::onDownloadContextMenu(const QPoint& pos)
                 break;
             }
         }
-        auto* clearAct = m_downloadMenu->addAction(menuIcon("DeleteAll.ico"), tr("Clear Completed"), this, [this]() {
+        auto* clearAct = m_downloadMenu->addAction(menuIcon("DeleteAll.ico"), tr("C&lear Completed"), this, [this]() {
             sendClearCompleted();
         });
         clearAct->setEnabled(hasCompleted);
@@ -797,7 +802,7 @@ void TransferPanel::onDownloadContextMenu(const QPoint& pos)
     // MFC shows one of the first two, picked by the hidden ShowCopyEd2kLinkCmd INI key
     // (DownloadListCtrl.cpp:1935-1938); both here (issue #42)
     {
-        auto* act = m_downloadMenu->addAction(menuIcon("eD2kLink.ico"), tr("Copy eD2K Links"), this, [this, allHashes]() {
+        auto* act = m_downloadMenu->addAction(menuIcon("eD2kLink.ico"), tr("Copy eD2K &Links"), this, [this, allHashes]() {
             copyEd2kLinks(allHashes);
         });
         act->setEnabled(hasSel);
@@ -868,7 +873,7 @@ void TransferPanel::onDownloadContextMenu(const QPoint& pos)
     // greyed without exactly one file: less confusing than an entry that comes and goes.
     // Advanced mode only.
     if (thePrefs.showExtControls()) {
-        auto* webMenu = m_downloadMenu->addMenu(menuIcon("Web.ico"), tr("Web Services"));
+        auto* webMenu = m_downloadMenu->addMenu(menuIcon("Web.ico"), tr("&Web Services"));
         // an ed3k row: hash is its root, the eD2K hash unknown
         if (singleSel && dl && !dl->isNetworkJob() && !folder)
             WebServices::instance().populateFileMenu(webMenu, dl->isEd3k() ? QString() : dl->hash, dl->fileName,
@@ -916,14 +921,14 @@ void TransferPanel::onDownloadContextMenu(const QPoint& pos)
     // pages of Details, its NOTE comments); the eD2K-only entries (sources, eD2K links, ...) are off
     if (hasSel && std::all_of(selectedDls.begin(), selectedDls.end(), [](const DownloadRow* d) { return d && d->isEd3k(); })) {
         // "Preview" is the action or, in ext mode, its submenu (own entries gated above)
-        const QSet<QString> ed3kActions{tr("Priority (Download)"), tr("Pause"), tr("Stop"), tr("Resume"), tr("Cancel"),
-                                        tr("Delete"), tr("Details..."), tr("Comments..."),
-                                        tr("Open File"), tr("Preview"), tr("Preview with"), tr("Clear Completed"),
+        const QSet<QString> ed3kActions{tr("Priority (Download)"), tr("&Pause"), tr("&Stop"), tr("&Resume"), tr("&Cancel"),
+                                        tr("Delete"), tr("&Details..."), tr("Comme&nts..."),
+                                        tr("&Open File"), tr("Pre&view"), tr("Preview with"), tr("C&lear Completed"),
                                         tr("Assign To Category"),
                                         pasteLinksText(), tr("Find..."), tr("Show Toolbar"),
                                         MoveDownloadsAction::menuText(), LocateFilesAction::menuText(), Ed3kLinkMenu::copyText(),
                                         Ed3kLinkMenu::showText(), tr("Mass Rename..."),
-                                        tr("Source Handling"), tr("Search Related Files"), tr("Web Services")};
+                                        tr("Source Handling"), tr("Search Related Files"), tr("&Web Services")};
         for (QAction* act : m_downloadMenu->actions())
 #ifdef EMULE_CREDIT_DOWNLOAD_MENU
             if (act->text() != CreditDownloadMenu::menuText())   // gated above
@@ -941,9 +946,9 @@ void TransferPanel::onDownloadContextMenu(const QPoint& pos)
             const bool usenetOnly = std::ranges::all_of(selectedDls, [](const DownloadRow* d) {
                 return d->ed3kNetwork == QLatin1String("usenet");
             });
-            QSet<QString> off{tr("Details..."), tr("Comments..."), tr("Preview"), tr("Preview with"), MoveDownloadsAction::menuText(),
+            QSet<QString> off{tr("&Details..."), tr("Comme&nts..."), tr("Pre&view"), tr("Preview with"), MoveDownloadsAction::menuText(),
                               Ed3kLinkMenu::copyText(), Ed3kLinkMenu::showText(), tr("Mass Rename..."), tr("Source Handling"),
-                              tr("Search Related Files"), tr("Web Services")};
+                              tr("Search Related Files"), tr("&Web Services")};
             if (!usenetOnly)
                 off += {tr("Priority (Download)"), tr("Assign To Category")};
             for (QAction* act : m_downloadMenu->actions())
@@ -954,8 +959,8 @@ void TransferPanel::onDownloadContextMenu(const QPoint& pos)
         }
         // an ed3k folder: what acts on all its files (Ed3kDownloadsBridge controlFolder)
         if (folder) {
-            const QSet<QString> on{tr("Priority (Download)"), tr("Pause"), tr("Resume"), tr("Cancel"), tr("Delete"),
-                                   tr("Open Folder"), tr("Details..."), tr("Clear Completed"), tr("Assign To Category"),
+            const QSet<QString> on{tr("Priority (Download)"), tr("&Pause"), tr("&Resume"), tr("&Cancel"), tr("Delete"),
+                                   tr("Open Folder"), tr("&Details..."), tr("C&lear Completed"), tr("Assign To Category"),
                                    folderLinkText(), pasteLinksText(), tr("Find..."), tr("Show Toolbar")};
             for (QAction* act : m_downloadMenu->actions())
                 if (!act->isSeparator() && !on.contains(act->text()))
@@ -1759,7 +1764,7 @@ void TransferPanel::onForwardingContextMenu(const QPoint& pos)
     if (r && !r->own) {
         const QString key = r->key;
         const QString node = r->nodeId;
-        auto* details = showListKey(menu.addAction(menuIcon("UserDetails.ico"), tr("Details..."), this,
+        auto* details = showListKey(menu.addAction(menuIcon("UserDetails.ico"), tr("&Details..."), this,
                                        [this, key] { fetchAndShowClientDetails(key); }), ListKey::Details);
         details->setEnabled(r->connected);
         setMenuDefaultAction(&menu, details);
@@ -2552,10 +2557,10 @@ void TransferPanel::showAddSources(const QString& hash)
         msg.append(url);
         msg.append(text);
         msg.append(qint64(port));
-        m_ipc->sendRequest(std::move(msg), [this, hash, text](const IpcMessage& resp) {
-            if (resp.isValid() && !resp.fieldBool(0))
-                logWarning(tr("The source %1 was not accepted.").arg(text));
-            else if (m_expandedDownloads.contains(hash))
+        m_ipc->sendRequest(std::move(msg), [this, hash](const IpcMessage& resp) {
+            // the core says why (a LAN address while LAN IPs are filtered, say)
+            if (IpcFeedback::checkOrWarn(resp, this, tr("Add Sources"))
+                && m_expandedDownloads.contains(hash))
                 requestDownloadSources(hash);
         });
     });
@@ -3138,13 +3143,13 @@ void TransferPanel::populateCategoryMenu(QMenu* menu, int index)
         menu->addSeparator();
     }
 
-    menu->addAction(menuIcon("Pause.ico"), tr("Pause"), this,
+    menu->addAction(menuIcon("Pause.ico"), tr("&Pause"), this,
                     [this, index] { sendCategoryStatus(index, Ipc::CategoryAction::Pause); });
-    menu->addAction(menuIcon("Stop.ico"), tr("Stop"), this,
+    menu->addAction(menuIcon("Stop.ico"), tr("&Stop"), this,
                     [this, index] { sendCategoryStatus(index, Ipc::CategoryAction::Stop); });
-    menu->addAction(menuIcon("Start.ico"), tr("Resume"), this,
+    menu->addAction(menuIcon("Start.ico"), tr("&Resume"), this,
                     [this, index] { sendCategoryStatus(index, Ipc::CategoryAction::Resume); });
-    menu->addAction(menuIcon("Delete.ico"), tr("Cancel"), this, [this, index] {
+    menu->addAction(menuIcon("Delete.ico"), tr("&Cancel"), this, [this, index] {
         // MFC asks first (IDS_Q_CANCELDL) and so does this: the action deletes
         // every part file in the category, and there is no undo.
         if (QMessageBox::question(
@@ -3451,10 +3456,11 @@ void TransferPanel::onClientContextMenu(QTreeView* view, ClientListModel* model,
     if (client && client->network == ClientNetwork::Ed3k) {
         QMenu ed3kMenu(this);
         const QString key = client->userHash;
-        auto* detailsAct = showListKey(ed3kMenu.addAction(menuIcon("UserDetails.ico"), tr("Details..."), this,
+        auto* detailsAct = showListKey(ed3kMenu.addAction(menuIcon("UserDetails.ico"), tr("&Details..."), this,
             [this, view, model, key]() { fetchAndShowClientDetails(key, makeClientWalker(view, model, key)); }), ListKey::Details);
         setMenuDefaultAction(&ed3kMenu, detailsAct);
         ed3kMenu.addSeparator();
+        addUploadFileActions(ed3kMenu, model, client);   // its own separator after
         const QString node = key.section(QLatin1Char(':'), -1);   // key without "ed3k:[anon:]"
         ed3kMenu.addAction(tr("Copy ed3k Node ID"), this, [node]() { eMule::Clipboard::setText(node); });
         ed3kMenu.addSeparator();
@@ -3469,7 +3475,7 @@ void TransferPanel::onClientContextMenu(QTreeView* view, ClientListModel* model,
     // 1. Details...
     if (client) {
         const QString clientHash = client->userHash;
-        auto* detailsAct = showListKey(menu.addAction(menuIcon("UserDetails.ico"), tr("Details..."), this,
+        auto* detailsAct = showListKey(menu.addAction(menuIcon("UserDetails.ico"), tr("&Details..."), this,
             [this, view, model, clientHash]() {
                 fetchAndShowClientDetails(clientHash, makeClientWalker(view, model, clientHash));
             }), ListKey::Details);
@@ -3477,6 +3483,8 @@ void TransferPanel::onClientContextMenu(QTreeView* view, ClientListModel* model,
         // MFC ClientMenu.SetDefaultItem(MP_DETAIL) (srchybrid/ClientListCtrl.cpp:346).
         setMenuDefaultAction(&menu, detailsAct);
     }
+
+    addUploadFileActions(menu, model, client);
 
     // Known Clients takes several rows; the others act on one
     auto targets = (model->mode() == ClientListMode::KnownClients)
@@ -3487,7 +3495,7 @@ void TransferPanel::onClientContextMenu(QTreeView* view, ClientListModel* model,
     std::erase_if(targets, [](const ClientRow* c) { return c->network != ClientNetwork::Ed2k; });
 
     // 2. Add To Friends
-    auto* addFriendAct = menu.addAction(menuIcon("UserAdd.ico"), tr("Add To Friends"));
+    auto* addFriendAct = menu.addAction(menuIcon("UserAdd.ico"), tr("&Add To Friends"));
     QList<IpcMessage> friendMsgs;
     for (const ClientRow* c : targets) {
         if (c->isFriend)
@@ -3511,7 +3519,7 @@ void TransferPanel::onClientContextMenu(QTreeView* view, ClientListModel* model,
     }
 
     // 3. Send Message
-    auto* sendMsgAct = menu.addAction(menuIcon("UserMessage.ico"), tr("Send Message"));
+    auto* sendMsgAct = menu.addAction(menuIcon("UserMessage.ico"), tr("Send &Message"));
     sendMsgAct->setEnabled(client != nullptr);
     if (client) {
         const QString clientHash = client->userHash;
@@ -3522,7 +3530,7 @@ void TransferPanel::onClientContextMenu(QTreeView* view, ClientListModel* model,
     }
 
     // 4. View Shared Files: greyed unless the peer allows it (MFC ClientListCtrl.cpp:350)
-    auto* viewSharedAct = menu.addAction(menuIcon("UserFiles.ico"), tr("View Shared Files"));
+    auto* viewSharedAct = menu.addAction(menuIcon("UserFiles.ico"), tr("&View Shared Files"));
     const bool canViewShared = client && !client->isUrl && !client->noViewShared;
     viewSharedAct->setEnabled(canViewShared);
     if (canViewShared) {
@@ -3603,7 +3611,7 @@ void TransferPanel::showSourceContextMenu(const SourceRow& src, const QString& p
             return;
         }
         const QString key = src.userHash;
-        auto* detailsAct = showListKey(ed3kMenu.addAction(menuIcon("UserDetails.ico"), tr("Details..."), this,
+        auto* detailsAct = showListKey(ed3kMenu.addAction(menuIcon("UserDetails.ico"), tr("&Details..."), this,
             [this, key, parentHash]() { fetchAndShowClientDetails(key, makeSourceWalker(parentHash, key)); }), ListKey::Details);
         setMenuDefaultAction(&ed3kMenu, detailsAct);
         ed3kMenu.addSeparator();
@@ -3619,7 +3627,7 @@ void TransferPanel::showSourceContextMenu(const SourceRow& src, const QString& p
     // 1. Details...
     {
         const QString srcHash = src.userHash;
-        auto* detailsAct = showListKey(menu.addAction(menuIcon("UserDetails.ico"), tr("Details..."), this,
+        auto* detailsAct = showListKey(menu.addAction(menuIcon("UserDetails.ico"), tr("&Details..."), this,
             [this, srcHash, parentHash]() {
                 fetchAndShowClientDetails(srcHash, makeSourceWalker(parentHash, srcHash));
             }), ListKey::Details);
@@ -3628,7 +3636,7 @@ void TransferPanel::showSourceContextMenu(const SourceRow& src, const QString& p
     }
 
     // 2. Add To Friends
-    auto* addFriendAct = menu.addAction(menuIcon("UserAdd.ico"), tr("Add To Friends"));
+    auto* addFriendAct = menu.addAction(menuIcon("UserAdd.ico"), tr("&Add To Friends"));
     addFriendAct->setEnabled(!src.isFriend);
     if (!src.isFriend) {
         const QString hash = src.userHash;
@@ -3653,14 +3661,14 @@ void TransferPanel::showSourceContextMenu(const SourceRow& src, const QString& p
     {
         const QString clientHash = src.userHash;
         const QString clientName = src.userName;
-        menu.addAction(menuIcon("UserMessage.ico"), tr("Send Message"), this,
+        menu.addAction(menuIcon("UserMessage.ico"), tr("Send &Message"), this,
                        [this, clientHash, clientName]() { emit chatRequested(clientHash, clientName); });
     }
 
     // 4. View Shared Files: greyed unless the peer allows it (MFC DownloadListCtrl.cpp:1068)
     {
         const QString clientHash = src.userHash;
-        auto* viewSharedAct = menu.addAction(menuIcon("UserFiles.ico"), tr("View Shared Files"), this, [this, clientHash]() {
+        auto* viewSharedAct = menu.addAction(menuIcon("UserFiles.ico"), tr("&View Shared Files"), this, [this, clientHash]() {
             if (!IpcFeedback::requireConnection(m_ipc, tr("cannot view shared files.")))
                 return;
             IpcMessage msg(IpcMsgType::RequestClientSharedFiles);
@@ -4113,6 +4121,86 @@ QString TransferPanel::fileNameOf(const QString& hash) const
 {
     const DownloadRow* dl = m_downloadModel->findByHash(hash);
     return dl ? dl->fileName : QString{};
+}
+
+void TransferPanel::addUploadFileActions(QMenu& menu, const ClientListModel* model, const ClientRow* client)
+{
+    // Uploading / On Queue, ext controls: the upload file's Preview, and Open File once complete
+    const bool uploadList = model->mode() == ClientListMode::Uploading
+                         || model->mode() == ClientListMode::OnQueue;
+    if (!uploadList || !thePrefs.showExtControls())
+        return;
+    const bool hasFile = client && !client->uploadFileHash.isEmpty();
+    const QString hash = hasFile ? client->uploadFileHash : QString();
+    const QString name = hasFile ? client->fileName : QString();
+    const QString path = hasFile ? client->uploadFilePath : QString();
+    auto* previewAct = menu.addAction(menuIcon("Preview.ico"), tr("Pre&view"), this,
+                                      [this, hash, name, path]() { previewUploadFile(hash, name, path); });
+    previewAct->setEnabled(hasFile);
+    if (hasFile && !client->uploadFilePartial) {
+        menu.addAction(menuIcon("FileOpen.ico"), tr("&Open File"), this,
+                       [this, hash, name, path]() { openUploadFile(hash, name, path); });
+    }
+    menu.addSeparator();
+}
+
+void TransferPanel::previewUploadFile(const QString& hash, const QString& name, const QString& path)
+{
+    // still downloading: as the download's Preview (preview apps, archives)
+    if (m_downloadModel->findByHash(hash)) {
+        sendPreview(hash);
+        return;
+    }
+    // complete, local core: a preview app of PreviewApps.dat gets the file itself
+    if (const int app = previewApps().appForFileName(name);
+        app >= 0 && m_ipc && m_ipc->isLocalConnection() && !path.isEmpty()) {
+        if (!requireLocalFile(this, path, name))
+            return;
+        const PreviewApp a = previewApps().apps().at(static_cast<size_t>(app));
+        if (!launchPlayer(a.command, a.commandArgs, path))
+            QMessageBox::warning(this, tr("Preview"), tr("Failed to execute: %1 %2").arg(a.command, a.commandArgs));
+        return;
+    }
+    const QString url = streamUrl(hash);
+    if (url.isEmpty()) {
+        logWarning(tr("Preview not available — web server is not running or stream token not received."));
+        return;
+    }
+    whenStreamFound(this, url, name, [url, name] { launchPreview(url, name); });
+}
+
+void TransferPanel::openUploadFile(const QString& hash, const QString& name, const QString& path)
+{
+    if (getED2KFileTypeID(name) == ED2KFileType::EmuleCollection) {
+        // local core: the file itself; remote: the core reads it (md4 or ed3k root)
+        if (m_ipc && m_ipc->isLocalConnection() && !path.isEmpty()) {
+            if (requireLocalFile(this, path, name))
+                CollectionViewDialog::showForPath(m_ipc, path, this);
+        } else {
+            CollectionViewDialog::showForFile(m_ipc, hash, this);
+        }
+        return;
+    }
+    // local core: its path is ours to open
+    if (m_ipc && m_ipc->isLocalConnection()) {
+        if (requireLocalFile(this, path, name))
+            QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+        return;
+    }
+    // remote core: over its web server, media into the player
+    const QString url = streamUrl(hash);
+    if (url.isEmpty()) {
+        logWarning(tr("Open File not available — web server is not running or stream token not received."));
+        return;
+    }
+    const ED2KFileType ft = getED2KFileTypeID(name);
+    const bool media = ft == ED2KFileType::Video || ft == ED2KFileType::Audio;
+    whenStreamFound(this, url, name, [url, name, media] {
+        if (media)
+            launchPreview(url, name);
+        else
+            QDesktopServices::openUrl(QUrl(url));
+    });
 }
 
 } // namespace eMule

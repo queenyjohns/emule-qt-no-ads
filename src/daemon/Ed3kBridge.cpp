@@ -24,6 +24,7 @@
 #include "files/KnownFile.h"
 #include "files/SharedFileList.h"
 #include "stats/NetworkCounters.h"
+#include "stats/RouteCensus.h"
 #include "stats/Statistics.h"
 
 #include <QCborArray>
@@ -416,6 +417,43 @@ void appendSharedCounts([[maybe_unused]] QCborMap& shared)
 #endif
 }
 
+void appendHashQueue([[maybe_unused]] QCborArray& rows, [[maybe_unused]] qsizetype limit,
+                     [[maybe_unused]] qint64& total)
+{
+#ifdef EMULE_HAVE_ED3K
+    if (!s_shared || !s_shared->isEnabled())
+        return;
+    total += static_cast<qint64>(s_shared->hashingFiles());
+    if (limit <= 0)
+        return;
+    for (const auto& row : s_shared->hashQueue(static_cast<std::size_t>(limit))) {
+        QCborMap m;
+        m.insert(QStringLiteral("path"), row.path);
+        m.insert(QStringLiteral("size"), static_cast<qint64>(row.size));
+        m.insert(QStringLiteral("done"), static_cast<qint64>(row.done));
+        // GetHashingFiles states: 0 being read, 2 waiting
+        m.insert(QStringLiteral("state"), row.reading ? 0 : 2);
+        m.insert(QStringLiteral("net"), 1);
+        rows.append(m);
+    }
+#endif
+}
+
+HashingBytes hashingBytes()
+{
+#ifdef EMULE_HAVE_ED3K
+    if (!s_shared || !s_shared->isEnabled())
+        return {};
+    const qint64 files = static_cast<qint64>(s_shared->hashingFiles());
+    if (files == 0)
+        return {};
+    const auto b = s_shared->hashBytes();
+    return {files, b.done, b.left};
+#else
+    return {};
+#endif
+}
+
 QHash<QByteArray, QByteArray> sharedRootIndex()
 {
     QHash<QByteArray, QByteArray> index;
@@ -648,6 +686,12 @@ void sampleCounters()
         raiseCounter(c.maxDownRate, uint64(std::max<qint64>(snap.ed3kFileDownRate, 0)));
         raiseCounter(c.maxUpRate, uint64(std::max<qint64>(snap.ed3kFileUpRate, 0)));
     }
+    if (theApp.routeCensus) {
+        if (auto* e = s_session->engine())
+            if (const auto reached = e->takeReached())
+                for (const auto& n : *reached)
+                    theApp.routeCensus->note(n.family == 6 ? RouteCensus::Route::Ed3kIPv6 : RouteCensus::Route::Ed3kIPv4, n.id);
+    }
     raiseCounter(c.peakConnections, st.stats.connections);
     raiseCounter(c.peakContacts, st.contacts);
     raiseCounter(c.peakPublished, st.stats.published);
@@ -743,8 +787,17 @@ QCborMap statusToCbor()
     if (const QCborMap hide = hideToCbor(); !hide.isEmpty())
         out.insert(QStringLiteral("hide"), hide);
     if (const Statistics* stats = theApp.statistics) {
-        out.insert(QStringLiteral("session"), countersToCbor(stats->ed3kSession()));
-        out.insert(QStringLiteral("cumulative"), countersToCbor(stats->cumulativeEd3k()));
+        const auto scope = [](const Ed3kCounters& counters, CountryCensus::Scope s) {
+            QCborMap m = countersToCbor(counters);
+            if (theApp.routeCensus) {
+                const QCborMap clients = theApp.routeCensus->ed3kToCbor(s);
+                for (auto it = clients.cbegin(); it != clients.cend(); ++it)
+                    m.insert(it.key(), it.value());
+            }
+            return m;
+        };
+        out.insert(QStringLiteral("session"), scope(stats->ed3kSession(), CountryCensus::Scope::Session));
+        out.insert(QStringLiteral("cumulative"), scope(stats->cumulativeEd3k(), CountryCensus::Scope::Cumulative));
     }
     // the engine's upload queue policy (not `slots`: a Qt macro)
     if (const auto q = s_session->uploadQueueStats())

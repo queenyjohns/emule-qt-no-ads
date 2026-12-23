@@ -488,16 +488,37 @@ void tst_DownloadQueue::addUserSource_vetsWhatTheUserTyped()
 
     QVERIFY(!dq.addUserSource(file, QStringLiteral("not an address"), 4662));
     QVERIFY(!dq.addUserSource(file, QStringLiteral("81.2.69.170"), 0));        // no port
-    QVERIFY(!dq.addUserSource(file, QStringLiteral("192.168.1.20"), 4662));    // LAN
+    QString why;
+    QVERIFY(!dq.addUserSource(file, QStringLiteral("192.168.1.20"), 4662, &why));    // LAN
+    QVERIFY2(why.contains(QStringLiteral("Filter server and client LAN IPs")), qPrintable(why));
+    QVERIFY(!dq.addUserSource(file, QStringLiteral("example.org"), 4662, &why));
+    QVERIFY2(why.contains(QStringLiteral("not an IP address")), qPrintable(why));
+    QCOMPARE(file->sourceCount(), 0);
+
+    IPFilter ipf;   // 81.2.69.171, host order
+    ipf.addIPRange(0x510245ABu, 0x510245ABu, 0, "test-block");
+    ipf.sortAndMerge();
+    dq.setIPFilter(&ipf);
+    QVERIFY(!dq.addUserSource(file, QStringLiteral("81.2.69.171"), 4662, &why));
+    QVERIFY2(why.contains(QStringLiteral("blocked by the IP filter (test-block)")), qPrintable(why));
     QCOMPARE(file->sourceCount(), 0);
 
     QVERIFY(dq.addUserSource(file, QStringLiteral(" 81.2.69.170 "), 4662));
     QCOMPARE(file->sourceCount(), 1);
+    // typed twice: refused, and the user is told why
+    QVERIFY(!dq.addUserSource(file, QStringLiteral("81.2.69.170"), 4662, &why));
+    QVERIFY2(why.contains(QStringLiteral("source already")), qPrintable(why));
+    {   // with LAN IPs allowed the LAN peer is a source like any other
+        const bool filterLan = thePrefs.filterLANIPs();
+        thePrefs.setFilterLANIPs(false);
+        QVERIFY(dq.addUserSource(file, QStringLiteral("192.168.1.20"), 4662));
+        thePrefs.setFilterLANIPs(filterLan);
+    }
 
     // Only HTTP can be a URL source
     QVERIFY(!dq.addUserUrlSource(file, QStringLiteral("ftp://example.org/file.bin")));
     QVERIFY(!dq.addUserUrlSource(file, QStringLiteral("no url")));
-    QCOMPARE(file->sourceCount(), 1);
+    QCOMPARE(file->sourceCount(), 2);
 
     dq.deleteAll();
 }
@@ -3481,18 +3502,20 @@ void tst_DownloadQueue::ratioLimitedDownload_followsTheUploadLimit()
         return DownloadQueue::ratioLimitedDownload(kb(downKB), kb(upKB));
     };
 
-    // 20 KB/s up or more, or no upload limit: the download limit stands.
-    QCOMPARE(limit(500, 20), kb(500));
+    // No upload limit: the download limit stands. 5x above it, also past MFC's free 20 KB/s.
+    QCOMPARE(limit(500, 100), kb(500));
+    QCOMPARE(limit(500, 20), kb(100));
     QCOMPARE(limit(500, 0), kb(500));
-    QCOMPARE(limit(0, 20), uint64{0});
+    QCOMPARE(limit(0, 20), kb(100));
     QCOMPARE(limit(0, 0), uint64{0});
 
-    // Below that, as MFC: 3x under 4, 4x under 10, 5x under 20.
+    // 3x under 4, 4x up to 12 inclusive, 5x above (SpeedRules.h; MFC: 4x under 10).
     QCOMPARE(limit(500, 3), kb(9));
     QCOMPARE(limit(500, 4), kb(16));
     QCOMPARE(limit(500, 9), kb(36));
-    QCOMPARE(limit(500, 10), kb(50));
-    QCOMPARE(limit(500, 12), kb(60));
+    QCOMPARE(limit(500, 10), kb(40));
+    QCOMPARE(limit(500, 12), kb(48));
+    QCOMPARE(limit(500, 13), kb(65));
     QCOMPARE(limit(500, 19), kb(95));
     QCOMPARE(DownloadQueue::ratioLimitedDownload(kb(500), kb(10) - 1), (kb(10) - 1) * 4);
 

@@ -7,6 +7,7 @@
 #include "utils/BackgroundFileWriter.h"
 #include "utils/Log.h"
 #include "utils/OwnerOnly.h"
+#include "utils/ShutdownFlag.h"
 #include "utils/ArgStr.h"
 
 #include <QDir>
@@ -245,7 +246,8 @@ void writeBlobLater(const QString& path, std::span<const std::byte> data)
 
 void removeBlobLater(const QString& path)
 {
-    BackgroundFileWriter::instance().write(path, {}, [](const QString& p, const QByteArray&) {
+    // after the writes queued before it: a move writes the new file first
+    BackgroundFileWriter::instance().writeAfterOthers(path, {}, [](const QString& p, const QByteArray&) {
         return !QFile::exists(p) || QFile::remove(p);
     });
 }
@@ -265,6 +267,14 @@ void flushBlobWrites(const QString& path)
 void flushBlobWrites()
 {
     BackgroundFileWriter::instance().flush();
+}
+
+void flushBlobWritesOnStop(const QString& stateDir)
+{
+    if (shuttingDown())
+        BackgroundFileWriter::instance().flushUnder(stateDir);
+    else
+        BackgroundFileWriter::instance().flush();
 }
 
 bool blobWriteFailed(const QString& path)

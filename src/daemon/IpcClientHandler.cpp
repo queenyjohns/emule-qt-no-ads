@@ -70,7 +70,6 @@
 #include "client/UpDownClient.h"
 #include "files/KnownFile.h"
 #include "files/KnownFileList.h"
-#include "files/SimilarNames.h"
 #include "files/PartFileConvert.h"
 #include "files/PartFile.h"
 #include "media/MediaInfo.h"
@@ -78,6 +77,7 @@
 #include "friends/Friend.h"
 #include "friends/FriendList.h"
 #include "client/ClientCensus.h"
+#include "stats/RouteCensus.h"
 #include "client/DlpLoader.h"
 #include "kademlia/KadNodeCensus.h"
 #include "kademlia/Kademlia.h"
@@ -143,6 +143,7 @@
 #include <QNetworkInterface>
 #include <QPointer>
 #include <QProcess>
+#include <QScopeGuard>
 #include <QSet>
 #include <QStorageInfo>
 #include <QThreadPool>
@@ -151,6 +152,7 @@
 #include <utility>
 
 #include <openssl/crypto.h>
+#include <zlib.h>
 
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
@@ -309,18 +311,9 @@ Server* resolveServerFromMsg(const IpcMessage& msg, int ipField, int addrField)
 }
 
 /// Determine the KnownType for a search result by checking live subsystems.
-/// Priority matches MFC eMule: downloading > shared > downloaded > cancelled.
 SearchFile::KnownType determineKnownType(const uint8* hash)
 {
-    if (theApp.downloadQueue && theApp.downloadQueue->userFileByID(hash))
-        return SearchFile::KnownType::Downloading;
-    if (theApp.sharedFileList && theApp.sharedFileList->getFileByID(hash))
-        return SearchFile::KnownType::Shared;
-    if (theApp.knownFileList && theApp.knownFileList->findKnownFileByID(hash))
-        return SearchFile::KnownType::Downloaded;
-    if (theApp.knownFileList && theApp.knownFileList->isCancelledFileByID(hash))
-        return SearchFile::KnownType::Cancelled;
-    return SearchFile::KnownType::Unknown;
+    return static_cast<SearchFile::KnownType>(ops::knownTypeOf(hash));
 }
 
 /// KnownType of eNode meta rows naming a torrent, web link set or container, by release
@@ -356,25 +349,7 @@ private:
     std::optional<QHash<QString, int>> m_hoster;
 };
 
-/// Folder that holds the file on this host, empty if none. Same order as
-/// determineKnownType(). known.met keeps no path: a file no longer shared only has
-/// one while this session still knows where it was.
-QString localFolderOf(const uint8* hash)
-{
-    if (theApp.downloadQueue) {
-        if (const PartFile* pf = theApp.downloadQueue->userFileByID(hash))
-            return pf->tmpPath();
-    }
-    if (theApp.sharedFileList) {
-        if (const KnownFile* kf = theApp.sharedFileList->getFileByID(hash))
-            return kf->path();
-    }
-    if (theApp.knownFileList) {
-        if (const KnownFile* kf = theApp.knownFileList->findKnownFileByID(hash))
-            return kf->path();
-    }
-    return {};
-}
+using ops::localFolderOf;
 
 /// determineKnownType() for an ed3k row: its 16 B hash is half the root, no MD4. An ed3k
 /// download of the root, else the MD4 (the row's alias, or a shared file hashed to that
@@ -452,6 +427,7 @@ IpcClientHandler::IpcClientHandler(QTcpSocket* socket, bool isLocal, QObject* pa
     : QObject(parent)
     , m_connection(std::make_unique<IpcConnection>(socket, this))
     , m_isLocal(isLocal)
+    , m_peerKey(socket->peerAddress().toString())
 {
     connect(m_connection.get(), &IpcConnection::messageReceived,
             this, &IpcClientHandler::onMessageReceived);
@@ -468,21 +444,27 @@ IpcClientHandler::IpcClientHandler(QTcpSocket* socket, bool isLocal, QObject* pa
 
     // Not authenticated yet: little is taken, and not for long
     m_connection->setInputLimit(kPreHandshakeInput);
+    m_connection->setMaxQueuedMessages(kPreHandshakeMessages);
     m_handshakeTimer.setSingleShot(true);
     connect(&m_handshakeTimer, &QTimer::timeout, this, [this] {
         if (m_handshaked)
             return;
-        if (m_connection->hasPendingInput()) {   // we are behind, not the peer
+        if (!m_stopped && m_connection->hasPendingInput() && ++m_handshakeWaits <= kHandshakeWaitsMax) {   // we are behind, not the peer
             m_handshakeTimer.start();
             return;
         }
         logWarning(QStringLiteral("IPC client dropped: no handshake"));
-        m_connection->close();
+        m_connection->abort();   // a close() may wait for a peer that does not read
     });
     m_handshakeTimer.start(kHandshakeTimeoutMs);
 }
 
-IpcClientHandler::~IpcClientHandler() = default;
+IpcClientHandler::~IpcClientHandler()
+{
+    // a GUI gone with its IP Filter dialog open: a filter switched off leaves memory
+    if (m_ipFilterHeld && theApp.ipFilter)
+        theApp.ipFilter->releaseEdit();
+}
 
 void IpcClientHandler::sendMessage(const IpcMessage& msg)
 {
@@ -571,6 +553,8 @@ void IpcClientHandler::onMessageReceived(const IpcMessage& msg)
     if (!m_handshaked && msg.type() != IpcMsgType::Handshake) {
         sendMessage(IpcMessage::makeError(msg.seqId(), 401,
             QStringLiteral("Handshake required")));
+        stopReading();   // every client opens with the handshake: no more from this one
+        m_connection->close();
         return;
     }
 
@@ -592,7 +576,12 @@ void IpcClientHandler::onMessageReceived(const IpcMessage& msg)
                             : IpcMessage::makeError(msg.seqId(), 500, QStringLiteral("Torrent list unavailable")));
         return;
     }
-    if (BtBridge::handleRequest(msg, [this](const IpcMessage& reply) { sendMessage(reply); }))
+    // some answers come minutes later: the client may be gone by then
+    const auto reply = [self = QPointer<IpcClientHandler>(this)](const IpcMessage& r) {
+        if (self)
+            self->sendMessage(r);
+    };
+    if (BtBridge::handleRequest(msg, reply))
         return;
     // ed3k (1000-1049, 1100-1149): Ed3kBridge. The credit key (a secret) only to a GUI on this machine
     if (Ed3kCreditBridge::carriesKey(msg.type()) && !m_isLocal) {
@@ -604,11 +593,6 @@ void IpcClientHandler::onMessageReceived(const IpcMessage& msg)
         sendMessage(IpcMessage::makeError(msg.seqId(), 403, QStringLiteral("A hoster password is not taken from a remote client")));
         return;
     }
-    // some answers come minutes later: the client may be gone by then
-    const auto reply = [self = QPointer<IpcClientHandler>(this)](const IpcMessage& r) {
-        if (self)
-            self->sendMessage(r);
-    };
     // hiding (1047-1048, batch 15): before the rest of the ed3k block
     if (Ed3kHideBridge::handleRequest(msg, reply))
         return;
@@ -744,6 +728,7 @@ void IpcClientHandler::onMessageReceived(const IpcMessage& msg)
     case IpcMsgType::RemoveIPFilters:      handleRemoveIPFilters(msg); break;
     case IpcMsgType::AppendIPFilter:       handleAppendIPFilter(msg); break;
     case IpcMsgType::SaveIPFilter:         handleSaveIPFilter(msg); break;
+    case IpcMsgType::ReleaseIPFilter:      handleReleaseIPFilter(msg); break;
     case IpcMsgType::GetSchedules:         handleGetSchedules(msg); break;
     case IpcMsgType::SaveSchedules:        handleSaveSchedules(msg); break;
     case IpcMsgType::ScanImportFolder:     handleScanImportFolder(msg); break;
@@ -867,12 +852,10 @@ void IpcClientHandler::handleHandshake(const IpcMessage& msg)
     // client only gets here over TLS (IpcTlsServer); checked again anyway.
     if (!m_isLocal && !m_isTunnel && !m_connection->isEncrypted()) {
         logWarning(QStringLiteral("IPC auth refused — remote client without TLS"));
+        stopReading();   // no further tries on this connection
         m_connection->close();
         return;
     }
-    const QString peerIp = m_connection->socket()
-        ? m_connection->socket()->peerAddress().toString()
-        : QString();
 
     struct AuthFailRecord {
         int failures = 0;
@@ -887,12 +870,13 @@ void IpcClientHandler::handleHandshake(const IpcMessage& msg)
     constexpr int kAuthMapCap = 1024;
 
     const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
-    if (!m_isLocal && !peerIp.isEmpty()) {
-        const auto it = s_authFailures.constFind(peerIp);
+    if (!m_isLocal && !m_peerKey.isEmpty()) {
+        const auto it = s_authFailures.constFind(m_peerKey);
         if (it != s_authFailures.constEnd() && nowMs < it->blockedUntilMs) {
-            logWarning(QStringLiteral("IPC auth rate-limited for %1").arg(peerIp));
+            logWarning(QStringLiteral("IPC auth rate-limited for %1").arg(m_peerKey));
             sendMessage(IpcMessage::makeError(msg.seqId(), 429,
                 QStringLiteral("Too many failed authentication attempts")));
+            stopReading();   // no further tries on this connection
             m_connection->close();
             return;
         }
@@ -911,8 +895,8 @@ void IpcClientHandler::handleHandshake(const IpcMessage& msg)
                                  static_cast<size_t>(want.size())) == 0;
         });
         if (!ok) {
-            if (!m_isLocal && !peerIp.isEmpty()) {
-                if (s_authFailures.size() >= kAuthMapCap && !s_authFailures.contains(peerIp)) {
+            if (!m_isLocal && !m_peerKey.isEmpty()) {
+                if (s_authFailures.size() >= kAuthMapCap && !s_authFailures.contains(m_peerKey)) {
                     for (auto it = s_authFailures.begin(); it != s_authFailures.end(); ) {
                         if (nowMs - it->windowStartMs > kAuthWindowMs && nowMs >= it->blockedUntilMs)
                             it = s_authFailures.erase(it);
@@ -933,7 +917,7 @@ void IpcClientHandler::handleHandshake(const IpcMessage& msg)
                         s_authFailures.erase(oldest);
                     }
                 }
-                auto& rec = s_authFailures[peerIp];
+                auto& rec = s_authFailures[m_peerKey];
                 if (nowMs - rec.windowStartMs > kAuthWindowMs && nowMs >= rec.blockedUntilMs) {
                     rec.failures = 0;
                     rec.windowStartMs = nowMs;
@@ -948,12 +932,13 @@ void IpcClientHandler::handleHandshake(const IpcMessage& msg)
             logWarning(QStringLiteral("IPC auth failed — invalid token"));
             sendMessage(IpcMessage::makeError(msg.seqId(), 403,
                 QStringLiteral("Authentication failed")));
+            stopReading();   // no further tries on this connection
             m_connection->close();
             return;
         }
     }
-    if (!peerIp.isEmpty())
-        s_authFailures.remove(peerIp);
+    if (!m_isLocal)
+        s_authFailures.remove(m_peerKey);
 
     m_handshaked = true;
     m_handshakeTimer.stop();
@@ -1679,6 +1664,7 @@ void IpcClientHandler::handleStartSearch(const IpcMessage& msg)
     if (canBlendMetaSearch(params.type))
         params.blendMeta = static_cast<uint8>(msg.fieldInt(14) & (kBlendMetaUsenet | kBlendMetaTorrent | kBlendMetaWeb));
     params.targetKeyword = msg.fieldString(15).trimmed();
+    params.ed3kIndexOnly = isEd3kSearchType(params.type) && msg.fieldInt(16) != 0;
 
     // Shared with REST and the web interface: search/SearchStarter.
     const SearchStartResult outcome = startSearch(*theApp.searchList, params);
@@ -1982,78 +1968,18 @@ void IpcClientHandler::handleGetKnownTypes(const IpcMessage& msg)
 
 void IpcClientHandler::handleFindSimilarFiles(const IpcMessage& msg)
 {
-    // [name, hash?, excludeSame?]: Similar Files tab. Nothing is indexed: the names are
-    // copied here (shared QStrings), scored on the pool and dropped with the reply.
-    constexpr int kMinScore = 50;
-    constexpr std::size_t kMaxResults = 100;
-    struct Snapshot {
-        QString query;
-        std::vector<QString> names;
-        std::vector<MD4Key> hashes;
-    };
-    struct Ranked {
-        std::vector<MD4Key> hashes;
-        std::vector<int> scores;
-    };
-    auto snap = std::make_shared<Snapshot>();
-    snap->query = msg.fieldString(0);
-    uint8 subject[16]{};
-    const bool hasSubject = hexToHash(msg.fieldString(1), subject);
-    const bool excludeSame = msg.fieldBool(2);
-    bool sameFound = false;
-
-    const auto take = [&](const KnownFile* f) {
-        if (hasSubject && std::memcmp(f->fileHash(), subject, 16) == 0) {
-            sameFound = !excludeSame;   // the same file: 100 %, whatever its name
-            return;
-        }
-        snap->names.push_back(f->fileName());
-        snap->hashes.emplace_back(f->fileHash());
-    };
-    // known.met holds every hashed file (shared or not); unfinished downloads are only
-    // in the queue. A file in both counts once, as the download.
-    if (theApp.downloadQueue) {
-        for (const PartFile* pf : theApp.downloadQueue->files())
-            take(pf);
-    }
-    if (theApp.knownFileList) {
-        theApp.knownFileList->forEachFile([&](const KnownFile* f) {
-            if (!theApp.downloadQueue || !theApp.downloadQueue->userFileByID(f->fileHash()))
-                take(f);
-        });
-    }
-    const MD4Key subjectKey = hasSubject ? MD4Key(subject) : MD4Key();
-
-    offCoreThread(this, [snap] {
-        const auto matches = SimilarNames::rank(snap->query, snap->names, kMinScore, kMaxResults);
-        Ranked r;
-        for (const auto& m : matches) {
-            r.hashes.push_back(snap->hashes[m.index]);
-            r.scores.push_back(m.score);
-        }
-        return r;
-    }, [seqId = msg.seqId(), sameFound, subjectKey](IpcClientHandler& self, const Ranked& r) {
+    // [name, hash?, excludeSame?]: Similar Files tab
+    ops::findSimilarFiles(msg.fieldString(0), msg.fieldString(1), msg.fieldBool(2), this,
+                          [this, seqId = msg.seqId()](const std::vector<ops::SimilarFile>& found) {
         QCborArray rows;
-        const auto add = [&rows](const MD4Key& key, int score) {
-            const uint8* hash = key.data.data();
-            const KnownFile* f = theApp.downloadQueue ? theApp.downloadQueue->userFileByID(hash) : nullptr;
-            if (!f && theApp.knownFileList)
-                f = theApp.knownFileList->findKnownFileByID(hash);
-            if (!f)
-                return;   // gone while scoring
-            rows.append(QCborMap{
-                {QStringLiteral("name"), f->fileName()},
-                {QStringLiteral("hash"), encodeBase16(std::span<const uint8>(hash, 16))},
-                {QStringLiteral("size"), static_cast<qint64>(static_cast<uint64>(f->fileSize()))},
-                {QStringLiteral("folder"), localFolderOf(hash)},
-                {QStringLiteral("status"), static_cast<int>(determineKnownType(hash))},
-                {QStringLiteral("score"), score}});
-        };
-        if (sameFound)
-            add(subjectKey, 100);
-        for (std::size_t i = 0; i < r.hashes.size(); ++i)
-            add(r.hashes[i], r.scores[i]);
-        self.sendMessage(IpcMessage::makeResult(seqId, true, QCborValue(rows)));
+        for (const ops::SimilarFile& f : found)
+            rows.append(QCborMap{{QStringLiteral("name"), f.name},
+                                 {QStringLiteral("hash"), f.hash},
+                                 {QStringLiteral("size"), static_cast<qint64>(f.size)},
+                                 {QStringLiteral("folder"), f.folder},
+                                 {QStringLiteral("status"), f.knownType},
+                                 {QStringLiteral("score"), f.score}});
+        sendMessage(IpcMessage::makeResult(seqId, true, QCborValue(rows)));
     });
 }
 
@@ -2167,8 +2093,11 @@ void IpcClientHandler::handleGetHashingFiles(const IpcMessage& msg)
             m.insert(QStringLiteral("state"), static_cast<int>(row.state));
             rows.append(m);
         }
-        reply.insert(QStringLiteral("total"), theApp.sharedFileList->getHashingCount());
     }
+    // ed3k hashes the files eD2K knows already in its own queue; rows `net` 1
+    qint64 total = theApp.sharedFileList ? theApp.sharedFileList->getHashingCount() : 0;
+    Ed3kBridge::appendHashQueue(rows, static_cast<qsizetype>(limit) - rows.size(), total);
+    reply.insert(QStringLiteral("total"), total);
     reply.insert(QStringLiteral("rows"), rows);
     sendMessage(IpcMessage::makeResult(msg.seqId(), true, reply));
 }
@@ -2367,36 +2296,25 @@ void IpcClientHandler::handleUpdateIpFilterNow(const IpcMessage& msg)
 
 void IpcClientHandler::handleGetIPFilter(const IpcMessage& msg)
 {
-    QByteArray text;
-    bool modified = false;
-    if (const IPFilter* filter = theApp.ipFilter) {
-        modified = filter->isModified();
-        text.reserve(filter->entryCount() * 48);
-        // Tabs and line breaks would split the row
-        const auto desc = [](const std::string& d) {
-            QByteArray b = QByteArray::fromStdString(d);
-            for (char& ch : b)
-                if (ch == '\t' || ch == '\n' || ch == '\r')
-                    ch = ' ';
-            return b;
-        };
-        for (const auto& e : filter->entries()) {
-            text += "4\t" + QByteArray::number(e.start) + '\t' + QByteArray::number(e.end) + '\t'
-                  + QByteArray::number(e.level) + '\t' + QByteArray::number(e.hits) + '\t'
-                  + desc(e.desc) + '\n';
-        }
-        for (const auto& e : filter->entries6()) {
-            const auto hex = [](const std::array<uint8, 16>& a) {
-                return QByteArray(reinterpret_cast<const char*>(a.data()), 16).toHex();
-            };
-            text += "6\t" + hex(e.start) + '\t' + hex(e.end) + '\t' + QByteArray::number(e.level)
-                  + '\t' + QByteArray::number(e.hits) + '\t' + desc(e.desc) + '\n';
-        }
+    // dialog opens: a filter switched off is read for it (local and remote GUIs alike)
+    if (msg.fieldBool(0) && !m_ipFilterHeld && theApp.ipFilter) {
+        m_ipFilterHeld = true;
+        theApp.ipFilter->holdForEdit(thePrefs.configDir(),
+            [self = QPointer<IpcClientHandler>(this), seqId = msg.seqId()](int) {
+                if (self)
+                    self->sendIPFilterList(seqId);
+            });
+        return;
     }
-    QCborMap out;
-    out[QStringLiteral("list")] = qCompress(text);
-    out[QStringLiteral("modified")] = modified;
-    sendMessage(IpcMessage::makeResult(msg.seqId(), true, out));
+    sendIPFilterList(msg.seqId());
+}
+
+void IpcClientHandler::handleReleaseIPFilter(const IpcMessage& msg)
+{
+    if (m_ipFilterHeld && theApp.ipFilter)
+        theApp.ipFilter->releaseEdit();
+    m_ipFilterHeld = false;
+    sendMessage(IpcMessage::makeResult(msg.seqId(), true));
 }
 
 void IpcClientHandler::handleRemoveIPFilters(const IpcMessage& msg)
@@ -2602,6 +2520,7 @@ void IpcClientHandler::handleAddDownloadSource(const IpcMessage& msg)
     }
 
     bool added = false;
+    QString why;
     if (msg.fieldBool(1)) {
         added = theApp.downloadQueue->addUserUrlSource(file, msg.fieldString(2));
     } else {
@@ -2616,13 +2535,14 @@ void IpcClientHandler::handleAddDownloadSource(const IpcMessage& msg)
             port = host.mid(host.lastIndexOf(u':') + 1).toUShort();
             host = host.mid(1, host.indexOf(u']') - 1);
         }
-        added = theApp.downloadQueue->addUserSource(file, host, port);
+        added = theApp.downloadQueue->addUserSource(file, host, port, &why);
     }
 
     if (added)
         sendMessage(IpcMessage::makeResult(msg.seqId(), true));
     else
-        sendMessage(IpcMessage::makeError(msg.seqId(), 400, QStringLiteral("The source was not accepted")));
+        sendMessage(IpcMessage::makeError(msg.seqId(), 400,
+            why.isEmpty() ? QStringLiteral("The source was not accepted") : why));
 }
 
 void IpcClientHandler::handleSetDownloadSourceLimit(const IpcMessage& msg)
@@ -2859,6 +2779,8 @@ QCborMap sessionTotals()
 void IpcClientHandler::handleGetStats(const IpcMessage& msg)
 {
     QCborMap stats = toCborMap(collectStatsSnapshot());
+    // ed3k nodes (relay partners, queue, sources) in Clients › Software too
+    Ed3kUploadsBridge::addToClientStats(stats);
     stats.insert(QStringLiteral("sessionTotals"), sessionTotals());
     // hoster fetches (own, for proxy peers), KB/s: added to rateDown by the GUI
     stats.insert(QStringLiteral("rateDownHoster"),
@@ -3089,8 +3011,46 @@ quint64 configFileLimit(const QString& name)
     return kMaxConfigFileSize;
 }
 
+/// qUncompress() with a cap: that one takes the header's size as a hint only and grows as
+/// far as the stream goes. Empty: bad, or past @p limit.
+std::optional<QByteArray> uncompressCapped(const QByteArray& packed, quint64 limit)
+{
+    constexpr qsizetype kHeader = 4;
+    if (packed.size() < kHeader)
+        return std::nullopt;
+    const quint32 size = qFromBigEndian<quint32>(packed.constData());
+    if (size > limit)
+        return std::nullopt;
+    if (packed.size() == kHeader)   // what qCompress gives for no text
+        return size == 0 ? std::optional(QByteArray("")) : std::nullopt;
+
+    z_stream z{};
+    z.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(packed.constData() + kHeader));
+    z.avail_in = static_cast<uInt>(packed.size() - kHeader);
+    if (inflateInit(&z) != Z_OK)
+        return std::nullopt;
+    const auto end = qScopeGuard([&z] { inflateEnd(&z); });
+    QByteArray out;
+    QByteArray chunk(256 * 1024, Qt::Uninitialized);
+    for (;;) {
+        z.next_out = reinterpret_cast<Bytef*>(chunk.data());
+        z.avail_out = static_cast<uInt>(chunk.size());
+        const int rc = inflate(&z, Z_NO_FLUSH);
+        if (rc != Z_OK && rc != Z_STREAM_END)
+            return std::nullopt;   // damaged, or cut short (Z_BUF_ERROR)
+        const qsizetype got = chunk.size() - qsizetype(z.avail_out);
+        if (quint64(out.size()) + quint64(got) > limit)
+            return std::nullopt;
+        out.append(chunk.constData(), got);
+        if (rc == Z_STREAM_END)
+            return out;
+    }
+}
+
 } // namespace
 
+// Remote clients too, preferences.yml with its secrets included: intentional (user decision
+// 2026-12-22). A login gives full access; the GUI's editor works on a remote core.
 void IpcClientHandler::handleReadConfigFile(const IpcMessage& msg)
 {
     const QString name = msg.fieldString(0);
@@ -3106,23 +3066,22 @@ void IpcClientHandler::handleReadConfigFile(const IpcMessage& msg)
             shipped = QDir(dir).filePath(QStringLiteral("webservices.dat"));
 
     // off the main thread: lists run to MBs, the folder may be on a NAS
-    QThreadPool::globalInstance()->start([self = QPointer<IpcClientHandler>(this), seqId = msg.seqId(),
-                                          path, shipped] {
+    diskPool().start([self = QPointer<IpcClientHandler>(this), seqId = msg.seqId(), path, shipped] {
         const bool exists = QFileInfo::exists(path) || BackgroundFileWriter::instance().pending(path);
         const QString from = exists || shipped.isEmpty() ? path : shipped;
         // put there by hand, so of any size: not read into memory first
         if (QFileInfo(from).size() > qint64(kMaxConfigFileSize)) {
-            QMetaObject::invokeMethod(self, [self, seqId, path] {
+            postToMainThread([self, seqId, path] {
                 if (self)
                     self->sendMessage(IpcMessage::makeError(seqId, 413,
                         QStringLiteral("%1 is too large to edit over IPC").arg(path)));
-            }, Qt::QueuedConnection);
+            });
             return;
         }
         const std::optional<QByteArray> data = BackgroundFileWriter::readFile(from);
         const bool unreadable = !data && QFileInfo::exists(from);
         const QByteArray packed = qCompress(data.value_or(QByteArray()));
-        QMetaObject::invokeMethod(self, [self, seqId, path, exists, unreadable, packed] {
+        postToMainThread([self, seqId, path, exists, unreadable, packed] {
             if (!self)
                 return;
             if (unreadable) {
@@ -3139,10 +3098,11 @@ void IpcClientHandler::handleReadConfigFile(const IpcMessage& msg)
             out[QStringLiteral("text")] = packed;
             out[QStringLiteral("exists")] = exists;
             self->sendMessage(IpcMessage::makeResult(seqId, true, out));
-        }, Qt::QueuedConnection);
+        });
     });
 }
 
+// Open to remote clients on purpose, as handleReadConfigFile()
 void IpcClientHandler::handleWriteConfigFile(const IpcMessage& msg)
 {
     const QString name = msg.fieldString(0);
@@ -3158,22 +3118,23 @@ void IpcClientHandler::handleWriteConfigFile(const IpcMessage& msg)
     }
     const bool ownerOnly = name == QLatin1String(Ipc::ConfigFileName::Preferences);   // holds secrets
 
+    // the global pool: the exit waits for a save under way
     QThreadPool::globalInstance()->start([self = QPointer<IpcClientHandler>(this), seqId = msg.seqId(),
-                                          path, packed, ownerOnly] {
-        const QByteArray text = qUncompress(packed);
-        bool ok = !text.isEmpty() || qFromBigEndian<quint32>(packed.constData()) == 0;
+                                          path, packed, ownerOnly, limit = configFileLimit(name)] {
+        const std::optional<QByteArray> text = uncompressCapped(packed, limit);
+        bool ok = text.has_value();
         QString error = ok ? QString() : QStringLiteral("Bad compressed text");
         if (ok) {
             // the user's text wins over a save the core still has queued
             BackgroundFileWriter::instance().discard(path);
             QDir().mkpath(QFileInfo(path).absolutePath());
-            ok = BackgroundFileWriter::saveFile(path, text);
+            ok = BackgroundFileWriter::saveFile(path, *text);
             if (!ok)
                 error = QStringLiteral("Cannot write %1").arg(path);
             else if (ownerOnly)
                 makeOwnerOnly(path);
         }
-        QMetaObject::invokeMethod(self, [self, seqId, path, ok, error] {
+        postToMainThread([self, seqId, path, ok, error] {
             if (ok)
                 logInfo(QStringLiteral("Config file saved by the GUI: %1").arg(path));
             else
@@ -3187,7 +3148,7 @@ void IpcClientHandler::handleWriteConfigFile(const IpcMessage& msg)
             QCborMap out;
             out[QStringLiteral("path")] = path;
             self->sendMessage(IpcMessage::makeResult(seqId, true, out));
-        }, Qt::QueuedConnection);
+        });
     });
 }
 
@@ -3941,25 +3902,20 @@ void IpcClientHandler::handleImportLegacyProfile(const IpcMessage& msg)
 
 void IpcClientHandler::handleBackupConfig(const IpcMessage& msg)
 {
-    // the latest settings first; queued saves are flushed on the worker
-    thePrefs.save();
-    const int seqId = msg.seqId();
-    offCoreThread(this,
-        [dest = QDir::fromNativeSeparators(msg.fieldString(0).trimmed()), configDir = thePrefs.configDir()] {
-            BackgroundFileWriter::instance().flush();
-            return ConfigBackup::run(configDir, dest);
-        },
-        [seqId](IpcClientHandler& self, const std::expected<ConfigBackupResult, QString>& out) {
-            if (!out) {
-                self.sendMessage(IpcMessage::makeResult(seqId, false, out.error()));
-                return;
-            }
-            self.sendMessage(IpcMessage::makeResult(seqId, true,
-                                                    QCborMap{{QStringLiteral("folder"), out->folder},
-                                                             {QStringLiteral("files"), out->files},
-                                                             {QStringLiteral("bytes"), qint64(out->bytes)},
-                                                             {QStringLiteral("failed"), out->failed}}));
-        });
+    ops::backupConfig(msg.fieldString(0), msg.fieldBool(1), this,
+                      [this, seqId = msg.seqId()](const ops::BackupOutcome& out) {
+        if (!out.error.isEmpty()) {
+            IpcMessage resp = IpcMessage::makeResult(seqId, false, out.error);
+            resp.append(out.readable);
+            sendMessage(std::move(resp));
+            return;
+        }
+        sendMessage(IpcMessage::makeResult(seqId, true,
+                                           QCborMap{{QStringLiteral("folder"), out.folder},
+                                                    {QStringLiteral("files"), out.files},
+                                                    {QStringLiteral("bytes"), out.bytes},
+                                                    {QStringLiteral("failed"), out.failed}}));
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -4258,6 +4214,8 @@ void IpcClientHandler::handleResetStats(const IpcMessage& msg)
         theApp.kadNodeCensus->reset();
     if (theApp.clientCensus)
         theApp.clientCensus->reset();
+    if (theApp.routeCensus)
+        theApp.routeCensus->reset();
 
     if (theApp.statistics) {
         theApp.statistics->resetDownDatarateOverhead();
@@ -4297,6 +4255,8 @@ void IpcClientHandler::handleRestoreStats(const IpcMessage& msg)
         theApp.kadNodeCensus->restore();
     if (theApp.clientCensus)
         theApp.clientCensus->restore();
+    if (theApp.routeCensus)
+        theApp.routeCensus->restore();
 
     // Rebase onto the restored totals, or the next flush writes the pre-restore
     // ones straight back — the same trap handleResetStats documents. The graphs
@@ -6471,37 +6431,18 @@ bool IpcClientHandler::applyPreferenceEd3k(const QString& key, const QCborValue&
 // handleGetCollectionInfo
 // ---------------------------------------------------------------------------
 
-void IpcClientHandler::handleGetCollectionInfo(const IpcMessage& msg)
+namespace {
+QCborMap collectionInfo(const Collection& coll)
 {
-    const QString hash = msg.fieldString(0);
-    if (hash.size() != 32) {
-        sendMessage(IpcMessage::makeError(msg.seqId(), 400, QStringLiteral("Invalid hash")));
-        return;
-    }
-
-    if (!theApp.sharedFileList) {
-        sendMessage(IpcMessage::makeError(msg.seqId(), 503, QStringLiteral("Shared list unavailable")));
-        return;
-    }
-
-    const QByteArray hashBytes = QByteArray::fromHex(hash.toLatin1());
-    KnownFile* kf = theApp.sharedFileList->getFileByID(
-        reinterpret_cast<const uint8*>(hashBytes.constData()));
-    if (!kf || !kf->collection()) {
-        sendMessage(IpcMessage::makeError(msg.seqId(), 404, QStringLiteral("No collection for this file")));
-        return;
-    }
-
-    const Collection* coll = kf->collection();
     QCborMap result;
-    result.insert(QStringLiteral("name"), coll->m_name);
-    result.insert(QStringLiteral("authorName"), coll->m_authorName);
-    result.insert(QStringLiteral("authorKeyHash"), coll->authorKeyHashString());
-    result.insert(QStringLiteral("authorKeyHex"), coll->authorKeyString());
-    result.insert(QStringLiteral("textFormat"), coll->m_textFormat);
+    result.insert(QStringLiteral("name"), coll.m_name);
+    result.insert(QStringLiteral("authorName"), coll.m_authorName);
+    result.insert(QStringLiteral("authorKeyHash"), coll.authorKeyHashString());
+    result.insert(QStringLiteral("authorKeyHex"), coll.authorKeyString());
+    result.insert(QStringLiteral("textFormat"), coll.m_textFormat);
 
     QCborArray filesArr;
-    for (const auto& [key, cf] : coll->files()) {
+    for (const auto& [key, cf] : coll.files()) {
         QCborMap fm;
         fm.insert(QStringLiteral("hash"), md4str(cf->fileHash()));
         fm.insert(QStringLiteral("fileName"), cf->fileName());
@@ -6509,8 +6450,54 @@ void IpcClientHandler::handleGetCollectionInfo(const IpcMessage& msg)
         filesArr.append(fm);
     }
     result.insert(QStringLiteral("files"), filesArr);
+    return result;
+}
+} // namespace
 
-    sendMessage(IpcMessage::makeResult(msg.seqId(), true, QCborValue(result)));
+void IpcClientHandler::handleGetCollectionInfo(const IpcMessage& msg)
+{
+    const QString hash = msg.fieldString(0);
+    if (hash.size() != 32 && hash.size() != 64) {
+        sendMessage(IpcMessage::makeError(msg.seqId(), 400, QStringLiteral("Invalid hash")));
+        return;
+    }
+
+    if (hash.size() == 64) {
+        // ed3k root: whole file from the upload lists, read off the main thread (NAS)
+        QString path;
+        QString name;
+        if (!Ed3kUploadsBridge::fileOf(hash, path, name)) {
+            sendMessage(IpcMessage::makeError(msg.seqId(), 404, QStringLiteral("No collection for this file")));
+            return;
+        }
+        diskPool().start([self = QPointer<IpcClientHandler>(this), seqId = msg.seqId(), path, name] {
+            Collection coll;
+            const bool ok = coll.initFromFile(path, name);
+            const QCborMap result = ok ? collectionInfo(coll) : QCborMap();
+            postToMainThread([self, seqId, ok, result] {
+                if (!self)
+                    return;
+                if (ok)
+                    self->sendMessage(IpcMessage::makeResult(seqId, true, QCborValue(result)));
+                else
+                    self->sendMessage(IpcMessage::makeError(seqId, 404, QStringLiteral("No collection for this file")));
+            });
+        });
+        return;
+    }
+
+    if (!theApp.sharedFileList) {
+        sendMessage(IpcMessage::makeError(msg.seqId(), 503, QStringLiteral("Shared list unavailable")));
+        return;
+    }
+    const QByteArray hashBytes = QByteArray::fromHex(hash.toLatin1());
+    const KnownFile* kf = theApp.sharedFileList->getFileByID(reinterpret_cast<const uint8*>(hashBytes.constData()));
+    const Collection* coll = kf ? kf->collection() : nullptr;
+    if (!coll) {
+        sendMessage(IpcMessage::makeError(msg.seqId(), 404, QStringLiteral("No collection for this file")));
+        return;
+    }
+    sendMessage(IpcMessage::makeResult(msg.seqId(), true, QCborValue(collectionInfo(*coll))));
 }
 
 // ---------------------------------------------------------------------------
@@ -6840,10 +6827,6 @@ void IpcClientHandler::handleGetIndexers(const IpcMessage& msg)
 void IpcClientHandler::handleSetIndexers(const IpcMessage& msg)
 {
     const QCborArray incoming = msg.fieldArray(0);
-    QHash<QString, QString> storedKeys;
-    for (const auto& existing : thePrefs.indexers())
-        storedKeys.insert(existing.key(), existing.apiKey);
-
     QList<IndexerConfig> configs;
     configs.reserve(int(incoming.size()));
     for (const auto& value : incoming) {
@@ -6854,7 +6837,7 @@ void IpcClientHandler::handleSetIndexers(const IpcMessage& msg)
         if (map.contains(QStringLiteral("apiKey")))
             config.apiKey = map.value(QStringLiteral("apiKey")).toString();
         else
-            config.apiKey = storedKeys.value(config.key());
+            config.apiKey = storedIndexerKey(config);
         configs.append(config);
     }
 
@@ -7029,12 +7012,7 @@ void IpcClientHandler::handleTestIndexer(const IpcMessage& msg)
     if (map.contains(QStringLiteral("apiKey"))) {
         config.apiKey = map.value(QStringLiteral("apiKey")).toString();
     } else {
-        for (const auto& stored : thePrefs.indexers()) {
-            if (stored.key() == config.key()) {
-                config.apiKey = stored.apiKey;
-                break;
-            }
-        }
+        config.apiKey = storedIndexerKey(config);
     }
 
     // QPointer, not this: the probe is a network round trip and the client may
@@ -7227,7 +7205,7 @@ void IpcClientHandler::handleInspectIndexerResult(const IpcMessage& msg)
     const int seqId = msg.seqId();
 
     const auto source = indexer::theIndexerSearchList->grabSource(searchId, resultId);
-    const QString coverUrl = source ? source->coverUrl.toString() : QString();
+    const QUrl coverUrl = source ? source->coverUrl : QUrl();
     indexer::theIndexerSearchList->grab(
         searchId, resultId,
         [self, seqId, raw, coverUrl](bool ok, const QByteArray& payload, const QString& name, const QString&,
@@ -7278,11 +7256,14 @@ void IpcClientHandler::handleInspectIndexerResult(const IpcMessage& msg)
                 QCborValue(inspectError.isEmpty() ? tr("The file could not be read.") : inspectError)));
             return;
         }
+        // the core fetches it: the GUI only learns that there is one
+        if (!torrent && !coverUrl.isEmpty())
+            UsenetBridge::setPreviewCover(inspection.value(QStringLiteral("previewToken")).toString(), coverUrl);
         self->sendMessage(IpcMessage::makeResult(
             seqId, true,
             QCborMap{{QStringLiteral("kind"), torrent ? QStringLiteral("torrent") : QStringLiteral("nzb")},
                      {QStringLiteral("inspection"), inspection},
-                     {QStringLiteral("coverUrl"), coverUrl}}));
+                     {QStringLiteral("coverUrl"), indexer::redactApiKey(coverUrl)}}));
     });
 }
 
@@ -7508,16 +7489,6 @@ void IpcClientHandler::handleSetNewsServers(const IpcMessage& msg)
         return;
     }
 
-    // Index the stored list so an entry that arrives without a password can
-    // keep the one already on disk.
-    QHash<QString, QString> storedPasswords;
-    QHash<QString, QString> passwordsById;
-    for (const auto& existing : thePrefs.usenetServers()) {
-        storedPasswords.insert(existing.key(), existing.pass);
-        if (!existing.accountId.isEmpty())
-            passwordsById.insert(existing.accountId, existing.pass);
-    }
-
     QList<NewsServer> servers;
     servers.reserve(int(incoming.size()));
     for (const auto& value : incoming) {
@@ -7531,17 +7502,9 @@ void IpcClientHandler::handleSetNewsServers(const IpcMessage& msg)
             return;
         }
 
-        if (map.contains(QStringLiteral("password"))) {
-            server.pass = map.value(QStringLiteral("password")).toString();
-        } else if (!server.accountId.isEmpty()
-                   && passwordsById.contains(server.accountId)) {
-            // By id first: key() is host:port/user, so matching on it alone lost
-            // the password whenever the user edited a host or switched a
-            // provider to TLS — which changes the port.
-            server.pass = passwordsById.value(server.accountId);
-        } else {
-            server.pass = storedPasswords.value(server.key());
-        }
+        // no password sent: the one already on disk
+        server.pass = map.contains(QStringLiteral("password")) ? map.value(QStringLiteral("password")).toString()
+                                                               : UsenetBridge::storedServerPassword(server);
 
         servers.append(server);
     }
@@ -7717,6 +7680,8 @@ ops::Status IpcClientHandler::storeCategories(const QCborArray& incoming)
     if (usenet::theUsenetSession)
         usenet::theUsenetSession->remapCategories(oldToNew);
     remapFeedCategories(oldToNew);
+    // and the torrents (BT/categories.json while the engine is off)
+    BtBridge::remapCategories(oldToNew);
 
     thePrefs.setCategories(categories);
 
@@ -8203,8 +8168,8 @@ void IpcClientHandler::handleFetchNzbImages(const IpcMessage& msg)
 {
     QPointer<IpcClientHandler> self(this);
     const int seqId = msg.seqId();
-    UsenetBridge::fetchPreviewImages(msg.fieldString(0), QUrl(msg.fieldString(1)),
-                                     [self, seqId](bool ok, const QCborValue& result) {
+    // field 1, the cover's URL, is not taken from the client: the token names it
+    UsenetBridge::fetchPreviewImages(msg.fieldString(0), [self, seqId](bool ok, const QCborValue& result) {
         if (self)
             self->sendMessage(IpcMessage::makeResult(seqId, ok, result));
     });
@@ -8354,12 +8319,7 @@ void IpcClientHandler::handleTestNewsServer(const IpcMessage& msg)
     if (map.contains(QStringLiteral("password"))) {
         server.pass = map.value(QStringLiteral("password")).toString();
     } else {
-        for (const auto& existing : thePrefs.usenetServers()) {
-            if (existing.key() == server.key()) {
-                server.pass = existing.pass;
-                break;
-            }
-        }
+        server.pass = UsenetBridge::storedServerPassword(server);
     }
 
     auto* socket = new usenet::NntpSocket(this);
@@ -8370,7 +8330,8 @@ void IpcClientHandler::handleTestNewsServer(const IpcMessage& msg)
     socket->setProxy(toNetworkProxy(route));
 
     const int seqId = msg.seqId();
-    auto* answered = new bool(false);
+    // shared: failed() can still come while close() says QUIT
+    const auto answered = std::make_shared<bool>(false);
 
     // QPointer, not `this`: the user can close the dialog and disconnect while
     // the provider is still deciding, and replying into a dead connection is a
@@ -8388,7 +8349,6 @@ void IpcClientHandler::handleTestNewsServer(const IpcMessage& msg)
         }
         socket->close();
         socket->deleteLater();
-        delete answered;
     };
 
     connect(socket, &usenet::NntpSocket::ready, this, [reply, server] {
@@ -8526,6 +8486,41 @@ Friend* IpcClientHandler::friendOf(const QString& hash, const QString& addr, int
         return nullptr;
     }
     return theApp.friendList->searchFriendByAddress(a, static_cast<uint16>(port));
+}
+
+void IpcClientHandler::sendIPFilterList(int seqId)
+{
+    QByteArray text;
+    bool modified = false;
+    if (const IPFilter* filter = theApp.ipFilter) {
+        modified = filter->isModified();
+        text.reserve(filter->entryCount() * 48);
+        // Tabs and line breaks would split the row
+        const auto desc = [](const std::string& d) {
+            QByteArray b = QByteArray::fromStdString(d);
+            for (char& ch : b)
+                if (ch == '\t' || ch == '\n' || ch == '\r')
+                    ch = ' ';
+            return b;
+        };
+        for (const auto& e : filter->entries()) {
+            text += "4\t" + QByteArray::number(e.start) + '\t' + QByteArray::number(e.end) + '\t'
+                  + QByteArray::number(e.level) + '\t' + QByteArray::number(e.hits) + '\t'
+                  + desc(e.desc) + '\n';
+        }
+        for (const auto& e : filter->entries6()) {
+            const auto hex = [](const std::array<uint8, 16>& a) {
+                return QByteArray(reinterpret_cast<const char*>(a.data()), 16).toHex();
+            };
+            text += "6\t" + hex(e.start) + '\t' + hex(e.end) + '\t' + QByteArray::number(e.level)
+                  + '\t' + QByteArray::number(e.hits) + '\t' + desc(e.desc) + '\n';
+        }
+    }
+    QCborMap out;
+    out[QStringLiteral("list")] = qCompress(text);
+    out[QStringLiteral("modified")] = modified;
+    out[QStringLiteral("enabled")] = thePrefs.ipFilterEnabled();
+    sendMessage(IpcMessage::makeResult(seqId, true, out));
 }
 
 } // namespace eMule

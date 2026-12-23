@@ -124,6 +124,8 @@ public final class ResolverMain {
             m.put("code", true);
             // takes limit (open tasks stop at a byte) and tells resumable
             m.put("limit", true);
+            // takes rate (download speed of all open tasks, bytes/s)
+            m.put("rate", true);
             // takes setTools (ffmpeg paths) at run time
             m.put("tools", true);
             // uploadSession: a plugin login's cookies, UA, props for the upload worker
@@ -207,6 +209,9 @@ public final class ResolverMain {
             }
             break;
         }
+        case "rate":
+            DownloadRate.set(num(req.get("bps")));
+            break;
         case "accountCheck":
             start(new AccountTask(id, str(req.get("host")), Account.of(req), Boolean.TRUE.equals(req.get("askLogin"))));
             break;
@@ -253,12 +258,12 @@ public final class ResolverMain {
         t.begin();
     }
 
-    /** Links as events: {url, name?, size?}. */
+    /** Links as events: {url, name?, size?, host, package?, variants?, variant?} (expand adds dir?); url always http(s) when the plugin has one. */
     static List<Map<String, Object>> describe(final List<DownloadLink> links) {
         final List<Map<String, Object>> out = new ArrayList<Map<String, Object>>();
         for (final DownloadLink dl : links) {
             final Map<String, Object> m = new java.util.LinkedHashMap<String, Object>();
-            m.put("url", dl.getPluginPatternMatcher());
+            m.put("url", Variants.httpUrl(dl));
             if (dl.getName() != null) {
                 m.put("name", dl.getName());
             }
@@ -266,6 +271,11 @@ public final class ResolverMain {
                 m.put("size", dl.getKnownDownloadSize());
             }
             m.put("host", dl.getHost());
+            final String pkg = Variants.packageName(dl);
+            if (pkg != null) {
+                m.put("package", pkg);
+            }
+            Variants.put(m, dl);
             out.add(m);
         }
         return out;

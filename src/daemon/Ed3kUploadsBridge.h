@@ -30,6 +30,10 @@ void setUploads(ed3k::Ed3kUploads* uploads);
 /// Appends the ed3k rows to GetUploads' two lists. @p withWaiting off: slots only.
 void appendRows(QCborArray& uploading, QCborArray& waiting, bool withWaiting = true);
 
+/// Path and name of a whole local copy of a root in the upload lists (their Preview stream);
+/// false: none there.
+[[nodiscard]] bool fileOf(const QString& hexRoot, QString& path, QString& name);
+
 /// The user name (Hello.nick) of a node in the upload queue, by its 16 id bytes; empty: not there.
 [[nodiscard]] QString nickOf(const QByteArray& node);
 
@@ -56,6 +60,11 @@ void appendDownloading(QCborArray& out);
 /// the relay partners (§9.4), one client map per (key, node). `buddy` "served" (we relay for it)
 /// / "ours" (it relays for us); every other ed3k row has it too.
 void appendKnown(QCborArray& clients);
+
+/// GetStats: counts the ed3k nodes appendKnown lists into `knownClients` and the Software
+/// tree (`clientSoftwareStats`, "eMuleQt v0.8.25" → eMuleQt / v0.8.25). A node whose derived
+/// eD2K user hash (§14.2) is in the eD2K client list is counted there already and skipped.
+void addToClientStats(QCborMap& stats);
 
 /// GetEd3kForwarding: what this node forwards for others, and its own paths (hops.md §5). No
 /// destination, lookup or joiner, no guess at a path's owner (§6).

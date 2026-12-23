@@ -65,6 +65,7 @@ struct SharedFileRow {
     QString codec;              // display name
     bool    publishedED2K = false;
     bool    kadPublished = false;
+    bool    ed3kPublished = false;  ///< its records are out on ed3k (not: hashed, waiting or declined)
     QString ed3kKey;            ///< "Node" / "Anonymous" (hops.md §1); empty: not over ed3k
     QString path;               // directory
     QString filePath;           // full path
@@ -108,7 +109,7 @@ public:
     /// A sort key that means "no value": such rows go last in either direction.
     static constexpr int UndefinedRole = Qt::UserRole + 2;
     /// A column's other sort value (MFC "4-way sorting"): this session's figure for
-    /// Requests / Accepted / Transferred, Kad before eD2K for Shared eD2K|Kad.
+    /// Requests / Accepted / Transferred, Kad before eD2K for Shared eD2K|Kad|ed3k.
     static constexpr int AltSortRole = Qt::UserRole + 3;
 
     enum Column {
@@ -215,7 +216,9 @@ private:
     }
     /// The daemon sends hashes in upper case, the GUI's own are lower case.
     [[nodiscard]] static QString keyOf(const QString& hexHash) { return hexHash.toLower(); }
-    void reindex();
+    /// m_rowOf, rebuilt first when rows moved. Every change marks it stale before its
+    /// end signal: selection slots look rows up from inside that.
+    [[nodiscard]] const QHash<QString, int>& rowIndex() const;
     /// Removing one by one from a large list is quadratic; when most of it goes, a reset
     /// is the cheaper answer.
     [[nodiscard]] bool mostLeave(qsizetype leaving) const
@@ -223,12 +226,12 @@ private:
         return leaving > 2000 && leaving > static_cast<qsizetype>(m_rows.size()) / 2;
     }
     [[nodiscard]] qsizetype countRows(const std::function<bool(const QString&)>& leaves) const;
-    /// The index is stale afterwards: reindex().
     void dropRows(const std::function<bool(const QString&)>& leaves, qsizetype leaving);
 
     bool m_browseMode = false;
     /// keyOf(hash) -> row. Rows without a hash (browse mode) are not in it.
-    QHash<QString, int> m_rowOf;
+    mutable QHash<QString, int> m_rowOf;
+    mutable bool m_rowOfStale = false;
 };
 
 // ---------------------------------------------------------------------------

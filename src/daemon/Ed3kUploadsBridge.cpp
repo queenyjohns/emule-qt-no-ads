@@ -6,12 +6,14 @@
 #include <QCborArray>
 #include <QCborMap>
 #include <QElapsedTimer>
+#include <QFileInfo>
 #include <QHash>
 #include <QDateTime>
 #include <QHostAddress>
 #include <QRegularExpression>
 
 #include <algorithm>
+#include <functional>
 #include <map>
 #include <set>
 #include <span>
@@ -21,6 +23,7 @@
 #include "Ed3kHosterBridge.h"
 #include "UsenetBridge.h"
 #include "app/AppContext.h"
+#include "client/ClientList.h"
 #include "files/PartFile.h"
 #include "geo/IP2Country.h"
 #include "prefs/Preferences.h"
@@ -183,6 +186,36 @@ QCborMap rowToCbor(const ed3k::Ed3kUploads::Row& r, qint64 nowMs)
         m.insert(QStringLiteral("upStatus"), bar);
     }
     return m;
+}
+
+/// Preview / Open File of the upload lists (ext controls): root, and the local copy once whole.
+/// Not whole and an eD2K download: its md4 instead (GUI previews it as that download).
+struct UploadFile {
+    QString hash;
+    QString path;
+};
+
+/// files: per list build, many queue rows ask for one root.
+void addUploadFile(QCborMap& m, const ed3k::Ed3kUploads::Row& r, QHash<QByteArray, UploadFile>& files)
+{
+    if (r.proxy || !s_uploads)   // hoster proxy stream: no file of ours behind the root
+        return;
+    const QByteArray key(reinterpret_cast<const char*>(r.root.bytes.data()), qsizetype(r.root.bytes.size()));
+    auto it = files.find(key);
+    if (it == files.end()) {
+        UploadFile f{hexOf(r.root.bytes), ed3k::Ed3kJoinBase::localCopyPath(s_uploads->session(), r.root, r.fileSize)};
+        if (f.path.isEmpty())
+            for (const auto& job : ed3k::Ed3kJoinBase::aliasJobsAt(s_uploads->session(), r.root))
+                if (job.tag == QLatin1String("ed2k") && job.owner.size() == 32) {
+                    f.hash = job.owner;   // Ed3kEd2kJoin::ownerOf: md4 hex
+                    break;
+                }
+        it = files.insert(key, f);
+    }
+    m.insert(QStringLiteral("uploadFileHash"), it->hash);
+    m.insert(QStringLiteral("uploadFilePartial"), it->path.isEmpty());
+    if (!it->path.isEmpty())
+        m.insert(QStringLiteral("uploadFilePath"), it->path);
 }
 
 /// rowToCbor plus what only the details show: key, node ID, totals, derived eD2K hash.
@@ -451,6 +484,23 @@ QString nickOf(const QByteArray& node)
     return {};
 }
 
+bool fileOf([[maybe_unused]] const QString& hexRoot, [[maybe_unused]] QString& path, [[maybe_unused]] QString& name)
+{
+#ifdef EMULE_HAVE_ED3K
+    if (!s_uploads || hexRoot.size() != 64)
+        return false;
+    for (const auto& list : {s_uploads->uploading(), s_uploads->waiting()})
+        for (const auto& r : list) {
+            if (r.proxy || hexOf(r.root.bytes) != hexRoot)
+                continue;
+            path = ed3k::Ed3kJoinBase::localCopyPath(s_uploads->session(), r.root, r.fileSize);
+            name = r.fileName.isEmpty() ? QFileInfo(path).fileName() : r.fileName;
+            return !path.isEmpty();
+        }
+#endif
+    return false;
+}
+
 void appendRows(QCborArray& uploading, QCborArray& waiting, bool withWaiting)
 {
 #ifdef EMULE_HAVE_ED3K
@@ -461,15 +511,20 @@ void appendRows(QCborArray& uploading, QCborArray& waiting, bool withWaiting)
     qint64 slot = 0;
     for (const auto& v : std::as_const(uploading))
         slot = std::max(slot, v.toMap().value(QStringLiteral("slot")).toInteger());
+    QHash<QByteArray, UploadFile> files;
     for (const auto& r : s_uploads->uploading()) {
         QCborMap m = rowToCbor(r, now);
         m.insert(QStringLiteral("slot"), ++slot);
+        addUploadFile(m, r, files);
         uploading.append(m);
     }
     if (!withWaiting)
         return;
-    for (const auto& r : s_uploads->waiting())
-        waiting.append(rowToCbor(r, now));
+    for (const auto& r : s_uploads->waiting()) {
+        QCborMap m = rowToCbor(r, now);
+        addUploadFile(m, r, files);
+        waiting.append(m);
+    }
 #else
     (void)uploading;
     (void)waiting;
@@ -632,6 +687,91 @@ void appendKnown([[maybe_unused]] QCborArray& clients)
                 rows.emplace(std::pair{::ed3k::KeyKind::Node, *node}, nodeRow(*node, endpoint));
     for (const auto& [node, m] : rows)
         clients.append(m);
+#endif
+}
+
+#ifdef EMULE_HAVE_ED3K
+/// @p arr's maps by their "c" count, most first; equal counts keep their order
+static QCborArray byCount(const QCborArray& arr)
+{
+    QList<QCborValue> sorted(arr.cbegin(), arr.cend());
+    std::ranges::stable_sort(sorted, std::greater{}, [](const QCborValue& x) {
+        return x.toMap().value(QStringLiteral("c")).toInteger();
+    });
+    QCborArray out;
+    for (const auto& x : std::as_const(sorted))
+        out.append(x);
+    return out;
+}
+#endif
+
+void addToClientStats([[maybe_unused]] QCborMap& stats)
+{
+#ifdef EMULE_HAVE_ED3K
+    if (!s_uploads)
+        return;
+    QCborArray rows;
+    appendKnown(rows);
+    if (rows.isEmpty())
+        return;
+    const QString anon = ed3k::Ed3kHide::keyName(::ed3k::KeyKind::Anon);
+    // software name -> version label -> count
+    std::map<QString, std::map<QString, qint64>> added;
+    qint64 total = 0;
+    static const QRegularExpression versioned(QStringLiteral("^(.*\\S) (v\\d\\S*)$"));
+    for (const auto& v : std::as_const(rows)) {
+        const QCborMap row = v.toMap();
+        if (row.value(QStringLiteral("key")).toString() != anon && theApp.clientList)
+            if (const auto node = nodeIdOf(row.value(QStringLiteral("userHash")).toString())) {
+                const auto hash = ::ed3k::userHash(*node);
+                if (theApp.clientList->findByUserHash(hash.data()))
+                    continue;   // same peer over eD2K: counted there
+            }
+        const QString software = row.value(QStringLiteral("software")).toString();
+        const auto m = versioned.match(software);
+        // no Hello seen ("ed3k"): Unknown, like an eD2K client without one
+        const QString name = m.hasMatch() ? m.captured(1)
+                             : software == QLatin1StringView("ed3k") || software.isEmpty() ? QStringLiteral("Unknown")
+                                                                                           : software;
+        ++added[name][m.hasMatch() ? m.captured(2) : QString()];
+        ++total;
+    }
+    if (total == 0)
+        return;
+
+    QCborArray soft = stats.value(QStringLiteral("clientSoftwareStats")).toArray();
+    for (const auto& [name, versions] : added) {
+        qsizetype at = 0;
+        while (at < soft.size() && soft.at(at).toMap().value(QStringLiteral("n")).toString() != name)
+            ++at;
+        QCborMap entry = at < soft.size() ? soft.at(at).toMap()
+                                          : QCborMap{{QStringLiteral("n"), name}, {QStringLiteral("c"), 0}};
+        QCborArray verArr = entry.value(QStringLiteral("v")).toArray();
+        qint64 sum = 0;
+        for (const auto& [label, count] : versions) {
+            sum += count;
+            if (label.isEmpty())
+                continue;   // no version: counted on the software row only
+            qsizetype vi = 0;
+            while (vi < verArr.size() && verArr.at(vi).toMap().value(QStringLiteral("l")).toString() != label)
+                ++vi;
+            if (vi < verArr.size()) {
+                QCborMap ver = verArr.at(vi).toMap();
+                ver.insert(QStringLiteral("c"), ver.value(QStringLiteral("c")).toInteger() + count);
+                verArr[vi] = ver;
+            } else {
+                verArr.append(QCborMap{{QStringLiteral("l"), label}, {QStringLiteral("c"), count}});
+            }
+        }
+        entry.insert(QStringLiteral("v"), byCount(verArr));   // as the core sorts them
+        entry.insert(QStringLiteral("c"), entry.value(QStringLiteral("c")).toInteger() + sum);
+        if (at < soft.size())
+            soft[at] = entry;
+        else
+            soft.append(entry);
+    }
+    stats.insert(QStringLiteral("clientSoftwareStats"), byCount(soft));   // web UI shows this order
+    stats.insert(QStringLiteral("knownClients"), stats.value(QStringLiteral("knownClients")).toInteger() + total);
 #endif
 }
 

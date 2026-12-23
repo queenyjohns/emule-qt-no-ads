@@ -278,6 +278,7 @@ void SearchPanel::applyDisplayOptions()
     rebuildMethodCombo();
     m_resultView->applyExtColumns(thePrefs.showExtControls());
     m_feedsBtn->setVisible(thePrefs.showExtControls());
+    updateIndexOnlyCheck();
 }
 
 void SearchPanel::setEd3kMethodVisible(bool visible)
@@ -484,8 +485,10 @@ QWidget* SearchPanel::createSearchBar()
     // Row 0: Name label + edit field
     auto* nameRow = new QHBoxLayout;
     nameRow->setSpacing(4);
-    nameRow->addWidget(new QLabel(tr("Name:"), container));
+    auto* nameLabel = new QLabel(tr("&Name:"), container);
+    nameRow->addWidget(nameLabel);
     m_nameEdit = new QLineEdit(container);
+    nameLabel->setBuddy(m_nameEdit);
     m_nameEdit->setPlaceholderText(tr("Enter search keywords..."));
     connect(m_nameEdit, &QLineEdit::returnPressed, this, &SearchPanel::onStartSearch);
     m_nameEdit->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -497,8 +500,10 @@ QWidget* SearchPanel::createSearchBar()
     // Row 1: Type + Method + Reset + Feeds
     auto* typeRow = new QHBoxLayout;
     typeRow->setSpacing(4);
-    typeRow->addWidget(new QLabel(tr("Type:"), container));
+    auto* typeLabel = new QLabel(tr("T&ype:"), container);
+    typeRow->addWidget(typeLabel);
     m_typeCombo = new QComboBox(container);
+    typeLabel->setBuddy(m_typeCombo);
     fillTypeCombo(false);
     connect(m_typeCombo, &QComboBox::currentIndexChanged, this, &SearchPanel::onTypeChanged);
     typeRow->addWidget(m_typeCombo);
@@ -509,7 +514,13 @@ QWidget* SearchPanel::createSearchBar()
     rebuildMethodCombo();
     connect(m_methodCombo, &QComboBox::currentIndexChanged, this, &SearchPanel::onMethodChanged);
     typeRow->addWidget(m_methodCombo);
-    m_resetBtn = new QPushButton(tr("Reset"), container);
+    // ed3k: skip the Kad walk, ask only the index node the eD2K server named (spec §11)
+    m_indexOnlyCheck = new QCheckBox(tr("Index node only"), container);
+    m_indexOnlyCheck->setToolTip(tr("Ask only the connected ed3k index node, no Kad walk. "
+                                    "Finds what was published to that node."));
+    typeRow->addWidget(m_indexOnlyCheck);
+    updateIndexOnlyCheck();
+    m_resetBtn = new QPushButton(tr("&Reset"), container);
     connect(m_resetBtn, &QPushButton::clicked, this, [this] {
         onResetFilters();
         // not in onResetFilters(): a tab double click wipes the form, not the view
@@ -794,6 +805,7 @@ void SearchPanel::sendSearchRequest(const SearchRequest& req)
     msg.append(req.artist);                               // field 13
     msg.append(static_cast<qint64>(req.blendMeta));       // field 14
     msg.append(req.targetKeyword);                        // field 15
+    msg.append(static_cast<qint64>(req.ed3kIndexOnly));   // field 16
 
     const QString expression = req.expression;
     const int method = req.method;
@@ -1396,6 +1408,8 @@ void SearchPanel::onResetFilters()
     m_seasonSpin->setValue(0);
     m_episodeSpin->setValue(0);
     m_imdbEdit->clear();
+    if (m_indexOnlyCheck)
+        m_indexOnlyCheck->setChecked(false);
 }
 
 void SearchPanel::onMethodChanged()
@@ -1409,6 +1423,7 @@ void SearchPanel::onMethodChanged()
     for (QWidget* w : std::as_const(m_indexerOnlyFilters))
         w->setVisible(indexer);
     updateNetworkChecks();
+    updateIndexOnlyCheck();
     onTypeChanged();
 }
 
@@ -1704,7 +1719,7 @@ void SearchPanel::onResultContextMenu(const QPoint& pos)
                 if (const auto* row = indexerTab->indexerModel->resultAt(src.row()))
                     hasFile = row->hasFile;
             }
-            QAction* details = showListKey(m_contextMenu->addAction(menuIcon("FileInfo.ico"), tr("Details...")), ListKey::Details);
+            QAction* details = showListKey(m_contextMenu->addAction(menuIcon("FileInfo.ico"), tr("&Details...")), ListKey::Details);
             // a magnet-only Torznab row has no file to show
             details->setEnabled(singleSel && hasFile);
             connect(details, &QAction::triggered, this, [this] {
@@ -1866,7 +1881,7 @@ void SearchPanel::onResultContextMenu(const QPoint& pos)
     // rows their links (one window per selected row); a magnet-only torrent or a
     // link container has nothing to show.
     {
-        auto* detailsAction = showListKey(m_contextMenu->addAction(menuIcon("FileInfo.ico"), tr("Details...")), ListKey::Details);
+        auto* detailsAction = showListKey(m_contextMenu->addAction(menuIcon("FileInfo.ico"), tr("&Details...")), ListKey::Details);
         detailsAction->setEnabled(tab && ((singleSel && singleHasDetails) || allWeb));
         connect(detailsAction, &QAction::triggered, this, [this] {
             auto* tab = currentTab();
@@ -1889,7 +1904,7 @@ void SearchPanel::onResultContextMenu(const QPoint& pos)
     // IDD_COMMENTLST for MP_CMT, SearchListCtrl.cpp:817-824). ed3k rows: their NOTE records.
     // Advanced mode only: without it the Comments tab is reached from Details...
     if (thePrefs.showExtControls()) {
-        auto* commentsAction = m_contextMenu->addAction(menuIcon("FileComments.ico"), tr("Comments..."));
+        auto* commentsAction = m_contextMenu->addAction(menuIcon("FileComments.ico"), tr("Comm&ents..."));
         commentsAction->setEnabled(singleSel && tab && singleSheet);
         const uint32_t searchID = tab ? tab->searchID : 0;
         connect(commentsAction, &QAction::triggered, this, [this, searchID, singleHash] {
@@ -1915,12 +1930,12 @@ void SearchPanel::onResultContextMenu(const QPoint& pos)
 
     // Copy eD2K Links
     // meta rows have no eD2K link to give (never mint ed2k:// for a pseudo-hash)
-    auto* copyLinkAction = showListKey(m_contextMenu->addAction(menuIcon("eD2kLink.ico"), tr("Copy eD2K Links")), ListKey::Copy);
+    auto* copyLinkAction = showListKey(m_contextMenu->addAction(menuIcon("eD2kLink.ico"), tr("Copy eD2K &Links")), ListKey::Copy);
     copyLinkAction->setEnabled(hasSelection && anyEd2kLink);
     connect(copyLinkAction, &QAction::triggered, this, &SearchPanel::copySelectedEd2kLinks);
 
     // Copy eD2K Links (HTML)
-    auto* copyHtmlAction = m_contextMenu->addAction(menuIcon("Copy.ico"), tr("Copy eD2K Links (HTML)"));
+    auto* copyHtmlAction = m_contextMenu->addAction(menuIcon("Copy.ico"), tr("Copy eD2K Links (&HTML)"));
     copyHtmlAction->setEnabled(hasSelection && anyEd2kLink);
     copyHtmlAction->setVisible(thePrefs.showExtControls());   // advanced mode only
     connect(copyHtmlAction, &QAction::triggered, this, [this] {
@@ -2027,7 +2042,7 @@ void SearchPanel::onResultContextMenu(const QPoint& pos)
     });
 
     // Close All Search Results
-    auto* closeAllAction = m_contextMenu->addAction(menuIcon("DeleteAll.ico"), tr("Close All Search Results"));
+    auto* closeAllAction = m_contextMenu->addAction(menuIcon("DeleteAll.ico"), tr("C&lose All Search Results"));
     closeAllAction->setEnabled(!m_tabs.empty());
     connect(closeAllAction, &QAction::triggered, this, &SearchPanel::closeAllSearches);
 
@@ -2040,14 +2055,14 @@ void SearchPanel::onResultContextMenu(const QPoint& pos)
         const auto* dl = m_downloadModel->findByHash(singleHash);
         if (dl && dl->isPreviewPossible) {
             streamPreview = true;
-            connect(m_contextMenu->addAction(menuIcon("Preview.ico"), tr("Preview")),
+            connect(m_contextMenu->addAction(menuIcon("Preview.ico"), tr("Pre&view")),
                     &QAction::triggered, this, [this, singleHash] { sendPreview(singleHash); });
         }
     }
     // A browsed peer's file: ask the peer for a few frames.
     if (!streamPreview && tab && peerPreviews == 1) {
         const uint32_t searchID = tab->searchID;
-        connect(m_contextMenu->addAction(menuIcon("Preview.ico"), tr("Preview")),
+        connect(m_contextMenu->addAction(menuIcon("Preview.ico"), tr("Pre&view")),
                 &QAction::triggered, this,
                 [this, searchID, peerPreviewHash] { requestPeerPreview(searchID, peerPreviewHash); });
     }
@@ -2088,7 +2103,7 @@ void SearchPanel::onResultContextMenu(const QPoint& pos)
 
     // Web Services — greyed when webservices.dat is empty or the selection is not
     // exactly one file, matching MFC's flag2 (SearchListCtrl.cpp:724-727).
-    auto* webMenu = m_contextMenu->addMenu(menuIcon("Web.ico"), tr("Web Services"));
+    auto* webMenu = m_contextMenu->addMenu(menuIcon("Web.ico"), tr("&Web Services"));
     if (singleSel && (!singleEd2kHash.isEmpty() || !singleEd3kRoot.isEmpty()))
         WebServices::instance().populateFileMenu(webMenu, singleEd2kHash, singleName,
                                                  static_cast<uint64_t>(singleSize), singleEd3kRoot);
@@ -3030,6 +3045,8 @@ QJsonObject requestToJson(const SearchRequest& req)
         o[QStringLiteral("episode")] = req.episode;
     if (!req.imdbId.isEmpty())
         o[QStringLiteral("imdbId")] = req.imdbId;
+    if (req.ed3kIndexOnly)
+        o[QStringLiteral("ed3kIndexOnly")] = true;
     return o;
 }
 
@@ -3053,6 +3070,7 @@ SearchRequest requestFromJson(const QJsonObject& o)
     req.season = o[QStringLiteral("season")].toInt();
     req.episode = o[QStringLiteral("episode")].toInt();
     req.imdbId = o[QStringLiteral("imdbId")].toString();
+    req.ed3kIndexOnly = o[QStringLiteral("ed3kIndexOnly")].toBool();
     return req;
 }
 
@@ -3623,6 +3641,8 @@ SearchRequest SearchPanel::requestFromUi() const
                       | (torrentResultsShown() ? kBlendMetaTorrent : 0)
                       | (m_showWebCheck->isChecked() ? kBlendMetaWeb : 0);
     }
+    // hidden: never sent, also when ticked before the method or ext controls changed
+    req.ed3kIndexOnly = m_indexOnlyCheck->isVisibleTo(this) && m_indexOnlyCheck->isChecked();
     return req;
 }
 
@@ -3654,6 +3674,7 @@ void SearchPanel::applyRequestToUi(const SearchRequest& req)
     m_titleEdit->setText(req.title);
     m_albumEdit->setText(req.album);
     m_artistEdit->setText(req.artist);
+    m_indexOnlyCheck->setChecked(req.ed3kIndexOnly);
 }
 
 void SearchPanel::showEvent(QShowEvent* event)
@@ -3664,6 +3685,9 @@ void SearchPanel::showEvent(QShowEvent* event)
     // them now so the list is current the moment it comes back on screen.
     drainDirtySearches();
     m_loadMoreTimer->start();
+    // the index node may have come or gone while hidden
+    if (m_indexNodeTimer && m_indexNodeTimer->isActive())
+        requestIndexNodeState();
 }
 
 void SearchPanel::updateSweepProgress()
@@ -4258,6 +4282,52 @@ QModelIndexList SearchPanel::selectedResultRows() const
 {
     const auto* sm = m_resultView->selectionModel();
     return sm ? sm->selectedRows() : QModelIndexList{};
+}
+
+void SearchPanel::updateIndexOnlyCheck()
+{
+    if (!m_indexOnlyCheck || !m_methodCombo)
+        return;
+    const auto method = static_cast<SearchType>(m_methodCombo->currentData().toInt());
+    const bool wanted = thePrefs.showExtControls() && isEd3kSearchType(method);
+    // no index node: the box would only refuse every search
+    m_indexOnlyCheck->setVisible(wanted && m_indexNodeUp);
+    if (!wanted) {
+        if (m_indexNodeTimer)
+            m_indexNodeTimer->stop();
+        return;
+    }
+    if (!m_indexNodeTimer) {
+        m_indexNodeTimer = new QTimer(this);
+        m_indexNodeTimer->setInterval(15'000);
+        connect(m_indexNodeTimer, &QTimer::timeout, this, [this] {
+            if (isVisible())
+                requestIndexNodeState();
+        });
+    }
+    if (!m_indexNodeTimer->isActive()) {
+        m_indexNodeTimer->start();
+        requestIndexNodeState();
+    }
+}
+
+void SearchPanel::requestIndexNodeState()
+{
+    if (!m_ipc || !m_ipc->isConnected())
+        return;
+    m_ipc->sendRequest(Ipc::IpcMessage(Ipc::IpcMsgType::GetNetworkInfo),
+                       [self = QPointer<SearchPanel>(this)](const Ipc::IpcMessage& resp) {
+        if (!self || resp.type() != Ipc::IpcMsgType::Result || !resp.fieldBool(0))
+            return;
+        const QCborMap ed3k = resp.fieldMap(1).value(QStringLiteral("ed3k")).toMap();
+        bool up = false;
+        for (const auto& v : ed3k.value(QStringLiteral("indexNodes")).toArray())
+            up = up || v.toMap().value(QStringLiteral("state")).toInteger() == 2;
+        if (up == self->m_indexNodeUp)
+            return;
+        self->m_indexNodeUp = up;
+        self->updateIndexOnlyCheck();
+    });
 }
 
 } // namespace eMule

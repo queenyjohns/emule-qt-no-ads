@@ -12,6 +12,7 @@
 #include "prefs/Preferences.h"
 #include "utils/FileRelocate.h"
 #include "utils/OtherFunctions.h"
+#include "utils/ShutdownFlag.h"
 #include "utils/PathUtils.h"
 #include "utils/Log.h"
 #include "utils/ArgStr.h"
@@ -105,11 +106,10 @@ void Ed3kDownloads::start()
     if (m_started || m_startState != StartState::None || !m_session.isRunning())
         return;
     if (m_bgScans) {
-        // the temp dirs may be on a disk that sleeps: finishStart() once the scan is in
-        m_startState = StartState::Wanted;
-        if (m_scanRunning)
-            m_scanAgain = true;
-        else
+        // the temp dirs may be on a disk that sleeps: finishStart() with the scan's next batch.
+        // setDirs()'s scan still running is this one (was: waited for all of it, then for a 2nd scan)
+        m_startState = StartState::Scanning;
+        if (!m_scanRunning)
             launchScan();
         return;
     }
@@ -121,7 +121,7 @@ void Ed3kDownloads::start()
 void Ed3kDownloads::stop()
 {
     // a scan in flight is dropped; start() scans again
-    ++m_scanGen;
+    dropMetScan();
     m_scanRunning = false;
     m_scanAgain = false;
     m_startState = StartState::None;
@@ -162,6 +162,18 @@ std::expected<void, QString> Ed3kDownloads::add(const Ed3kDownloadSpec& spec)
 {
     if (spec.size == 0)
         return std::unexpected(tr("The ed3k file has no size."));
+    // the scan has not come to it yet: taken up now, else its part file is removed below
+    if (m_scanRunning && !entryOf(spec.root)) {
+        for (const QString& dir : std::as_const(m_tempDirs)) {
+            const QString metPath = QDir(dir).filePath(hexOf(spec.root.bytes) + QStringLiteral(".ed3k.part.met"));
+            if (!QFile::exists(metPath))
+                continue;
+            if (auto e = readMet(metPath, m_incomingDir); e && e->info.root == spec.root) {
+                takeUp(metPath, std::move(e));
+                break;
+            }
+        }
+    }
     if (Entry* known = entryOf(spec.root)) {
         // the link again, now with ws=: its HTTP sources join the running download
         const bool hashUrls = mergeWebUrls(known->webHashUrls, spec.webHashUrls);
@@ -1547,56 +1559,38 @@ void Ed3kDownloads::scanTempDirs()
         takeUp(metPath, readMet(metPath, m_incomingDir));
 }
 
-struct Ed3kDownloads::ScanFound {
-    std::vector<std::pair<QString, std::optional<Entry>>> mets;
-};
-
 void Ed3kDownloads::launchScan()
 {
     m_scanRunning = true;
-    const bool forStart = m_startState == StartState::Wanted;
-    if (forStart)
-        m_startState = StartState::Scanning;
     // the .met files of the list are not read again
     QSet<QString> known;
     for (const auto& [root, e] : m_entries)
         known.insert(QFileInfo(metPathOf(e)).absoluteFilePath());
-    QPointer<Ed3kDownloads> self(this);
-    QThreadPool::globalInstance()->start([self, gen = m_scanGen, forStart, dirs = m_tempDirs, incoming = m_incomingDir,
-                                          known = std::move(known)] {
-        flushBlobWrites();   // a .met still queued is listed too
-        auto found = std::make_shared<ScanFound>();
-        for (const QString& metPath : metFilesIn(dirs, kMetSuffix)) {
+    scanMets(
+        m_tempDirs, kMetSuffix, /*subfolders*/ false, {},   // was: flushBlobWrites() first, never empty on a slow mount
+        [this, incoming = m_incomingDir, known = std::move(known)](const QString& metPath) -> std::function<void()> {
             if (known.contains(QFileInfo(metPath).absoluteFilePath()))
-                continue;
-            auto& e = found->mets.emplace_back(metPath, readMet(metPath, incoming)).second;
+                return {};
+            auto e = std::make_shared<std::optional<Entry>>(readMet(metPath, incoming));
             // opened at once: its .hashes too, not on the main thread
-            if (e && e->info.state == Ed3kDownloadInfo::State::Downloading)
-                loadHashes(*e);
-        }
-        QMetaObject::invokeMethod(
-            QCoreApplication::instance(), [self, gen, forStart, found] {
-                if (self)
-                    self->scanDone(gen, forStart, found);
-            },
-            Qt::QueuedConnection);
-    });
-}
-
-void Ed3kDownloads::scanDone(quint32 gen, bool forStart, const std::shared_ptr<ScanFound>& found)
-{
-    if (gen != m_scanGen)
-        return;   // stopped meanwhile
-    m_scanRunning = false;
-    for (auto& [metPath, e] : found->mets)
-        takeUp(metPath, std::move(e));
-    if (forStart && m_startState == StartState::Scanning) {
-        m_startState = StartState::None;
-        if (m_session.isRunning())
-            finishStart();
-    }
-    if (std::exchange(m_scanAgain, false))
-        launchScan();
+            if (*e && (*e)->info.state == Ed3kDownloadInfo::State::Downloading)
+                loadHashes(**e);
+            return [this, metPath, e] { takeUp(metPath, std::move(*e)); };
+        },
+        [this](bool last) {
+            if (last)
+                m_scanRunning = false;
+            // a batch is in: the list goes on, later batches start as taken up (takeUp)
+            if (m_startState == StartState::Scanning) {
+                m_startState = StartState::None;
+                if (m_session.isRunning())
+                    finishStart();
+            } else if (last && m_started) {
+                logInfo(QStringLiteral("%1 download(s)").arg(m_entries.size()));
+            }
+            if (last && std::exchange(m_scanAgain, false))
+                launchScan();
+        });
 }
 
 void Ed3kDownloads::takeUp(const QString& metPath, std::optional<Entry> e)
@@ -1618,6 +1612,11 @@ void Ed3kDownloads::takeUp(const QString& metPath, std::optional<Entry> e)
     emit added(root);
     markChanged();
     if (m_started) {
+        // as in finishStart(): a duplicate of a shared file never touches the engine
+        if (isSharedDuplicate(it->second)) {
+            dropSharedDuplicate(root);
+            return;
+        }
         if (it->second.info.state == Ed3kDownloadInfo::State::Downloading)
             openEntry(it->second);
         else if (it->second.info.state == Ed3kDownloadInfo::State::Paused)
@@ -1645,7 +1644,8 @@ void Ed3kDownloads::finishStart()
     }
     // the complete ones: hashed again, then shared (keptMemberPath)
     shareKept();
-    logInfo(QStringLiteral("%1 download(s)").arg(m_entries.size()));
+    if (!metsLoading())   // was: "0 download(s)" before the scan's first file
+        logInfo(QStringLiteral("%1 download(s)").arg(m_entries.size()));
     markChanged();
     pumpSession();
 }

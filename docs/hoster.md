@@ -13,6 +13,8 @@ Downloads from links at file hosters, verified under ed3k roots. Spec:
 | `ed3k_link_share` | `libs/packmule/crates/packmule-ffi/src/links.rs` | §2/§4.1: the links of a shared root go with its `SOURCE` record and to downloaders (`FileStatus.links`); empty stops |
 | `Ed3kHosterJoin` | `src/ed3k/` | the host side: items, §4 lookup, answers to `LinkResolve`, feeds the resolver's part file in, writes verified blocks, moves the file to incoming |
 | `Ed3kResolver` | `src/ed3k/Ed3kResolver.h` | the interface: match, check, open, expand (+ `expandDeep`), accountCheck, sites, puzzles |
+| `Ed3kFolderLinks` | `src/ed3k/` | `SET` records of the folder links the grabber expanded (see "Published folder links"), `folders.json` |
+| `Ed3kFolderLookup` | `src/ed3k/` | `SET` records others published of a folder link (see "Folder links others published"), `folders_found.json` |
 | `Ed3kLinkGrabber` | `src/ed3k/` | the Link Grabber list: crawls through the resolver, checks and downloads through the join, `linkgrabber.json` |
 | `Ed3kJdResolver` | `src/ed3k/` | the JDownloader sidecar: JSON lines over a loopback socket (token via stdin, then stdin closed); installs `resolver.zip` |
 | `Ed3kResolverUpdater` | `src/ed3k/` | newer `resolver.zip` from the update manifest (`hosterResolver`), see "Plugin updates" |
@@ -32,7 +34,7 @@ Downloads from links at file hosters, verified under ed3k roots. Spec:
    (`Preferences::hosterDownloadsOn`). Off: `Config/ed3k/resolver/plugins` is removed (#88).
 3. **§4 lookup**: `ALIAS` records of the link's `url` id. A root found: an ed3k download of it with
    Kad sources, and the link as one more source; the first block from the link tests the claim.
-   Skipped while the node has no contacts; given up after 45 s.
+   Skipped while the node has no contacts; given up after 45 s. See "Links known in ed3k".
 4. **§4.1 rootless**: no root: check (name, size), then the file is downloaded whole and its
    root computed at the end.
 5. The core asks the resolver (`LinkResolve`); the sidecar writes `<temp>/ed3k-hoster/<id>/jd-<link>/data.part`;
@@ -133,6 +135,32 @@ existing one and wins. The same name twice is two packages that share a folder. 
 builds the package rows from them and sums size, progress, speed and states. The name is a
 folder name: `/` and `\` become `_`. Removing an item with its file removes the package folder
 once it is empty. Actions on a package row act on all its items.
+
+### Priority (as JD)
+
+Context menu *Priority* (Highest … Lowest, 7 levels = JD `Priority` −3..3) and a *Priority*
+column. A package row sets the package's priority, an item row its own; an item at *Default*
+follows its package (JD `DownloadWatchDog.sortActivationRequests`). Items later added to a
+package take its priority. Running downloads keep going: priority only picks which queued item
+gets the next free stream.
+
+- Core: `Item::priority` / `packagePriority` (each item holds a copy of its package's), `.met` /
+  `items.json` keys `prio` / `pkgPrio` (absent = 0). `setPriority()`, `setPackagePriority()`.
+- Start order: the tick asks due Queued/Waiting items highest first (stable: list order within
+  one level); start after a restart too. `askOpen()` yields a free stream to a higher queued
+  item that could take it now (`streamTakenBy()`: its hoster not full, not just refused Busy by
+  the core), waking it; the yielding item is asked again next tick.
+- IPC: `HosterAction` `[[ids], "priority", prio]`, `[[packageIds], "packagePriority", prio]`;
+  item map fields `priority`, `packagePriority`.
+- Link Grabber: same menu and column (`Package::priority`, `Link::priority`, `linkgrabber.json`
+  `prio`); `SetGrabberPriority` (1227) `[packageIds, linkIds, prio]`. A new package of moved
+  links takes the first source package's. Start Downloads hands them over (as JD): the new
+  hoster package gets the package's, links their own (`Backend::prioritize`, matched by url).
+- Web UI (Hoster page): *Priority* column, a level select + *Set Priority*. A fully ticked
+  package (`pkgs=`) sets the package's, ticked items outside such packages their own.
+  REST/MCP: `POST /api/v1/hoster/{id}/priority` `{priority, package?}` (`hoster_priority`);
+  `GET /hoster` rows carry `priority` / `packagePriority`.
+- Not done: JD's Ctrl+click "package and all its links"; a web Link Grabber (the web UI has none).
 
 ## Link containers (DLC, RSDF, CCF)
 
@@ -236,6 +264,69 @@ dropped quietly. The others are crawled (`expand`).
   GUI that sent it (token) opens *Copied hoster links* (the container dialog). None found: nothing.
 - Link Grabber on: into its list, the GUI does not come forward.
 
+## Published folder links
+
+`Ed3kFolderLinks` (spec hoster.md §4 `SET`, §4.2). Each folder or list link the Link Grabber expands
+(list and ask mode, not deep crawls) is remembered with its links in `Config/ed3k/hoster/folders.json`
+(256; one never published goes after 90 days). Published while *Publish hoster links* is on and every
+link of the folder is either gone at the hoster or delivers a whole file confirmed as for its own
+`SAME` record (`Ed3kHosterJoin::linkFiles`), and those files are held. The canonical manifest is shared from
+memory; packmule checks it again (`linkExpanded`, `linkSetPublish`).
+
+- Ends when: other links in the folder, a file or link no longer good, links held back, folder gone.
+- Every 7 days the folder is expanded again, one at a time. Captcha or login needed: turned down, never
+  shown to the user (`setForeignTasksOf`), record kept, tried again a day later.
+- Subfolders: the resolver's `dir` (levels below the folder) where JD tells them, else the name alone (§4.2).
+  Downloads still land flat in the package folder.
+- Not published: links that may carry a login (`linkLooksPrivate`), media with qualities to choose.
+- Not tracked: folder links a download finds with the Link Grabber off (`linksExpanded`).
+
+## Links known in ed3k
+
+A `SAME` record (spec hoster.md §4) names the file a link delivers: root and size, no block values. Those come
+from an ed3k source. `Entry::claim` keeps what the record (or a folder link's list, below) says.
+
+- **Nobody online has the block values:** the link was read once under the root and nothing could be checked. After
+  30 s it is read again without the root (a second download at the hoster); for 1 h no claimed root is used for it.
+  The whole file's root is compared with the record: another one → its publishers are ignored (`aliasBan`). If the
+  hoster tells a checksum, only once the file has it. The hoster's file has another size: same way.
+- **Bytes kept from the link stay:** a record found later does not throw them away, it is compared at the end.
+- **Link dead** (or no plugin takes it), after its mirrors: on from ed3k users alone (`Reason::Ed3kOnly`).
+- **Looked up again:** unfinished downloads without a root every hour (`relook`, one per 15 s, the longest waiting first;
+  not paused ones, plain web links, proxy downloads, links that may carry a login). Found: a dead link goes on in
+  ed3k; one that waits with nothing downloaded gets ed3k users while it keeps its turn at the hoster; a running one
+  keeps the record for later.
+- **Per package or link** (context menu *Find links on ed3k* of the Downloads and Link Grabber lists, only with *Show
+  more controls*): Global / On / Off, wins over the switch in both directions. A link at 0 follows its package, a
+  package at 0 the switch; links added to a package later follow it. `Item::find` / `packageFind` (1 on, -1 off, 0),
+  `.met` / `items.json` `find` / `pkgFind`; the grabber's in `linkgrabber.json` `find`, given to the download before
+  its first lookup (`Backend::findNext`, `FindChoice`). IPC: `HosterAction` `[[ids], "find", v]`,
+  `[[packageIds], "packageFind", v]`; `SetGrabberFind` (1228) `[packageIds, linkIds, v]`. Set on: asked again soon.
+  Folder links are crawled before there is a package: the switch alone decides for them.
+- **`findOnEd3k` off:** (and nothing set for the link) none of these lookups, no folder link lookup, and none for files bought from credit proxies (without
+  another proof those stay unproven, so not shared). What was found before is not used. Not covered: lookups this
+  node does as a proxy for links others ask for.
+
+## Folder links others published
+
+`Ed3kFolderLookup` (spec hoster.md §4 "Searcher, `SET`"). While the Link Grabber expands a link, the
+link's `SET` record is searched (after 1.5 s, or at once when it turns out to be a folder; a plain file
+link ends it) and up to 3 manifests are fetched. Needs *hoster downloads* and *Find links on ed3k* on, and Kad contacts; not for
+links that may carry a login, not for deep crawls.
+
+- **The hoster gave a list:** it wins. Its links that a manifest names too get that file's root (compared by
+  canonical link); other files of the manifest are not used, nobody is blamed.
+- **It gave none** (folder gone, no plugin, captcha, login, error): the grabber waits for the lookup
+  (45 s at most, then 30 s for the manifests) and lists the manifest's files; a file's other links become mirrors.
+- The root is used when a link's item finds no `SAME` record (`Ed3kHosterJoin::setKnownFiles`). First block
+  from the link fails under it: every publisher of the record is ignored (`aliasBan`), the rest of its list
+  forgotten. The item goes on from the link alone, or fails (`NotTheFile`) if only the list named the link.
+  Nobody online has the block hashes: as for `SAME` above, a mismatch at the end counts as here.
+  A manifest that is not canonical (`folderCheck`): publishers ignored too.
+- **Link dead, file known:** the grabber shows it as unknown, not offline, so it is downloaded. The item goes on
+  from ed3k users alone (`Reason::Ed3kOnly`), after its mirrors.
+- Kept 30 days, 20000 links, in `Config/ed3k/hoster/folders_found.json`.
+
 ## Link Grabber
 
 JDownloader's LinkGrabber: links are crawled, checked and edited before they become downloads.
@@ -266,11 +357,13 @@ and no file). Running crawls are not saved; a check running at exit loads as unk
 - Packages: the link's own (container, CNL), else the one given (Add Links, folder name), else from
   the file name: archive volumes of one set share one (`.partN.rar`, `.rNN`/`.zNN`, `.7z.001`,
   `.NNN`), else the name without extension. Same name (any case) = same package; passwords merge.
+  Files of one crawled link that differ only by a last ` (…)`/` […]` tag share the name without it
+  (`Title (1080p).mp4` + `Title (English).srt` → `Title`), as JD packages one media link.
   A link without a name (crawler gave none) moves to its name's package once checked.
 - Edits: rename package, set passwords (replace), *Download to...* (`setDestDir`: a package, or single
   files: these, with the other volumes of their archives, go to a package of the same name with that
   folder), enable/disable links (check box), merge into a new
-  package, split by hoster (`<name> (<host>)`), remove links/packages, remove offline / disabled /
+  package (several packages selected: *Merge Packages...*, name picked from theirs or typed), split by hoster (`<name> (<host>)`), remove links/packages, remove offline / disabled /
   dupes, check again, stop crawling, clear (`all`).
 - Start (`confirm`): per package the enabled links that are not offline (unless asked) and not dupes
   → `addMirrored(files, package, 0, passwords)`; they leave the list.
@@ -290,6 +383,31 @@ distributed; only links with a (non-generic) host plugin come back, plus direct 
 `genericHttp` is on. The sidecar's `hello` says
 `deep: true`; protocol stays 2 (an older sidecar ignores the field and crawls plainly; its hello
 lacks it, so the GUI hides the box: `Ed3kResolver::canDeepCrawl`).
+
+## Media variants (YouTube qualities, #344)
+
+JD's YouTube crawler (`TbCmV2`) turns a watch link into one link per file (video, audio, thumbnail,
+description, subtitles as configured), each with a list of variants (qualities). Its links are
+`youtubev2://<id>/<md5>` with the variant only in link properties: `linksIn` (http/https only)
+dropped them, the folder dialog added nothing.
+
+- Sidecar (`Variants.java`, `describe`): `url` = the pattern if http(s), else the plugin's content
+  URL (`watch?v=<id>#variant=<base64>`; the crawler turns it back into that variant, JD's own
+  re-add path). Per link `variants: [{url, name, file, height}]` + `variant` (JD's pick), each URL
+  from a copy of the link with `setActiveVariantByLink`; no list when a plugin keeps no variant in
+  its URL. `package` = the crawled link's package (video or playlist title).
+- Core default = HD (`hdVariant`, Ed3kResolver.h): best video ≤ 1080 lines (first of a height: JD
+  lists the better codec first), else the smallest above; no video (audio, image): JD's pick.
+  `Ed3kJdResolver::parseEvent` sets `url`/`name` to it, so every consumer gets HD.
+- Added directly (Link Grabber off): a folder expand with any variant link adds every link at once,
+  HD, no dialog (`addMediaLinks` in Ed3kHosterBridge, queued out of the join's event); package: the
+  folder item's, else JD's title.
+- Link Grabber: links keep `variants`/`variant` (saved in linkgrabber.json); column *Quality*,
+  double-click or context menu *Quality* picks one; IPC `SetGrabberLinkVariant` (1226, [linkIds,
+  name]) switches every selected link that has that name, rechecks it.
+- Download: `OpenTask` gives the candidate a `RouteSelector` (delegates to the global
+  AddressGuard route). YouTube sets its browser proxy from the thread (`br.getThreadProxy()`);
+  without one DASH failed with an NPE in `downloadDashStream`. Needs a resolver.zip publish.
 
 ## Extraction and sharing
 
@@ -398,8 +516,11 @@ A stream that breaks goes on from where it stood instead of starting over:
 - Puzzle images JD saved (`jd/captchas/`) are deleted when the sidecar starts; it stops after
   5 min idle, so they don't pile up.
 - A rootless item goes on after a pause or a move (the core keeps its hash state) and after a
-  restart (`<part>.hash`, else the bytes kept are hashed again). `wholeAt` moves in 20 MiB
-  steps, `<part>.hash` may be further on. Below 1 MiB it starts over.
+  restart (`<part>.hash`, else the bytes kept are hashed again). The core hashes ahead of the
+  writes: its state is cut to the 256 KiB blocks written (`linkCheckpoint(link, max)`), so a
+  pause or a stop loses less than one block of what was written. A stop saves it to
+  `<part>.hash` at once, without `hashSaveDelay`. After a crash `wholeAt` counts, in 20 MiB
+  steps; `<part>.hash` may be further on. Below 1 MiB it starts over.
 
 ## Links of peers and sharing links
 
@@ -445,10 +566,13 @@ A stream that breaks goes on from where it stood instead of starting over:
 | `autoJava` | `ed3kHosterAutoJava` | on | download Temurin when none is found |
 | `maxStreams` | `ed3kHosterMaxStreams` | 8 | 1-16 over all hosters (JDownloader also runs 8); per hoster 1 without an account or with a free one, with a premium one JD's limit for that account (`getMaxSimultanDownload`, from the account check), capped by this; configs from before v7 with the old default 2 are raised once |
 | `maxPerHoster` | `ed3kHosterMaxPerHoster` | 0 | 0 = off (only `maxStreams`); 1-16: downloads at once per hoster, so others start too (JD's "max downloads per host", off there too); running downloads go on when lowered |
+| `downloadRateShare` | `ed3kHosterDownloadRateShare` | 25 | 1-99 %: share of the download limit kept for hoster downloads while eD2K/ed3k, Usenet and BitTorrent download too (see "Download speed") |
+| `downloadMaxRate` | `ed3kHosterDownloadMaxRate` | 0 | KiB/s: cap of all hoster downloads together on top of the share; 0 = none |
 | `puzzles` | `ed3kHosterPuzzles` | on | show image puzzles |
 | `genericHttp` | `ed3kHosterGenericHttp` | on | plain http(s) links no plugin takes go to DirectHTTP (see "Plain web links") |
 | `publishLinks` | `ed3kHosterPublishLinks` | **on** | §4.1: vouched links get an `ALIAS` record and are handed out; switching on asks first. Off = holding links back; on is the `hoster.md` §4.1 default |
 | `fromPeers` | `ed3kHosterFromPeers` | on | use links peers name |
+| `findOnEd3k` | `ed3kHosterFindOnEd3k` | on | *Find links on ed3k* (Downloads and Link Grabber tab): look links, their checksums and folder links up in Kad (see "Links known in ed3k") |
 | `checkSearchLinks` | `ed3kHosterCheckSearchLinks` | on | a web search row's links dialog checks its links |
 | `extract` | `ed3kHosterExtract` | on | unpack archives into `<incoming>/<package>/`, archives stay in Temp |
 | `deleteArchives` | `ed3kHosterDeleteArchives` | off | delete archives after a good unpack; greyed out while `extract` is off |
@@ -463,7 +587,7 @@ A stream that breaks goes on from where it stood instead of starting over:
 | `reportRecheckHours` | — (YAML only) | 6 | 0-8760: 3 dead-link reports check a published link at once, at most this often; 0 = reports never check |
 | `accountCheckHours` | — (YAML only) | 3 | 0-8760: logins of hosters with active downloads (and multi-hosters taking them) checked again for traffic left; 0 = only on start and when changed |
 | `maxItems` | — (YAML only) | 50000 | 1000-1000000: hoster items at most (one per link, finished ones too); links past it are refused with an error line in the Hoster log, `.met` files past it are not loaded |
-| `hashSaveDelay` | — (YAML only) | 60 | 0-86400 s: a rootless download's hash state is saved to `<part>.hash` once its bytes are this old (a power loss can drop bytes written just now); a restart goes on from it instead of hashing the part file again; 0 = never saved |
+| `hashSaveDelay` | — (YAML only) | 60 | 0-86400 s: a rootless download's hash state is saved to `<part>.hash` once its bytes are this old (a power loss can drop bytes written just now), at a normal stop at once; a restart goes on from it instead of hashing the part file again; 0 = never saved |
 | `autoUpdate` | `ed3kHosterAutoUpdate` | on | fetch newer resolver plugins (see "Plugin updates"); Options › ed3k › Hoster, Java runtime group |
 | `autoUpdateHours` | — (YAML only) | 24 | 1-8760: manifest check interval |
 | `sharedPluginDir` | — (YAML only) | empty | resolver plugins, their updates and the Java runtime once for several instances (see "Shared plugins" below); relative = to the config folder; empty = per instance |
@@ -488,6 +612,25 @@ Core-side `Ed3kHttp` (generic/ws fetches) stays pinned.
 Plain http uploads: `hoster.upload.plainHttp` (`ed3kHosterUploadPlainHttp`, YAML only for now, default
 on) lets lockerup send a file to an `http://` server a hoster names (k2s: `http://…:8000`); off = https
 only. Local and LAN addresses stay refused, as does a redirect from https to http.
+
+## Download speed
+
+Hoster downloads come last on the download line: eD2K (with ed3k) > Usenet > BitTorrent > hosters.
+`BandwidthCoordinator` (2 ticks/s) splits the hoster side against the other three together
+(`planDownload` with `hosterSharePercent`, same pair split as hoster uploads): `downloadRateShare` is a
+floor while all are busy, idle line is borrowed. With no download limit, the line is
+`downloadSplitCapacity` only while two or more compete, else unlimited. `downloadMaxRate` caps on top.
+Demand: an open of the user's running (`Ed3kHosterJoin::anyOpenRunning`) or a proxy fetch
+(`Ed3kProxy::fetching`); rate from `hosterBytes + proxyFetchedBytes`.
+
+The result goes to the sidecar as op `rate {bps}` (hello `rate: true`; 0 = none), only on change and
+again at each sidecar start. `DownloadRate` splits it over every HTTP connection of all open tasks,
+every 2 s (JD's throttle grants a second's worth at once; shorter rounds read throttled connections as
+idle): a connection using under half its share keeps what it used plus room, the rest goes to the
+others; OpenTask writes the share every 10 ms (JD's own speed manager writes 0 every 2 s), the tighter
+of it and a proxy piece's byte limit. Older sidecars answer "unknown op" and download unlimited.
+Not throttled: muxed downloads ffmpeg fetches itself (HLS/DASH); the first ~10 ms of a new connection.
+Measured 2026-12-21 on loopback: limit 2 MiB/s → 2047 KiB/s, 512 KiB/s → 529 KiB/s.
 
 ## Captcha solvers
 

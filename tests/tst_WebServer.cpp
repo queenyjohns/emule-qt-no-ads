@@ -46,6 +46,7 @@
 
 #include <QCborArray>
 #include <QCborMap>
+#include <QHash>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QElapsedTimer>
@@ -247,8 +248,11 @@ public:
     TorrentWebAddResult nextAdd;
     QByteArray lastFile;
     QString lastMagnet;
+    QString lastSavePath;
     bool lastPaused = false;
-    QCborMap options{{QStringLiteral("downloadLimitKb"), 0}, {QStringLiteral("uploadLimitKb"), 0},
+    int lastCategory = -1;
+    QHash<QString, int> categories;
+    QCborMap optionMap{{QStringLiteral("downloadLimitKb"), 0}, {QStringLiteral("uploadLimitKb"), 0},
                      {QStringLiteral("maxPeers"), 0},        {QStringLiteral("ratioMode"), 0},
                      {QStringLiteral("ratioPercent"), 100},  {QStringLiteral("seedTimeMode"), 0},
                      {QStringLiteral("seedTimeMinutes"), 60}};
@@ -270,14 +274,21 @@ public:
                     {QStringLiteral("done"), 40}, {QStringLiteral("hasMetadata"), true},
                     {QStringLiteral("rateDown"), 500}, {QStringLiteral("rateUp"), 0},
                     {QStringLiteral("paused"), false}, {QStringLiteral("error"), QString()},
-                    {QStringLiteral("pieceMap"), QByteArray(4, '\x80')}};
+                    {QStringLiteral("pieceMap"), QByteArray(4, '\x80')},
+                    {QStringLiteral("hashV1"), QString(40, QLatin1Char('a'))},
+                    {QStringLiteral("savePath"), QStringLiteral("/dl")},
+                    {QStringLiteral("category"), categories.value(id)}};
         if (id == idB())
             return {{QStringLiteral("id"), id}, {QStringLiteral("name"), QStringLiteral("Beta")},
                     {QStringLiteral("state"), 5}, {QStringLiteral("size"), 50}, {QStringLiteral("numFiles"), 1},
                     {QStringLiteral("done"), 50}, {QStringLiteral("hasMetadata"), true},
                     {QStringLiteral("rateDown"), 0}, {QStringLiteral("rateUp"), 0},
                     {QStringLiteral("paused"), false}, {QStringLiteral("error"), QString()},
-                    {QStringLiteral("pieceMap"), QByteArray(4, '\xff')}};
+                    {QStringLiteral("pieceMap"), QByteArray(4, '\xff')},
+                    {QStringLiteral("hashV1"), QString(40, QLatin1Char('b'))},
+                    {QStringLiteral("savePath"), QStringLiteral("/dl")},
+                    {QStringLiteral("uploaded"), 100}, {QStringLiteral("downloaded"), 50},
+                    {QStringLiteral("category"), categories.value(id)}};
         return {};
     }
     QCborMap details(const QString& id) const override
@@ -299,19 +310,40 @@ public:
                                                               {QStringLiteral("flags"), QStringLiteral("DE")}}}},
                 {QStringLiteral("trackers"), trackers},
                 {QStringLiteral("availabilityMap"), QByteArray(4, '\x02')},
-                {QStringLiteral("options"), options}};
+                {QStringLiteral("options"), optionMap}};
     }
-    TorrentWebAddResult addTorrentFile(const QByteArray& data, const QString&, bool paused) override
+    TorrentWebAddResult addTorrentFile(const QByteArray& data, const QString& savePath, bool paused,
+                                       int category) override
     {
         lastFile = data;
+        lastSavePath = savePath;
         lastPaused = paused;
+        lastCategory = category;
         return nextAdd;
     }
-    TorrentWebAddResult addMagnet(const QString& uri, const QString&, bool paused) override
+    TorrentWebAddResult addMagnet(const QString& uri, const QString& savePath, bool paused, int category) override
     {
         lastMagnet = uri;
+        lastSavePath = savePath;
         lastPaused = paused;
+        lastCategory = category;
         return nextAdd;
+    }
+    bool setCategory(const QStringList& ids, int category) override
+    {
+        for (const QString& id : ids)
+            categories[id] = category;
+        calls << QStringLiteral("category:%1:%2").arg(ids.join(u','), QString::number(category));
+        return true;
+    }
+    QCborMap options(const QStringList& ids) const override
+    {
+        QCborMap out;
+        for (const QString& id : ids) {
+            if (!torrent(id).isEmpty())
+                out.insert(id, optionMap);
+        }
+        return out;
     }
     bool remove(const QString& id, bool deleteFiles) override
     {
@@ -329,7 +361,7 @@ public:
     }
     bool setOptions(const QString&, const QCborMap& o) override
     {
-        options = o;
+        optionMap = o;
         return true;
     }
     bool addTrackers(const QString&, const QStringList& urls) override
@@ -359,7 +391,8 @@ public:
             return packaged;
         return {QCborMap{{QStringLiteral("id"), 7}, {QStringLiteral("name"), QStringLiteral("<i>clip</i>.mkv")},
                          {QStringLiteral("host"), QStringLiteral("files.test")}, {QStringLiteral("size"), 200},
-                         {QStringLiteral("done"), 50}, {QStringLiteral("speed"), 1000}, {QStringLiteral("state"), 5}},
+                         {QStringLiteral("done"), 50}, {QStringLiteral("speed"), 1000}, {QStringLiteral("state"), 5},
+                         {QStringLiteral("priority"), 2}},
                 QCborMap{{QStringLiteral("id"), 8}, {QStringLiteral("url"), QStringLiteral("https://files.test/x")},
                          {QStringLiteral("state"), 12}},
                 // proxy download, not proven; its link carries a session
@@ -375,6 +408,17 @@ public:
     {
         calls << QStringLiteral("%1:%2").arg(op).arg(id);
         return id == 7;
+    }
+    int setPriority(const QList<quint32>& packageIds, const QList<quint32>& ids, int priority) override
+    {
+        const auto join = [](const QList<quint32>& l) {
+            QStringList out;
+            for (const quint32 id : l)
+                out << QString::number(id);
+            return out.join(QLatin1Char(','));
+        };
+        calls << QStringLiteral("priority:%1:%2:%3").arg(join(packageIds), join(ids)).arg(priority);
+        return int(packageIds.size() + ids.size());
     }
     void openContainer(const QByteArray& data, const QString& fileName,
                        std::function<void(int, const QString&)> done) override
@@ -787,6 +831,7 @@ private slots:
     void previewCarriesTheArchiveEntryFromTheQuery();
     void previewRejectsABadArchiveEntry();
     void previewWithoutATotalMustNotAnswerTheOpeningRequestWith200();
+    void stopDropsPreviewsStillPending();
     void previewStreamsTheWholeRange();
     void previewWithoutARangeIsTheWholeFile();
     void previewStreamWaitsAtTheWriteHead();
@@ -815,6 +860,7 @@ private slots:
     void incomingListingShowsFilesAndFolders();
     void incomingListsTheUsenetFolderAsItsOwnRoot();
     void incomingRefusesToEscapeTheIncomingDir();
+    void incomingNeverServesTheConfigFolder();
     void incomingDownloadSendsTheWholeFileAsAnAttachment();
     void incomingLinksKeepAPercentInTheName();
     void contentDispositionQuotesTheName();
@@ -861,6 +907,9 @@ private slots:
     void webOptionsForm_savesOrChangesNothing();
     void rest_emptyApiKeyLetsNobodyIn();
     void arr_qbitLoginAndTorznab();
+#ifdef EMULE_HAVE_BITTORRENT
+    void arr_qbitRealTorrents();
+#endif
     void rest_patchPreferencesIsAllOrNothing();
     void rest_patchPortsReportsListenPorts();
     void rest_patchReportsRatioCappedDownload();
@@ -932,6 +981,9 @@ private slots:
     void restIndexerRoutes();
     void restIndexerAccounts();
     void restSharedEditChecksInput();
+    void restSharedHashingAndSimilar();
+    void restArchiveExtract();
+    void restBackupConfig();
     void theUsenetTemplateHasItsSections();
 
     // Torrents (only a BitTorrent build has the routes)
@@ -1900,15 +1952,22 @@ void tst_WebServer::arr_qbitLoginAndTorznab()
     QCOMPARE(info.statusCode, 200);
     QVERIFY(QJsonDocument::fromJson(info.rawBody).isArray());
     const auto prefs = sendRaw(port, "GET", QStringLiteral("/api/v2/app/preferences"), {}, {}, session);
-    QCOMPARE(QJsonDocument::fromJson(prefs.rawBody).object().value(QLatin1StringView("max_ratio_enabled")).toBool(true),
-             false);
-    // a real torrent is no eD2K file
+    // the BitTorrent seed limits stand for a torrent's "global" (-2) limits
+    QCOMPARE(QJsonDocument::fromJson(prefs.rawBody).object().value(QLatin1StringView("max_ratio_enabled")).toBool(),
+             m_preferences->btSeedRatioPercent() > 0);
+    // a real torrent while BitTorrent is not there
     const auto add = sendRaw(port, "POST", QStringLiteral("/api/v2/torrents/add"),
                              "urls=" + QUrl::toPercentEncoding(QStringLiteral("magnet:?xt=urn:btih:%1&xl=5")
                                                                    .arg(QString(40, u'a'))), form, session);
     QCOMPARE(add.rawBody, QByteArray("Fails."));
     QCOMPARE(sendRaw(port, "GET", QStringLiteral("/api/v2/torrents/properties?hash=%1").arg(QString(40, u'0')),
                      {}, {}, session).statusCode, 404);
+    // a season pack's .torrent is over the anonymous body cap: the login lifts it
+    const QByteArray large = "urls=" + QByteArray(100 * 1024, 'x');
+    QCOMPARE(sendRaw(port, "POST", QStringLiteral("/api/v2/torrents/add"), large, form).statusCode, 413);
+    QCOMPARE(sendRaw(port, "POST", QStringLiteral("/api/v2/torrents/add"), large, form,
+                     {{"Cookie", "SID=nope"}}).statusCode, 413);
+    QCOMPARE(sendRaw(port, "POST", QStringLiteral("/api/v2/torrents/add"), large, form, session).statusCode, 200);
     // the API key works without a login
     QCOMPARE(sendRaw(port, "GET", QStringLiteral("/api/v2/app/version"), {}, {},
                      {{"X-Api-Key", m_apiKey.toUtf8()}}).statusCode, 200);
@@ -1925,6 +1984,115 @@ void tst_WebServer::arr_qbitLoginAndTorznab()
     QVERIFY(feed.rawBody.contains("value=\"5030\""));
     server->stop();
 }
+
+#ifdef EMULE_HAVE_BITTORRENT
+void tst_WebServer::arr_qbitRealTorrents()
+{
+    // Arr's category (the fake ApiBackend creates none in the preferences)
+    const QList<DownloadCategory> categoriesBefore = m_preferences->categories();
+    const auto restore = qScopeGuard([&] { m_preferences->setCategories(categoriesBefore); });
+    QList<DownloadCategory> categories = categoriesBefore;
+    if (categories.isEmpty())
+        categories.append(DownloadCategory{});
+    DownloadCategory tv;
+    tv.title = QStringLiteral("tv-sonarr");
+    categories.append(tv);
+    m_preferences->setCategories(categories);
+    const int sonarr = int(categories.size()) - 1;
+
+    FakeTorrentBackend fake;
+    auto server = startServer(false, false, {}, [&fake](WebServer& s, WebServerConfig& config) {
+        config.arrApiEnabled = true;
+        s.setTorrentBackend(&fake);
+    });
+    const uint16 port = server->port();
+    const QByteArray form = "application/x-www-form-urlencoded";
+    const QList<std::pair<QByteArray, QByteArray>> key{{"X-Api-Key", m_apiKey.toUtf8()}};
+    const QString hashA(40, u'a');
+    const QString hashB(40, u'b');
+    const auto rowsOf = [&](const QString& query) {
+        const auto r = sendRaw(port, "GET", QStringLiteral("/api/v2/torrents/info") + query, {}, {}, key);
+        return QJsonDocument::fromJson(r.rawBody).array();
+    };
+    const auto post = [&](const QString& path, const QByteArray& body) {
+        return sendRaw(port, "POST", QStringLiteral("/api/v2/torrents/") + path, body, form, key);
+    };
+
+    // both torrents listed with their own hashes; A downloads, B seeds
+    QJsonArray rows = rowsOf({});
+    QJsonObject a;
+    QJsonObject b;
+    for (const QJsonValue& v : rows) {
+        const QJsonObject o = v.toObject();
+        if (o.value(QLatin1StringView("hash")).toString() == hashA)
+            a = o;
+        if (o.value(QLatin1StringView("hash")).toString() == hashB)
+            b = o;
+    }
+    QVERIFY2(!a.isEmpty() && !b.isEmpty(), QJsonDocument(rows).toJson());
+    QCOMPARE(a.value(QLatin1StringView("state")).toString(), QStringLiteral("downloading"));
+    QCOMPARE(a.value(QLatin1StringView("progress")).toDouble(), 0.4);
+    QCOMPARE(b.value(QLatin1StringView("state")).toString(), QStringLiteral("stalledUP"));
+    QCOMPARE(b.value(QLatin1StringView("ratio")).toDouble(), 2.0);
+    QCOMPARE(b.value(QLatin1StringView("ratio_limit")).toDouble(), -2.0);   // global
+    QCOMPARE(b.value(QLatin1StringView("content_path")).toString(), QDir::toNativeSeparators(QStringLiteral("/dl/Beta")));
+    QCOMPARE(rowsOf(QStringLiteral("?filter=completed")).size(), 1);
+    QCOMPARE(rowsOf(QStringLiteral("?hashes=") + hashA).size(), 1);
+
+    // a magnet in Arr's category: created, then given to the engine with the save path
+    fake.nextAdd = {TorrentWebAddOutcome::Added, FakeTorrentBackend::idA(), {}};
+    const QString magnet = QStringLiteral("magnet:?xt=urn:btih:%1&dn=Show.S01E01").arg(QString(40, u'c'));
+    QCOMPARE(post(QStringLiteral("add"), "category=tv-sonarr&savepath=%2Fmedia&urls=" + QUrl::toPercentEncoding(magnet))
+                 .rawBody, QByteArray("Ok."));
+    QCOMPARE(fake.lastMagnet, magnet);
+    QCOMPARE(fake.lastSavePath, QStringLiteral("/media"));
+    QCOMPARE(fake.lastCategory, sonarr);
+
+    // a .torrent upload, already there in another category: moved to Arr's
+    const QByteArray torrent = QByteArrayLiteral("d4:infod4:name1:xee");
+    const QByteArray boundary = "----arr";
+    fake.nextAdd = {TorrentWebAddOutcome::Duplicate, FakeTorrentBackend::idB(), {}};
+    const auto upload = sendRaw(port, "POST", QStringLiteral("/api/v2/torrents/add"),
+                                multipartBody(boundary, {{"category", "tv-sonarr"}}, {{"torrents", "x.torrent", torrent}}),
+                                "multipart/form-data; boundary=" + boundary, key);
+    QCOMPARE(upload.rawBody, QByteArray("Ok."));
+    QCOMPARE(fake.lastFile, torrent);
+    QCOMPARE(fake.categories.value(FakeTorrentBackend::idB()), sonarr);
+    QCOMPARE(rowsOf(QStringLiteral("?category=tv-sonarr")).size(), 1);
+
+    // engine refuses: Fails.
+    fake.nextAdd = {TorrentWebAddOutcome::Invalid, {}, QStringLiteral("bad")};
+    QCOMPARE(post(QStringLiteral("add"), "urls=" + QUrl::toPercentEncoding(magnet)).rawBody, QByteArray("Fails."));
+
+    // actions reach the engine by hash
+    fake.calls.clear();
+    post(QStringLiteral("pause"), "hashes=" + hashA.toUtf8());
+    post(QStringLiteral("resume"), "hashes=" + hashA.toUtf8());
+    post(QStringLiteral("setCategory"), "category=&hashes=" + hashB.toUtf8());
+    post(QStringLiteral("delete"), "deleteFiles=true&hashes=" + hashB.toUtf8());
+    QCOMPARE(fake.calls, (QStringList{QStringLiteral("pause:") + FakeTorrentBackend::idA(),
+                                      QStringLiteral("resume:") + FakeTorrentBackend::idA(),
+                                      QStringLiteral("category:%1:0").arg(FakeTorrentBackend::idB()),
+                                      QStringLiteral("remove:%1:true").arg(FakeTorrentBackend::idB())}));
+
+    // seed limits: ratio 1.5, no time limit
+    post(QStringLiteral("setShareLimits"), "ratioLimit=1.5&seedingTimeLimit=-1&hashes=" + hashB.toUtf8());
+    QCOMPARE(fake.optionMap.value(QStringLiteral("ratioMode")).toInteger(), 2);
+    QCOMPARE(fake.optionMap.value(QStringLiteral("ratioPercent")).toInteger(), 150);
+    QCOMPARE(fake.optionMap.value(QStringLiteral("seedTimeMode")).toInteger(), 1);
+    const auto props = sendRaw(port, "GET", QStringLiteral("/api/v2/torrents/properties?hash=") + hashB, {}, {}, key);
+    QCOMPARE(QJsonDocument::fromJson(props.rawBody).object().value(QLatin1StringView("name")).toString(),
+             QStringLiteral("Beta"));
+    const auto files = sendRaw(port, "GET", QStringLiteral("/api/v2/torrents/files?hash=") + hashA, {}, {}, key);
+    QCOMPARE(QJsonDocument::fromJson(files.rawBody).array().size(), 3);
+
+    // BitTorrent off: no rows, adds fail
+    fake.isRunning = false;
+    QVERIFY(rowsOf({}).isEmpty());
+    QCOMPARE(post(QStringLiteral("add"), "urls=" + QUrl::toPercentEncoding(magnet)).rawBody, QByteArray("Fails."));
+    server->stop();
+}
+#endif
 
 void tst_WebServer::rest_emptyApiKeyLetsNobodyIn()
 {
@@ -1993,14 +2161,18 @@ void tst_WebServer::rest_patchReportsRatioCappedDownload()
     QCOMPARE(o.value(QStringLiteral("effectiveKb")).toInt(), 65);
     QVERIFY(o.value(QStringLiteral("ratioCapped")).toBool());
 
-    // Below the cap, or 20 KB/s up and more: no hint
+    // Below the cap: no hint
     o = limit(R"({"maxUpload":12,"maxDownload":40})");
     QCOMPARE(o.value(QStringLiteral("effectiveKb")).toInt(), 40);
     QVERIFY(!o.value(QStringLiteral("ratioCapped")).toBool());
     QVERIFY(!o.contains(QStringLiteral("hint")));
-    o = limit(R"({"maxUpload":20,"maxDownload":500})");
+    o = limit(R"({"maxUpload":100,"maxDownload":500})");
     QCOMPARE(o.value(QStringLiteral("effectiveKb")).toInt(), 500);
     QVERIFY(!o.contains(QStringLiteral("hint")));
+    // No free tier any more (was 20 KB/s): still 5x
+    o = limit(R"({"maxUpload":20,"maxDownload":500})");
+    QCOMPARE(o.value(QStringLiteral("effectiveKb")).toInt(), 100);
+    QVERIFY(o.value(QStringLiteral("ratioCapped")).toBool());
 }
 
 void tst_WebServer::rest_patchPortsReportsListenPorts()
@@ -2376,6 +2548,42 @@ void tst_WebServer::previewWithoutATotalMustNotAnswerTheOpeningRequestWith200()
              QStringLiteral("bytes 0-%1/*").arg(kSoFar - 1));
 
     m_webServer->setUsenetStreamResolver({});
+}
+
+// A responder must not outlive the server: stop() while a preview waits for its bytes, and
+// while the pool reads its window. Before: use after free in ~QHttpServerResponder.
+void tst_WebServer::stopDropsPreviewsStillPending()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = writePattern(dir, QStringLiteral("movie.mkv"), 64 * 1024);
+    QVERIFY(!path.isEmpty());
+
+    for (const bool waiting : {true, false}) {
+        auto server = startServer(false, true);
+        int calls = 0;
+        server->setUsenetStreamResolver([&](const UsenetStreamRequest&) {
+            UsenetStreamSource src;
+            src.found = true;
+            src.pieces = {{path, 0, 0, 64 * 1024}};
+            src.fileName = QStringLiteral("movie.mkv");
+            src.totalSize = waiting ? 128 * 1024 : 0;       // 0: one window, read on the pool
+            src.availableEnd = waiting ? 0 : 64 * 1024;
+            if (++calls == 1)
+                QTimer::singleShot(0, server.get(), [&] { server->stop(); });
+            return src;
+        });
+        QTcpSocket client;
+        client.connectToHost(QHostAddress::LocalHost, server->port());
+        QVERIFY(client.waitForConnected(3000));
+        client.write("GET /api/v1/usenet/item/0/preview?token=" + server->streamToken().toUtf8()
+                     + " HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        QTRY_VERIFY_WITH_TIMEOUT(calls > 0 && !server->isRunning(), 5000);
+        const int atStop = calls;
+        QThreadPool::globalInstance()->waitForDone();
+        QTest::qWait(1000);     // a poll left over would ask again, a late answer would crash
+        QCOMPARE(calls, atStop);
+    }
 }
 
 void tst_WebServer::previewStreamsTheWholeRange()
@@ -3835,6 +4043,50 @@ void tst_WebServer::incomingRefusesToEscapeTheIncomingDir()
     }
 }
 
+// Keys, tokens and passwords, also when a download folder was pointed at them
+void tst_WebServer::incomingNeverServesTheConfigFolder()
+{
+    QTemporaryDir top;
+    const QString config = top.filePath(QStringLiteral("cfg"));
+    QVERIFY(QDir().mkpath(config + QStringLiteral("/Incoming")));
+    for (const QString& path : QStringList{config + QStringLiteral("/preferences.yml"), config + QStringLiteral("/Incoming/a.txt"),
+                                top.filePath(QStringLiteral("b.txt"))}) {
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("hello");
+    }
+    const QString savedConfig = m_preferences->configDir();
+    const QString savedIncoming = m_preferences->incomingDir();
+    const auto restore = qScopeGuard([&] {
+        m_preferences->setConfigDir(savedConfig);
+        m_preferences->setIncomingDir(savedIncoming);
+    });
+    m_preferences->setConfigDir(config);
+    const auto file = [this](const QString& route, const QString& rel) {
+        return sendRanged(incomingUrl(route, QStringLiteral("file"), rel), {}).statusCode;
+    };
+    const auto folder = [this](const QString& rel) {
+        return sendRanged(incomingUrl(QStringLiteral("/api/v1/incoming"), QStringLiteral("path"), rel), {}).statusCode;
+    };
+    const QString download = QStringLiteral("/api/v1/incoming/download");
+    const QString stream = QStringLiteral("/api/v1/incoming/stream");
+
+    m_preferences->setIncomingDir(config);   // the folder itself
+    QCOMPARE(folder({}), 404);
+    QCOMPARE(file(download, QStringLiteral("preferences.yml")), 404);
+    QCOMPARE(file(stream, QStringLiteral("preferences.yml")), 404);
+
+    m_preferences->setIncomingDir(top.path());   // a parent
+    QCOMPARE(folder({}), 200);
+    QCOMPARE(folder(QStringLiteral("cfg")), 404);
+    QCOMPARE(file(download, QStringLiteral("cfg/preferences.yml")), 404);
+    QCOMPARE(file(download, QStringLiteral("b.txt")), 200);
+
+    m_preferences->setIncomingDir(config + QStringLiteral("/Incoming"));   // inside it (--config)
+    QCOMPARE(folder({}), 200);
+    QCOMPARE(file(download, QStringLiteral("a.txt")), 200);
+}
+
 void tst_WebServer::incomingDownloadSendsTheWholeFileAsAnAttachment()
 {
     const auto resp = sendRanged(
@@ -4944,8 +5196,14 @@ void tst_WebServer::webHosterPage_listsAndActs()
     QVERIFY(page.contains(QStringLiteral("width:25.0%")));
     QVERIFY(page.contains(QStringLiteral("https://files.test/x")));   // no name: the link
     QVERIFY(!page.contains(QStringLiteral("[Hoster")));
+    QVERIFY(page.contains(QStringLiteral(">Higher</td>")));   // the Priority column
 
     const QByteArray form = QByteArrayLiteral("application/x-www-form-urlencoded");
+    // priority: ticked packages and items; out of range is no request
+    sendRaw(port, "POST", QStringLiteral("/?ses=%1").arg(ses), QByteArrayLiteral("w=hoster&op=priority&prio=-3&pkgs=5&ids=7&ids=8"), form);
+    sendRaw(port, "POST", QStringLiteral("/?ses=%1").arg(ses), QByteArrayLiteral("w=hoster&op=priority&prio=4&ids=7"), form);
+    QCOMPARE(fake.calls, QStringList{QStringLiteral("priority:5:7,8:-3")});
+    fake.calls.clear();
     sendRaw(port, "POST", QStringLiteral("/?ses=%1").arg(ses), QByteArrayLiteral("w=hoster&op=pause&ids=7&ids=8"), form);
     QCOMPARE(fake.calls, (QStringList{QStringLiteral("pause:7"), QStringLiteral("pause:8")}));
     QVERIFY(rawGetBody(port, QStringLiteral("/?ses=%1&w=hoster").arg(ses))
@@ -5979,6 +6237,12 @@ void tst_WebServer::restHosterRoutes()
     QVERIFY(fake.calls.contains(QStringLiteral("pause:7")));
     QCOMPARE(sendRequest("POST", QStringLiteral("/api/v1/hoster/8/retry")).statusCode, 404);
     QCOMPARE(sendRequest("POST", QStringLiteral("/api/v1/hoster/7/explode")).statusCode, 400);
+    // priority: the item's own; package: none here; out of range refused
+    QCOMPARE(sendRequest("POST", QStringLiteral("/api/v1/hoster/7/priority"), "{\"priority\":-2}").statusCode, 200);
+    QVERIFY(fake.calls.contains(QStringLiteral("priority::7:-2")));
+    QCOMPARE(sendRequest("POST", QStringLiteral("/api/v1/hoster/7/priority"), "{\"priority\":1,\"package\":true}").statusCode, 400);
+    QCOMPARE(sendRequest("POST", QStringLiteral("/api/v1/hoster/7/priority"), "{\"priority\":5}").statusCode, 400);
+    QCOMPARE(sendRequest("POST", QStringLiteral("/api/v1/hoster/99/priority"), "{\"priority\":1}").statusCode, 404);
 
     // destructive: nothing without the confirmation
     QCOMPARE(sendRequest("POST", QStringLiteral("/api/v1/hoster/7/remove"), "{\"deleteFile\":true}").statusCode, 400);
@@ -6192,8 +6456,19 @@ void tst_WebServer::restIndexerAccounts()
     r = sendRequest("PATCH", list + QStringLiteral("/Tz"), "{\"enabled\":true,\"newName\":\"Torz\"}");
     QCOMPARE(r.statusCode, 200);
     QVERIFY(r.json.object().value(QStringLiteral("enabled")).toBool());
-    QCOMPARE(sendRequest("PATCH", list + QStringLiteral("/Prowl"), "{\"url\":\"https://p2.example\"}").statusCode, 200);
+    // the key stays with its server: a path edit keeps it, another scheme, host or port drops it
+    const auto patchProwl = [&](const char* body) {
+        return sendRequest("PATCH", list + QStringLiteral("/Prowl"), body).statusCode;
+    };
+    QCOMPARE(patchProwl("{\"url\":\"https://P.example:443/x/api\"}"), 200);
     QCOMPARE(thePrefs.indexers().at(0).apiKey, QStringLiteral("k1"));
+    for (const char* other : {"{\"url\":\"https://p2.example/x/api\"}", "{\"url\":\"http://p.example/x/api\"}",
+                              "{\"url\":\"https://p.example:8443/x/api\"}"}) {
+        QCOMPARE(patchProwl(other), 200);
+        QVERIFY2(thePrefs.indexers().at(0).apiKey.isEmpty(), other);
+        QCOMPARE(patchProwl("{\"url\":\"https://p.example\",\"apiKey\":\"k1\"}"), 200);
+        QCOMPARE(thePrefs.indexers().at(0).apiKey, QStringLiteral("k1"));
+    }
     QCOMPARE(sendRequest("PATCH", list + QStringLiteral("/Prowl"), "{\"newName\":\"torz\"}").statusCode, 409);
     QCOMPARE(sendRequest("PATCH", list + QStringLiteral("/nope"), "{\"enabled\":true}").statusCode, 404);
     r = sendRequest("PATCH", list + QStringLiteral("/Prowl"), "{\"apiKey\":\"\"}");
@@ -6232,6 +6507,101 @@ void tst_WebServer::restSharedEditChecksInput()
     QCOMPARE(sendRequest("PATCH", item, "{\"priority\":\"urgent\"}").statusCode, 400);
     QCOMPARE(sendRequest("PATCH", item, "{\"rating\":9}").statusCode, 400);
     QCOMPARE(sendRequest("PATCH", item, "{\"priority\":\"high\"}").statusCode, 404);
+    QCOMPARE(sendRequest("PATCH", item, "{\"powerShare\":\"max\"}").statusCode, 400);
+    QCOMPARE(sendRequest("PATCH", item, "{\"powerShare\":\"on\"}").statusCode, 404);
+}
+
+void tst_WebServer::restSharedHashingAndSimilar()
+{
+    Response r = sendRequest("GET", QStringLiteral("/api/v1/shared/hashing"));
+    QCOMPARE(r.statusCode, 200);
+    QVERIFY(r.json.object().value(QStringLiteral("items")).isArray());
+    QVERIFY(r.json.object().contains(QStringLiteral("failed")));
+    QVERIFY(r.json.object().contains(QStringLiteral("pausedVolumes")));
+
+    r = sendRequest("POST", QStringLiteral("/api/v1/shared/hashing/retry"), "{}");
+    QCOMPARE(r.statusCode, 200);
+    QCOMPARE(r.json.object().value(QStringLiteral("queued")).toInt(-1), 0);
+
+    // name is required; hash is 32 hex
+    QCOMPARE(sendRequest("GET", QStringLiteral("/api/v1/shared/similar")).statusCode, 400);
+    QCOMPARE(sendRequest("GET", QStringLiteral("/api/v1/shared/similar?name=x&hash=12")).statusCode, 400);
+    r = sendRequest("GET", QStringLiteral("/api/v1/shared/similar?name=some%20movie%202024"));
+    QCOMPARE(r.statusCode, 200);
+    QVERIFY(r.json.object().value(QStringLiteral("items")).isArray());
+}
+
+void tst_WebServer::restArchiveExtract()
+{
+    const QString path = QStringLiteral("/api/v1/archives/torrent/abc/extract");
+    const QByteArray body = R"({"names":["dir/a.txt"],"folder":"/tmp"})";
+    m_webServer->setArchiveExtractor({});
+    QCOMPARE(sendRequest("POST", path, body).statusCode, 503);
+
+    QString kind, id, folder;
+    QStringList names;
+    int fileIndex = 0;
+    int answer = 200;
+    m_webServer->setArchiveExtractor([&](const QString& k, const QString& i, int index, const QStringList& n,
+                                         const QString& f, const WebServer::ArchiveExtracted& done) {
+        kind = k; id = i; fileIndex = index; names = n; folder = f;
+        if (answer == 200)
+            done(200, {}, {QStringLiteral("dir/a.txt")});
+        else
+            done(answer, QStringLiteral("No such folder on the core's disk"), {});
+    });
+    const auto clear = qScopeGuard([this] { m_webServer->setArchiveExtractor({}); });
+
+    Response r = sendRequest("POST", path, body);
+    QCOMPARE(r.statusCode, 200);
+    QCOMPARE(kind, QStringLiteral("torrent"));
+    QCOMPARE(id, QStringLiteral("abc"));
+    QCOMPARE(fileIndex, -1);
+    QCOMPARE(names, QStringList{QStringLiteral("dir/a.txt")});
+    QCOMPARE(folder, QStringLiteral("/tmp"));
+    QCOMPARE(r.json.object().value(QStringLiteral("files")).toArray().first().toString(), QStringLiteral("dir/a.txt"));
+
+    answer = 412;
+    QCOMPARE(sendRequest("POST", path, body).statusCode, 412);
+    // names and folder are required, kind is one of four
+    QCOMPARE(sendRequest("POST", path, R"({"folder":"/tmp"})").statusCode, 400);
+    QCOMPARE(sendRequest("POST", path, R"({"names":["a"]})").statusCode, 400);
+    QCOMPARE(sendRequest("POST", QStringLiteral("/api/v1/archives/zip/abc/extract"), body).statusCode, 400);
+}
+
+void tst_WebServer::restBackupConfig()
+{
+    const QString path = QStringLiteral("/api/v1/app/backup-config");
+    QCOMPARE(sendRequest("POST", path, "{}").statusCode, 400);
+
+    // the global prefs save first: a temp config folder, never the user's
+    QTemporaryDir config;
+    QTemporaryDir dest;
+    QVERIFY(config.isValid() && dest.isValid());
+    const QString savedConfigDir = thePrefs.configDir();
+    thePrefs.setConfigDir(config.path());
+    const auto restore = qScopeGuard([&] { thePrefs.setConfigDir(savedConfigDir); });
+    {
+        QFile f(config.filePath(QStringLiteral("known.met")));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("x");
+    }
+
+    QCOMPARE(sendRequest("POST", path, R"({"folder":"/no/such/folder/anywhere"})").statusCode, 422);
+    const Response r = sendRequest("POST", path,
+                                   QJsonDocument(QJsonObject{{QStringLiteral("folder"), dest.path()}}).toJson());
+    QCOMPARE(r.statusCode, 200);
+    const QString made = r.json.object().value(QStringLiteral("folder")).toString();
+    QVERIFY2(made.startsWith(QDir(dest.path()).canonicalPath()) || made.startsWith(dest.path()), qPrintable(made));
+    QVERIFY(QFileInfo::exists(QDir(made).filePath(QStringLiteral("known.met"))));
+    QVERIFY(r.json.object().value(QStringLiteral("files")).toInt() >= 1);
+
+    // not where others could fetch it
+    const QStringList savedShared = thePrefs.sharedDirs();
+    const auto restoreShared = qScopeGuard([&] { thePrefs.setSharedDirs(savedShared); });
+    thePrefs.setSharedDirs({dest.path()});
+    QCOMPARE(sendRequest("POST", path, QJsonDocument(QJsonObject{{QStringLiteral("folder"), dest.path()}}).toJson())
+                 .statusCode, 422);
 }
 
 void tst_WebServer::restUsenetAbsentWhenRestDisabled()
@@ -6401,10 +6771,10 @@ void tst_WebServer::restTorrentsEditOptionsFilesTrackers()
     Response r = sendRequest("PATCH", base,
                              QByteArrayLiteral("{\"uploadLimitKb\":50,\"ratioMode\":\"custom\",\"ratio\":2.5}"));
     QCOMPARE(r.statusCode, 200);
-    QCOMPARE(fake.options.value(QStringLiteral("uploadLimitKb")).toInteger(), 50);
-    QCOMPARE(fake.options.value(QStringLiteral("ratioMode")).toInteger(), 2);
-    QCOMPARE(fake.options.value(QStringLiteral("ratioPercent")).toInteger(), 250);
-    QCOMPARE(fake.options.value(QStringLiteral("seedTimeMinutes")).toInteger(), 60);
+    QCOMPARE(fake.optionMap.value(QStringLiteral("uploadLimitKb")).toInteger(), 50);
+    QCOMPARE(fake.optionMap.value(QStringLiteral("ratioMode")).toInteger(), 2);
+    QCOMPARE(fake.optionMap.value(QStringLiteral("ratioPercent")).toInteger(), 250);
+    QCOMPARE(fake.optionMap.value(QStringLiteral("seedTimeMinutes")).toInteger(), 60);
     QCOMPARE(r.json.object().value(QStringLiteral("ratioMode")).toString(), QStringLiteral("custom"));
     QCOMPARE(sendRequest("PATCH", base, QByteArrayLiteral("{}")).statusCode, 400);
     QCOMPARE(sendRequest("PATCH", base, QByteArrayLiteral("{\"ratioMode\":\"sometimes\"}")).statusCode, 400);
@@ -7161,6 +7531,31 @@ void tst_WebServer::api_overviewRoutesAnswer()
     QCOMPARE(sendRaw(m_port, "PUT", QStringLiteral("/api/v1/shared/directories"),
                      "{\"directories\":[\"/no/such/dir/anywhere\"]}", "application/json",
                      {{QByteArrayLiteral("X-Api-Key"), m_apiKey.toUtf8()}}).statusCode, 400);
+
+    // nor the config folder, anything inside it, or a temp folder; a parent is fine
+    QTemporaryDir top;
+    QVERIFY(QDir(top.path()).mkpath(QStringLiteral("cfg/ed3k")));
+    QVERIFY(QDir(top.path()).mkpath(QStringLiteral("tmp")));
+    const QString savedConfig = thePrefs.configDir();
+    const QStringList savedTemps = thePrefs.tempDirs();
+    const QStringList savedShared = thePrefs.sharedDirs();
+    const auto restore = qScopeGuard([&] {
+        thePrefs.setConfigDir(savedConfig);
+        thePrefs.setTempDirs(savedTemps);
+        thePrefs.setSharedDirs(savedShared);
+    });
+    thePrefs.setConfigDir(top.filePath(QStringLiteral("cfg")));
+    thePrefs.setTempDirs({top.filePath(QStringLiteral("tmp"))});
+    const auto put = [this](const QString& dir) {
+        const QByteArray body = QJsonDocument(QJsonObject{{QStringLiteral("directories"), QJsonArray{dir}}}).toJson();
+        return sendRaw(m_port, "PUT", QStringLiteral("/api/v1/shared/directories"), body, "application/json",
+                       {{QByteArrayLiteral("X-Api-Key"), m_apiKey.toUtf8()}}).statusCode;
+    };
+    for (const char* dir : {"cfg", "cfg/ed3k", "tmp"})
+        QCOMPARE(put(top.filePath(QString::fromLatin1(dir))), 400);
+    QCOMPARE(thePrefs.sharedDirs(), savedShared);
+    QVERIFY(put(top.path()) != 400);   // 500: no preferences.yml behind this fixture
+    QCOMPARE(thePrefs.sharedDirs(), QStringList{QDir::cleanPath(top.path())});
 }
 
 void tst_WebServer::api_openApiDescribesEveryRoute()

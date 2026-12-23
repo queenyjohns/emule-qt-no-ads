@@ -14,6 +14,7 @@
 #include "files/KnownFile.h"
 #include "files/PartFile.h"
 #include "files/SharedFileList.h"
+#include "stats/RouteCensus.h"
 #include "stats/Statistics.h"
 #include "net/EMSocket.h"
 #include "net/Packet.h"
@@ -183,9 +184,11 @@ uint64 UpDownClient::queueScore(bool sysValue) const
 {
     // 0 (banned, identity mismatch, unreachable) stays 0
     const uint64 s = score(sysValue);
-    if (s == 0 || s >= kFriendSlotScore || !inPowerShareLane())
+    if (s == 0 || s >= kFriendSlotScore)
         return s;
-    return std::min(s + kPowerShareLane, kFriendSlotScore - 1);
+    if (m_slotPreempted)
+        return std::min(s + kPreemptedLane, kFriendSlotScore - 1);
+    return inPowerShareLane() ? std::min(s + kPowerShareLane, kPreemptedLane - 1) : s;
 }
 
 bool UpDownClient::inPowerShareLane() const
@@ -553,6 +556,8 @@ void UpDownClient::updateUploadingStatisticsData()
         }
 
         // Per-client/port/source breakdown tracking
+        if (sentWire > 0)
+            countFileData(sentWire, true);
         if (sentWire > 0 && theApp.statistics) {
             if (sentBytesCompleteFile > 0)
                 theApp.statistics->addTransferData(clientSoft(), userPort(),
@@ -610,10 +615,10 @@ void UpDownClient::addUpRateSample(uint32 sentBytesFile, uint64 curTick)
 // sendOutOfPartReqsAndAddToWaitingQueue
 // ===========================================================================
 
-void UpDownClient::sendOutOfPartReqsAndAddToWaitingQueue()
+bool UpDownClient::sendOutOfPartReqs()
 {
     if (m_sentOutOfPartReqs)
-        return;
+        return false;
 
     if (m_socket) {
         auto packet = std::make_unique<Packet>(OP_OUTOFPARTREQS, 0);
@@ -623,6 +628,13 @@ void UpDownClient::sendOutOfPartReqsAndAddToWaitingQueue()
 
     // MFC: set flag AFTER sending packet
     m_sentOutOfPartReqs = true;
+    return true;
+}
+
+void UpDownClient::sendOutOfPartReqsAndAddToWaitingQueue()
+{
+    if (!sendOutOfPartReqs())
+        return;
 
     // ignoreTimeLimit (MFC srchybrid/UploadClient.cpp:499): we put the peer back, it
     // did not ask — so this is not one of its requests and must not count as one.
@@ -1859,6 +1871,22 @@ void UpDownClient::noteSentRange(const Requested_Block_Struct& block)
     }
     first = m_sentRanges.erase(first, last);
     m_sentRanges.insert(first, {start, end});
+}
+
+void UpDownClient::countFileData(uint64 bytes, bool upload)
+{
+    if (!m_socket || !theApp.statistics)
+        return;
+    const bool quic = m_socket->isTransportSocket();   // QUIC is the only transport
+    Ed2kRouteCounters& c = theApp.statistics->ed2kRouteSession();
+    (quic ? (upload ? c.quicUpBytes : c.quicDownBytes) : (upload ? c.tcpUpBytes : c.tcpDownBytes)) += bytes;
+
+    bool& counted = quic ? m_countedQuic : m_countedTcp;
+    if (!counted && theApp.routeCensus && hasValidHash()) {
+        counted = true;
+        theApp.routeCensus->note(quic ? RouteCensus::Route::Ed2kQuic : RouteCensus::Route::Ed2kTcp,
+                                 m_userHash.data());
+    }
 }
 
 } // namespace eMule

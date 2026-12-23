@@ -159,6 +159,7 @@ public:
     void setAskPuzzles(bool on) override;
     void setProxy(const QString& url) override;
     void setGenericHttp(bool on) override;
+    void setDownloadRate(std::uint64_t bytesPerSec) override;
     void setBindAddress(const QString& address);
     /// No ffmpeg comes (download refused or failed): the tasks waiting for it end with @p error
     void toolsFailed(const QString& error);
@@ -217,6 +218,10 @@ private:
     void onFinished(int exitCode, bool crashed, bool expected);
     void onIdle();
     void onNewConnection();
+    /// The first line must be the token: the others are dropped, this one is m_sock.
+    void onCandidateRead(QTcpSocket* s);
+    void dropCandidate(QTcpSocket* s);
+    void dropCandidates();
     void onSocketRead();
     void onSocketGone();
     void onConnectTimeout();
@@ -231,9 +236,11 @@ private:
     void onOwnTaskEvent(TaskId id, const ResolverEvent& e);
 
     JdResolverConfig m_config;
+    std::uint64_t m_downloadRate = 0;   ///< setDownloadRate, B/s; resent at each sidecar start
     SidecarProcess m_sidecar;
     QPointer<QTcpServer> m_server;
-    QPointer<QTcpSocket> m_sock;
+    std::vector<QTcpSocket*> m_candidates;   ///< connected, no token yet; the oldest first
+    QPointer<QTcpSocket> m_sock;   ///< the sidecar's, authenticated
     QByteArray m_token;       ///< per start; the sidecar's first line must carry it
     QByteArray m_sendQueue;   ///< requests made before the sidecar authenticated
     bool m_authed = false;

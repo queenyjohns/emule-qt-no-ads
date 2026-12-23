@@ -10,6 +10,7 @@
 
 #include "controls/FilterEdit.h"
 #include "utils/CompleteSourcesText.h"
+#include "utils/ClientIcons.h"
 #include "utils/Ed3kKeyText.h"
 #include "utils/FileTypeText.h"
 #include "utils/OtherFunctions.h"
@@ -44,35 +45,40 @@ int priorityOrdinal(int prio)
     }
 }
 
-/// MFC's label-tip text for the "Shared eD2K|Kad" cell (SharedFilesCtrl.cpp:649-651).
-QString networkText(bool ed2k, bool kad)
+/// MFC's label-tip text for the "Shared eD2K|Kad" cell (SharedFilesCtrl.cpp:649-651), plus ed3k.
+QString networkText(const SharedFileRow& f)
 {
     const auto yesNo = [](bool on) {
         return on ? QCoreApplication::translate("eMule::SharedFilesModel", "Yes")
                   : QCoreApplication::translate("eMule::SharedFilesModel", "No");
     };
-    return QStringLiteral("%1|%2").arg(yesNo(ed2k), yesNo(kad));
+    return QStringLiteral("%1|%2|%3").arg(yesNo(f.publishedED2K), yesNo(f.kadPublished), yesNo(f.ed3kPublished));
 }
 
-/// The cell itself: the server icon, then the Kad icon at a fixed offset
-/// (MFC CSharedFilesCtrl::DrawItem case 11, SharedFilesCtrl.cpp:585-595).
-QVariant networkIcons(bool ed2k, bool kad)
+/// The cell itself: the server, Kad and ed3k icons, each at a fixed offset
+/// (MFC CSharedFilesCtrl::DrawItem case 11, SharedFilesCtrl.cpp:585-595; ed3k is ours).
+/// ed3k: the red globe; under the anonymous key greyed.
+QVariant networkIcons(const SharedFileRow& f)
 {
-    if (!ed2k && !kad)
+    const bool anon = f.ed3kPublished && f.ed3kKey == QLatin1String("Anonymous");
+    const int key = (f.publishedED2K ? 1 : 0) | (f.kadPublished ? 2 : 0) | (f.ed3kPublished ? 4 : 0) | (anon ? 8 : 0);
+    if (key == 0)
         return {};
-    static QPixmap cache[4];
+    static QPixmap cache[16];
     static quint64 skinSeen = 0;
     if (SkinIcons::instance().changedSince(skinSeen))
         std::ranges::fill(cache, QPixmap());
-    QPixmap& pm = cache[(ed2k ? 1 : 0) | (kad ? 2 : 0)];
+    QPixmap& pm = cache[key];
     if (pm.isNull()) {
-        pm = QPixmap(36, 16);
+        pm = QPixmap(56, 16);
         pm.fill(Qt::transparent);
         QPainter p(&pm);
-        if (ed2k)
+        if (f.publishedED2K)
             skinIcon(QStringLiteral(":/icons/FileSharedServer.ico")).paint(&p, 0, 0, 16, 16);
-        if (kad)
+        if (f.kadPublished)
             skinIcon(QStringLiteral(":/icons/FileSharedKad.ico")).paint(&p, 20, 0, 16, 16);
+        if (f.ed3kPublished)
+            ed3kNetworkIcon(anon).paint(&p, 40, 0, 16, 16);
     }
     return pm;
 }
@@ -130,7 +136,7 @@ QVariant SharedFilesModel::data(const QModelIndex& index, int role) const
                              f.torrents.isEmpty() ? QString() : QStringLiteral(":/icons/Torrent.ico"));
     }
     if (role == Qt::DecorationRole && index.column() == ColSharedNetworks)
-        return networkIcons(f.publishedED2K, f.kadPublished);
+        return networkIcons(f);
 
     if (role == Qt::DisplayRole) {
         switch (index.column()) {
@@ -198,7 +204,7 @@ QVariant SharedFilesModel::data(const QModelIndex& index, int role) const
             "Accepted:\t%7 (%8)\n"
             "Transferred:\t%9 (%10)\n"
             "Complete Sources:\t%11\n"
-            "Shared eD2K|Kad:\t%12\n"
+            "Shared eD2K|Kad|ed3k:\t%12\n"
             "Folder:\t%13")
             .arg(argStr(f.fileName), argStr(f.ed3kOnly ? QStringLiteral("-") : f.hash), argStr(fileTypeText(f.fileType, f.fileName)),
                  argStr(uploadPriorityText(f.upPriority, f.isAutoUpPriority)),
@@ -206,7 +212,7 @@ QVariant SharedFilesModel::data(const QModelIndex& index, int role) const
                  argStr(f.acceptedUploads), argStr(f.allTimeAccepted),
                  argStr(formatByteSize(f.transferred)), argStr(formatByteSize(f.allTimeTransferred)),
                  argStr(completeSourcesText(f.completeSourcesLo, f.completeSourcesHi, false)),
-                 argStr(networkText(f.publishedED2K, f.kadPublished)), argStr(f.path));
+                 argStr(networkText(f)), argStr(f.path));
         // The marks in column 0 explain themselves here, worded exactly as they are
         // in the download list — same helper, same cell, same sentence.
         QString torrents;
@@ -234,7 +240,7 @@ QVariant SharedFilesModel::data(const QModelIndex& index, int role) const
         case ColRequests:       return QVariant::fromValue(f.requests);
         case ColAccepted:       return QVariant::fromValue(f.acceptedUploads);
         case ColTransferred:    return QVariant::fromValue(f.transferred);
-        case ColSharedNetworks: return (f.kadPublished ? 2 : 0) + (f.publishedED2K ? 1 : 0);
+        case ColSharedNetworks: return (f.kadPublished ? 4 : 0) + (f.publishedED2K ? 2 : 0) + (f.ed3kPublished ? 1 : 0);
         default:                return {};
         }
     }
@@ -254,7 +260,7 @@ QVariant SharedFilesModel::data(const QModelIndex& index, int role) const
         }
         case ColCompleteSources: return f.completeSources;
         // eD2K first, Kad as the second key (SharedFilesCtrl.cpp:1208-1210, :1239-1245)
-        case ColSharedNetworks:  return (f.publishedED2K ? 2 : 0) + (f.kadPublished ? 1 : 0);
+        case ColSharedNetworks:  return (f.publishedED2K ? 4 : 0) + (f.kadPublished ? 2 : 0) + (f.ed3kPublished ? 1 : 0);
         case ColFolder:          return f.path;
         case ColFileId:          return f.fileId().toLower();
         case ColAccepted:        return QVariant::fromValue(f.allTimeAccepted);
@@ -362,7 +368,7 @@ QVariant SharedFilesModel::headerData(int section, Qt::Orientation orientation, 
     case ColTransferred:     return tr("Transferred Data");
     case ColSharedParts:     return tr("Shared parts");
     case ColCompleteSources: return tr("Complete Sources");
-    case ColSharedNetworks:  return tr("Shared eD2K|Kad");
+    case ColSharedNetworks:  return tr("Shared eD2K|Kad|ed3k");
     case ColFolder:          return tr("Folder");
     case ColFileId:          return tr("File ID");
     case ColAccepted:        return tr("Accepted Requests");
@@ -392,45 +398,52 @@ QString SharedFilesModel::hashAt(int row) const
 
 bool SharedFilesModel::containsHash(const QString& hexHash) const
 {
-    return m_rowOf.contains(keyOf(hexHash));
+    return rowIndex().contains(keyOf(hexHash));
 }
 
 const SharedFileRow* SharedFilesModel::findByHash(const QString& hexHash) const
 {
-    const auto it = m_rowOf.constFind(keyOf(hexHash));
-    return it != m_rowOf.constEnd() ? rowAt(*it) : nullptr;
+    const auto& rowOf = rowIndex();
+    const auto it = rowOf.constFind(keyOf(hexHash));
+    return it != rowOf.constEnd() ? rowAt(*it) : nullptr;
 }
 
 // ---------------------------------------------------------------------------
 // Updates
 // ---------------------------------------------------------------------------
 
-void SharedFilesModel::reindex()
+const QHash<QString, int>& SharedFilesModel::rowIndex() const
 {
+    if (!m_rowOfStale)
+        return m_rowOf;
+    m_rowOfStale = false;
     m_rowOf.clear();
     m_rowOf.reserve(static_cast<qsizetype>(m_rows.size()));
     for (size_t i = 0; i < m_rows.size(); ++i)
         if (!m_rows[i].hash.isEmpty())
             m_rowOf.insert(keyOf(m_rows[i].hash), static_cast<int>(i));
+    return m_rowOf;
 }
 
 void SharedFilesModel::clear()
 {
-    AbstractTableModel::clear();
-    m_rowOf.clear();
+    if (!m_rows.empty())
+        resetFiles({});
 }
 
 void SharedFilesModel::resetFiles(std::vector<SharedFileRow> files)
 {
-    setRows(std::move(files));
-    reindex();
+    beginResetModel();
+    m_rows = std::move(files);
+    m_rowOfStale = true;
+    endResetModel();
 }
 
 bool SharedFilesModel::setFiles(std::vector<SharedFileRow> files)
 {
     // Matching is by hash; without one on every row there is nothing to match by.
     const auto hasHash = [](const SharedFileRow& r) { return !r.hash.isEmpty(); };
-    if (m_rows.empty() || m_rowOf.size() != static_cast<qsizetype>(m_rows.size())
+    if (m_rows.empty() || rowIndex().size() != static_cast<qsizetype>(m_rows.size())
         || !std::ranges::all_of(files, hasHash)) {
         resetFiles(std::move(files));
         return true;
@@ -470,10 +483,9 @@ bool SharedFilesModel::setFiles(std::vector<SharedFileRow> files)
         for (size_t i = 0; i < files.size(); ++i)
             if (!used[i])
                 m_rows.push_back(std::move(files[i]));
+        m_rowOfStale = true;
         endInsertRows();
     }
-
-    reindex();
     return false;
 }
 
@@ -482,11 +494,12 @@ void SharedFilesModel::upsertFiles(std::vector<SharedFileRow> files)
     std::vector<SharedFileRow> arrivals;
     QHash<QString, size_t> arrivalOf;
     ChangedRows changed;
+    const auto& rowOf = rowIndex();
     for (SharedFileRow& file : files) {
         if (file.hash.isEmpty())
             continue;
-        const auto it = m_rowOf.constFind(keyOf(file.hash));
-        if (it == m_rowOf.constEnd()) {
+        const auto it = rowOf.constFind(keyOf(file.hash));
+        if (it == rowOf.constEnd()) {
             // the same file twice in one batch: the later row wins
             const QString key = keyOf(file.hash);
             if (const auto dup = arrivalOf.constFind(key); dup != arrivalOf.constEnd()) {
@@ -519,8 +532,9 @@ void SharedFilesModel::upsertFiles(std::vector<SharedFileRow> files)
 SharedFilesModel::Removal SharedFilesModel::removeFiles(const QStringList& hexHashes)
 {
     QSet<QString> gone;
+    const auto& rowOf = rowIndex();
     for (const QString& hash : hexHashes)
-        if (const QString key = keyOf(hash); m_rowOf.contains(key))
+        if (const QString key = keyOf(hash); rowOf.contains(key))
             gone.insert(key);
     if (gone.isEmpty())
         return Removal::None;
@@ -530,12 +544,11 @@ SharedFilesModel::Removal SharedFilesModel::removeFiles(const QStringList& hexHa
         // in place: was a copy of every row first
         beginResetModel();
         std::erase_if(m_rows, [&leaves](const SharedFileRow& r) { return leaves(keyOf(r.hash)); });
-        reindex();
+        m_rowOfStale = true;
         endResetModel();
         return Removal::Reset;
     }
     dropRows(leaves, gone.size());
-    reindex();   // every row behind them moved up
     return Removal::Rows;
 }
 
@@ -556,6 +569,7 @@ void SharedFilesModel::dropRows(const std::function<bool(const QString&)>& leave
             --first;
         beginRemoveRows({}, first, last);
         m_rows.erase(m_rows.begin() + first, m_rows.begin() + last + 1);
+        m_rowOfStale = true;   // before the signal: its slots look rows up
         endRemoveRows();
         leaving -= last - first + 1;
         last = first;

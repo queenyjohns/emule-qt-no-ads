@@ -5,6 +5,8 @@
 
 #include "utils/ArchivePreviewFile.h"
 
+#include "utils/AsyncMessageBox.h"
+
 #include "app/IpcClient.h"
 #include "archive/ArchiveReader.h"
 #include "utils/IpcFeedback.h"
@@ -24,6 +26,7 @@
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QUrl>
 #include <QWidget>
 
@@ -112,7 +115,8 @@ private:
             const QStringList paths = m_paths;
             const Done done = m_done;
             end();
-            done(paths);
+            // not inside the reply: it may open a dialog
+            QTimer::singleShot(0, qApp, [done, paths] { done(paths); });
             return;
         }
         QDir().mkpath(QFileInfo(item().path).absolutePath());
@@ -203,7 +207,7 @@ private:
     {
         const QPointer<QWidget> window = m_window;
         end();
-        QMessageBox::warning(window, title(), why);
+        AsyncMessageBox::warning(window, title(), why);
     }
 
     void end()
@@ -321,6 +325,9 @@ void extracted(const QString& folder, int count, int wantedCount, int leftOut, Q
     (void)folderOpener()(folder);
 }
 
+void gotExtracted(IpcClient* ipc, const ExtractRequest& request, const QString& folder, bool remoteDisk, const IpcMessage& resp,
+                  QWidget* parent);
+
 void requestExtract(IpcClient* ipc, const ExtractRequest& request, const QString& folder, bool remoteDisk, QWidget* parent)
 {
     IpcMessage msg(IpcMsgType::ExtractArchive);
@@ -341,34 +348,46 @@ void requestExtract(IpcClient* ipc, const ExtractRequest& request, const QString
             QDir().rmdir(folder);   // only while empty
             return;
         }
-        const QCborArray files = resp.fieldMap(1).value(QStringLiteral("files")).toArray();
-        const int wantedCount = int(request.entries.size());
-        if (!remoteDisk) {
-            extracted(folder, int(files.size()), wantedCount, request.leftOut, window);
-            return;
-        }
-        QList<Item> items;
-        qint64 total = 0;
-        for (const QCborValue& value : files) {
-            const QCborMap file = value.toMap();
-            Item item{file.value(QStringLiteral("id")).toString(), file.value(QStringLiteral("size")).toInteger(),
-                      ArchiveReader::safeEntryPath(folder, file.value(QStringLiteral("path")).toString())};
-            if (item.path.isEmpty() || item.size < 0) {   // not to be written here
-                dropAll(ipc, {item});
-                continue;
-            }
-            total += item.size;
-            items << item;
-        }
-        if (items.isEmpty() || !wanted(ipc, items, total, QCoreApplication::translate("ArchivePreviewFile", "The extracted files have %1. Get them from the core?"), window))
-            return;
-        const int leftOut = request.leftOut;
-        (new Transfer(ipc, items, QCoreApplication::translate("ArchivePreviewFile", "Getting the extracted files from the core..."), window,
-                      [window, folder, wantedCount, leftOut](const QStringList& paths) {
-                          if (window)
-                              extracted(folder, int(paths.size()), wantedCount, leftOut, window);
-                      }))->start();
+        // not inside the reply: it may ask
+        QTimer::singleShot(0, window, [client = QPointer(ipc), window, request, folder, remoteDisk, resp] {
+            if (client)
+                gotExtracted(client, request, folder, remoteDisk, resp, window);
+        });
     });
+}
+
+/// The core's answer to requestExtract()
+void gotExtracted(IpcClient* ipc, const ExtractRequest& request, const QString& folder, bool remoteDisk, const IpcMessage& resp,
+                  QWidget* parent)
+{
+    const QPointer<QWidget> window = parent;
+    const QCborArray files = resp.fieldMap(1).value(QStringLiteral("files")).toArray();
+    const int wantedCount = int(request.entries.size());
+    if (!remoteDisk) {
+        extracted(folder, int(files.size()), wantedCount, request.leftOut, window);
+        return;
+    }
+    QList<Item> items;
+    qint64 total = 0;
+    for (const QCborValue& value : files) {
+        const QCborMap file = value.toMap();
+        Item item{file.value(QStringLiteral("id")).toString(), file.value(QStringLiteral("size")).toInteger(),
+                  ArchiveReader::safeEntryPath(folder, file.value(QStringLiteral("path")).toString())};
+        if (item.path.isEmpty() || item.size < 0) {   // not to be written here
+            dropAll(ipc, {item});
+            continue;
+        }
+        total += item.size;
+        items << item;
+    }
+    if (items.isEmpty() || !wanted(ipc, items, total, QCoreApplication::translate("ArchivePreviewFile", "The extracted files have %1. Get them from the core?"), window))
+        return;
+    const int leftOut = request.leftOut;
+    (new Transfer(ipc, items, QCoreApplication::translate("ArchivePreviewFile", "Getting the extracted files from the core..."), window,
+                  [window, folder, wantedCount, leftOut](const QStringList& paths) {
+                      if (window)
+                          extracted(folder, int(paths.size()), wantedCount, leftOut, window);
+                  }))->start();
 }
 
 } // namespace
@@ -386,7 +405,11 @@ void createAndOpen(IpcClient* ipc, const QString& kind, const QString& id, int i
         if (!window || !IpcFeedback::checkOrWarn(resp, window, title()))
             return;
         if (remoteDisk) {
-            fetch(ipc, resp.fieldMap(2), window);
+            // not inside the reply: it may ask
+            QTimer::singleShot(0, window, [client = QPointer(ipc), window, copy = resp.fieldMap(2)] {
+                if (client)
+                    fetch(client, copy, window);
+            });
             return;
         }
         const QString path = resp.fieldString(1);
@@ -405,8 +428,10 @@ void extract(IpcClient* ipc, const ExtractRequest& request, bool remoteDisk, QWi
     static QString s_lastFolder;
     if (s_lastFolder.isEmpty())
         s_lastFolder = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    const QPointer<IpcClient> client(ipc);   // the folder dialog runs an event loop
+    const QPointer<QWidget> window(parent);
     const QString chosen = folderPicker()(parent, s_lastFolder);
-    if (chosen.isEmpty())
+    if (chosen.isEmpty() || !client || !window)
         return;
     s_lastFolder = chosen;
     // a folder of its own, named as the archive: nothing there is overwritten
@@ -419,7 +444,7 @@ void extract(IpcClient* ipc, const ExtractRequest& request, bool remoteDisk, QWi
         QMessageBox::warning(parent, title(), QCoreApplication::translate("ArchivePreviewFile", "Cannot write %1").arg(QDir::toNativeSeparators(dir.filePath(name))));
         return;
     }
-    requestExtract(ipc, request, dir.filePath(name), remoteDisk, parent);
+    requestExtract(client, request, dir.filePath(name), remoteDisk, window);
 }
 
 QString folderName(const QString& archiveName)

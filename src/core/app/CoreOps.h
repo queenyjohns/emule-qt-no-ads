@@ -14,6 +14,9 @@
 #include <QStringList>
 
 #include <functional>
+#include <vector>
+
+class QObject;
 
 namespace eMule {
 
@@ -142,7 +145,8 @@ Status recheckFirewall();
 
 /// Rescans the shared directories, or only re-reads media tags.
 Status reloadSharedFiles(bool metaDataOnly = false);
-/// Stores the shared directory list and rescans. Every entry must be an existing directory.
+/// Stores the shared directory list and rescans. Every entry must be an existing directory,
+/// not the config folder, anything inside it, or a temp folder.
 Status setSharedDirectories(const QStringList& dirs);
 /// Upload priority of a shared file (or a download's shared part): kPrVeryLow..kPrVeryHigh,
 /// ignored when @p isAuto.
@@ -155,6 +159,45 @@ Status setPowerShareMode(const QString& hashHex, int mode);
 /// 404 only if every one is. @p applied receives how many were set.
 Status setFileComments(const QStringList& hashHexes, const QString& comment, qint64 rating,
                        bool keepEmpty, int* applied = nullptr);
+
+/// Is the file of @p hash here: downloading > shared > downloaded > cancelled (MFC order).
+/// Value of SearchFile::KnownType. Main thread.
+[[nodiscard]] int knownTypeOf(const uint8* hash);
+/// Folder that holds the file on this host, empty if none; same order as knownTypeOf().
+[[nodiscard]] QString localFolderOf(const uint8* hash);
+
+/// A row of the Similar Files tab.
+struct SimilarFile {
+    QString name;
+    QString hash;      ///< 32 hex
+    uint64 size = 0;
+    QString folder;    ///< localFolderOf()
+    int knownType = 0; ///< knownTypeOf()
+    int score = 0;     ///< 0-100
+};
+/// Downloads and known files named like @p name, best first. @p subjectHashHex: that file
+/// counts 100 whatever its name, unless @p excludeSame. Names are scored on a worker;
+/// @p done runs on the main thread, not at all once @p context is gone.
+void findSimilarFiles(const QString& name, const QString& subjectHashHex, bool excludeSame,
+                      QObject* context, std::function<void(std::vector<SimilarFile>)> done);
+
+// --- Config ------------------------------------------------------------------
+
+/// What backupConfig() made: the folder, files, bytes and failed copies; error set otherwise.
+struct BackupOutcome {
+    QString error;
+    bool readable = false;   ///< refused only because others could read it: allowReadable
+    QString folder;
+    int files = 0;
+    qint64 bytes = 0;
+    int failed = 0;
+};
+/// Tools › Backup Config: saves the settings, then copies the config folder into a new dated
+/// folder below @p destParent on a worker. @p done on the main thread, not once @p context went.
+/// No destination in a shared, incoming, category or temp folder. @p allowReadable: also where
+/// the copy cannot be closed to others (FAT).
+void backupConfig(const QString& destParent, bool allowReadable, QObject* context,
+                  std::function<void(const BackupOutcome&)> done);
 
 // --- Chat --------------------------------------------------------------------
 

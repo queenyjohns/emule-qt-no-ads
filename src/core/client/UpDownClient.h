@@ -157,6 +157,10 @@ public:
     // logic prefer IPv6 even for an IPv4-LowID peer.
     [[nodiscard]] const Address& userIPv6() const  { return m_userIPv6; }
     void setUserIPv6(const Address& a)             { m_userIPv6 = a; sourceIdentityChanged(); }
+    /// The IPv6 the peer last said hello from, kept over a later IPv4 session. Unlike
+    /// userIPv6() proven, and the peer knows us by our IPv6 there. aMule: HelloIPv6Alias.
+    [[nodiscard]] const Address& helloIPv6() const { return m_helloIPv6; }
+    void noteHelloAddress(const Address& peer);
     /// The peer advertised a reachable IPv6 and we have a public one: a direct v6 dial
     /// reaches it whatever its IPv4 ID (the confidence gate, not shouldAdvertisePublicIPv6()).
     [[nodiscard]] bool canDialIPv6() const;
@@ -983,6 +987,9 @@ public:
     [[nodiscard]] const Address& servedUdpAddress() const { return m_servedUdpAddr; }
     [[nodiscard]] uint16 servedUdpPort() const { return m_servedUdpPort; }
     void setServedUdpSeen(const Address& addr, uint16 port) { m_servedUdpAddr = addr; m_servedUdpPort = port; }
+    /// Served buddy: what its latest refresh carries for requesters (KadBuddyNatPath::servedBlock).
+    [[nodiscard]] const QByteArray& servedBlock() const { return m_servedBlock; }
+    void setServedBlock(const QByteArray& block) { m_servedBlock = block; }
     /// Charges `bytes` relayed to this served buddy; false (nothing charged) when they
     /// would pass the per-minute byte budget.
     [[nodiscard]] bool allowBuddyRelay(uint32 bytes);
@@ -1020,6 +1027,8 @@ public:
     static constexpr uint64 kFriendSlotScore = 0x0FFFFFFFull * 1000ull;
     /// Lane offset of queueScore(): above any normal score, below the friend slot.
     static constexpr uint64 kPowerShareLane = kFriendSlotScore / 2;
+    /// Lane of a client that gave its slot to PowerShare: next in line, above PowerShare.
+    static constexpr uint64 kPreemptedLane = kFriendSlotScore / 4 * 3;
     /// Score bonus for a file whose all-time upload is below this share of its size.
     static constexpr double kUnderServedRatio = 0.5;
     static constexpr double kUnderServedBonus = 50'000.0;   // 50 points as displayed
@@ -1052,6 +1061,10 @@ public:
     /// It asks for a PowerShare file and is not punished as a leecher. A friend slot is a
     /// lane of its own.
     [[nodiscard]] bool inPowerShareLane() const;
+    /// It lost its slot to a PowerShare client: top of the queue, and its next slot is
+    /// not taken for PowerShare again. Over with that slot.
+    [[nodiscard]] bool slotPreempted() const { return m_slotPreempted; }
+    void setSlotPreempted(bool val) { m_slotPreempted = val; }
     [[nodiscard]] float getCombinedFilePrioAndCredit() const;
     bool processExtendedInfo(SafeMemFile& data, KnownFile* file);
     void setUploadFileID(KnownFile* newReqFile);
@@ -1060,6 +1073,8 @@ public:
     void startBlockReads();
     void updateUploadingStatisticsData();
     void sendOutOfPartReqsAndAddToWaitingQueue();
+    /// Tell the peer its slot is over, once per slot. False if it was told already.
+    bool sendOutOfPartReqs();
 
     /// What an upload slot is doing, for the queue's dead-slot check.
     enum class UpSlotActivity {
@@ -1202,6 +1217,7 @@ public:
     void setUdpPacketPending(bool v) { m_udpPending = v; }
     void udpReaskACK(uint16 newQR);
     void udpReaskFNF();
+    void udpReaskQueueFull();
     void udpReaskForDownload();
     [[nodiscard]] bool isSourceRequestAllowed() const;
     [[nodiscard]] bool isSourceRequestAllowed(PartFile* partFile,
@@ -1507,6 +1523,7 @@ private:
     uint16 m_kadPort = 0;
     Address m_servedUdpAddr;         // served buddy: last seen UDP source
     uint16 m_servedUdpPort = 0;
+    QByteArray m_servedBlock;
     Address m_buddyAddress;
     uint16 m_buddyPort = 0;
     std::array<uint8, 16> m_buddyID{};
@@ -1515,6 +1532,7 @@ private:
     bool m_connectedOnce = false;
     bool m_heldForBuddyClaim = false;
     Address m_userIPv6;              // peer's advertised public IPv6
+    Address m_helloIPv6;             // IPv6 of the peer's last hello over IPv6
     Address m_buddyIPv6;             // serving buddy's public IPv6
 
     // -- Protocol version ---------------------------------------------------
@@ -1612,6 +1630,8 @@ private:
         uint64 tick = 0;
     };
     std::vector<AbandonedBlock> m_abandonedBlocks;
+    /// File data of the live socket into the TCP / QUIC statistics.
+    void countFileData(uint64 bytes, bool upload);
     /// True when @p offset lies in a block given up in the last kUnmatchedWindowMs.
     [[nodiscard]] bool isInAbandonedBlock(uint64 offset);
     uint32 m_totalUDPPackets = 0;
@@ -1634,6 +1654,7 @@ private:
     bool m_needOurPublicIP = false;
     bool m_aichRequested = false;
     bool m_sentOutOfPartReqs = false;
+    bool m_slotPreempted = false;
     bool m_supportsLargeFiles = false;
     bool m_extMultiPacket = false;
     bool m_requestsCryptLayer = false;
@@ -1643,6 +1664,8 @@ private:
     bool m_supportsCaptcha = false;
     bool m_directUDPCallback = false;
     bool m_supportsFileIdent = false;
+    bool m_countedTcp = false;          // in RouteCensus as transferred with, per transport
+    bool m_countedQuic = false;
     bool m_supportsIPv6 = false;        // peer set CT_MOD_MISCOPTIONS bit 2
     bool m_openIPv6 = false;            // peer has a reachable public IPv6
     bool m_supportsExtendedXS = false;  // peer set CT_MOD_MISCOPTIONS bit 0
@@ -1713,6 +1736,9 @@ private:
     std::deque<QString> m_sharedDirsToAsk;
     bool m_dialedPlain = false;             // last outgoing dial had no obfuscation
     bool m_browseObfuscatedDial = false;    // next dial: obfuscated browse retry
+    /// 0xAD fields of a requester that takes no plain link, while our plain dial to it is
+    /// unanswered: dialled again with them once it closes. Not MFC.
+    std::unique_ptr<kad::callbackcrypt::Fields> m_callbackCryptRetry;
     uint8 m_supportSecIdent = 0;
     bool m_friendSlot = false;
     bool m_commentDirty = false;

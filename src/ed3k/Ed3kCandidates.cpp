@@ -14,6 +14,7 @@
 #include "utils/ArgStr.h"
 #include "utils/BackgroundFileWriter.h"
 #include "utils/FileRelocate.h"
+#include "utils/HashReads.h"
 #include "utils/Log.h"
 #include "utils/Opcodes.h"
 #include "utils/OwnerOnly.h"
@@ -745,7 +746,7 @@ void Ed3kCandidates::runStep(Job& job, qint64 now)
     }
     // no network could run (none connected): soon again, not a day later
     if (!job.ranNetwork)
-        job.retryAt = now + kOfflineRetryMs;
+        job.retryAt = now + m_offlineRetryMs;
     job.ranNetwork = false;
 }
 
@@ -1080,7 +1081,7 @@ void Ed3kCandidates::readMore(Job& job, Cand& cand)
     if (want.empty())
         return;
     cand.reading = true;
-    QThreadPool::globalInstance()->start([self = QPointer(this), target = job.target, key = cand.hit.key(), path, want] {
+    HashReads::pool()->start([self = QPointer(this), target = job.target, key = cand.hit.key(), path, want] {
         std::vector<Chunk> chunks;
         QFile f(path);
         const bool open = f.open(QIODevice::ReadOnly);
@@ -1146,7 +1147,7 @@ void Ed3kCandidates::hashWhole(Job& job, Cand& cand)
     cand.hashing = true;
     cand.hashCancel = std::make_shared<std::atomic<bool>>(false);
     logEd3k(QStringLiteral("\"%1\": candidate complete, checked against the root").arg(job.name));
-    QThreadPool::globalInstance()->start([self = QPointer(this), target = job.target, key = cand.hit.key(), path = cand.feed->path(),
+    HashReads::pool()->start([self = QPointer(this), target = job.target, key = cand.hit.key(), path = cand.feed->path(),
                                           size = job.size, cancel = cand.hashCancel] {
         const auto hashed = Ed3kJoinBase::hashFileRoot(path, *cancel);
         if (*cancel)
@@ -1466,7 +1467,7 @@ void Ed3kCandidates::readPieces(Job& job, Cand& cand)
     if (want.empty())
         return;
     cand.reading = true;
-    QThreadPool::globalInstance()->start([self = QPointer(this), target = job.target, key = cand.hit.key(), path, want] {
+    HashReads::pool()->start([self = QPointer(this), target = job.target, key = cand.hit.key(), path, want] {
         std::vector<Piece> pieces;
         QFile f(path);
         const bool open = f.open(QIODevice::ReadOnly);

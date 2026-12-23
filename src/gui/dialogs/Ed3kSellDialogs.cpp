@@ -8,6 +8,7 @@
 #include "app/IpcClient.h"
 #include "IpcMessage.h"
 
+#include "utils/AsyncMessageBox.h"
 #include <QApplication>
 #include <QCheckBox>
 #include <QClipboard>
@@ -24,6 +25,7 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QTimer>
 #include <QTreeWidget>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -269,8 +271,10 @@ void Ed3kIssuePassDialog::run(QWidget* parent, IpcClient* ipc, const QCborArray&
 {
     if (!ipc)
         return;
+    const QPointer<IpcClient> client(ipc);   // the dialog runs an event loop
+    const QPointer<QWidget> where(parent);
     Ed3kIssuePassDialog d(sales, scope, passDays, parent);
-    if (d.exec() != QDialog::Accepted)
+    if (d.exec() != QDialog::Accepted || !client || !where)
         return;
     IpcMessage req(IpcMsgType::IssueEd3kPass);
     QCborArray scopes;
@@ -284,15 +288,19 @@ void Ed3kIssuePassDialog::run(QWidget* parent, IpcClient* ipc, const QCborArray&
         if (!p)
             return;
         if (!r.fieldBool(0)) {
-            QMessageBox::warning(p, tr("Issue ed3k Pass"),
-                                 tr("The pass could not be issued.") + QLatin1Char('\n') + r.fieldMap(1).value(QStringLiteral("error")).toString());
+            AsyncMessageBox::warning(p, tr("Issue ed3k Pass"),
+                                     tr("The pass could not be issued.") + QLatin1Char('\n') + r.fieldMap(1).value(QStringLiteral("error")).toString());
             return;
         }
         const QCborMap m = r.fieldMap(1);
         QStringList channels;
         for (const auto& v : m.value(QStringLiteral("channelLinks")).toArray())
             channels << v.toString();
-        showLink(p, m.value(QStringLiteral("link")).toString(), m.value(QStringLiteral("voucher")).toBool(), channels);
+        // not inside the reply: the dialog runs its own event loop
+        QTimer::singleShot(0, p, [p, link = m.value(QStringLiteral("link")).toString(),
+                                  voucher = m.value(QStringLiteral("voucher")).toBool(), channels] {
+            showLink(p, link, voucher, channels);
+        });
     });
 }
 

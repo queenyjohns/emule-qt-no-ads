@@ -58,7 +58,7 @@ class I2pRouter;
 
 namespace usenet { class UsenetSession; }
 namespace bt { class BtSession; class BtWatchFolder; struct BtSavedTorrent; struct BtSettings; }
-namespace ed3k { class Ed3kSession; class Ed3kUsenetJoin; class UsenetJoinQueue; class Ed3kTorrentJoin; class Ed3kEd2kJoin; class Ed3kCandidates; class Ed3kAliasHelpers; class Ed3kShared; class Ed3kPowerShare; class SharedFileSource; class Ed3kFriends; class Ed3kRooms; class Ed3kRoomDirectory; class Ed3kBootstrap; class Ed3kNames; class Ed3kSiteServer; class Ed3kMediaServer; class Ed3kCredit; class Ed3kUploads; class Ed3kFilters; class Ed3kChain; class Ed3kHosterJoin; class Ed3kProxy; class Ed3kProxyBuyer; class Ed3kLinkGrabber; class Ed3kHosterCatalog; class Ed3kJdResolver; class Ed3kJavaRuntime; class Ed3kFfmpegTool; class Ed3kResolverUpdater; class Ed3kDownloads; class Ed3kSearch; class Ed3kSets; class Ed3kLive; class Ed3kLiveBroadcast; class Ed3kPaid; class Ed3kPaidSeller; class Ed3kOwnSets; class Ed3kArchiveContents; class Ed3kHosterUpload; }
+namespace ed3k { class Ed3kSession; class Ed3kUsenetJoin; class UsenetJoinQueue; class Ed3kTorrentJoin; class Ed3kEd2kJoin; class Ed3kCandidates; class Ed3kAliasHelpers; class Ed3kShared; class Ed3kPowerShare; class SharedFileSource; class Ed3kFriends; class Ed3kRooms; class Ed3kRoomDirectory; class Ed3kBootstrap; class Ed3kNames; class Ed3kSiteServer; class Ed3kMediaServer; class Ed3kCredit; class Ed3kUploads; class Ed3kFilters; class Ed3kChain; class Ed3kHosterJoin; class Ed3kProxy; class Ed3kProxyBuyer; class Ed3kLinkGrabber; class Ed3kFolderLinks; class Ed3kFolderLookup; class Ed3kHosterCatalog; class Ed3kJdResolver; class Ed3kJavaRuntime; class Ed3kFfmpegTool; class Ed3kResolverUpdater; class Ed3kDownloads; class Ed3kSearch; class Ed3kSets; class Ed3kLive; class Ed3kLiveBroadcast; class Ed3kPaid; class Ed3kPaidSeller; class Ed3kOwnSets; class Ed3kArchiveContents; class Ed3kHosterUpload; }
 namespace indexer { class IndexerFeedList; class IndexerSearchList; }
 
 class DaemonApp : public QObject {
@@ -239,6 +239,8 @@ private:
 
     void installLogForwarder();
     void removeLogForwarder();
+    /// The last step of stop(): every queued file write lands; says what it waits for.
+    void waitForFileWrites();
     static void logMessageHandler(QtMsgType type, const QMessageLogContext& context,
                                   const QString& msg);
 
@@ -360,11 +362,15 @@ private:
     /// #224: Usenet volumes filled from archive entries on disk here
     std::unique_ptr<ArchiveFill> m_archiveFill;
     std::shared_ptr<std::atomic<bool>> m_archiveCancel = std::make_shared<std::atomic<bool>>(false);
+    /// SET records of the folder links the grabber expanded (hoster.md §4); dies after it, before the join
+    std::unique_ptr<ed3k::Ed3kFolderLinks> m_folderLinks;
+    /// SET records of others for the folder links the grabber expands; the join asks it, dies as m_folderLinks
+    std::unique_ptr<ed3k::Ed3kFolderLookup> m_folderLookup;
     /// the Link Grabber (hoster.md "Link Grabber"): links checked and edited before they become
     /// hoster downloads; dies before the join and the resolver
     std::unique_ptr<ed3k::Ed3kLinkGrabber> m_linkGrabber;
     std::unique_ptr<ed3k::Ed3kHosterCatalog> m_hosterCatalog;   ///< Add account dialogs' lists
-    /// clipboard, linkGrabber and grabAll as last pushed (bits): a change pushes the status
+    /// clipboard, linkGrabber, grabAll and findOnEd3k as last pushed (bits): a change pushes the status
     int m_hosterUiFlags = -1;
     /// once a second: the node's totals into the ed3k statistics (Ed3kBridge::sampleCounters)
     QTimer* m_ed3kStatsTimer = nullptr;

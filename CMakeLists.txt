@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(eMuleQt
-    VERSION 0.8.25
+    VERSION 0.8.27
     DESCRIPTION "eMule P2P file sharing client — Qt 6 port"
     LANGUAGES CXX
 )
@@ -156,9 +156,9 @@ find_package(OpenSSL REQUIRED)
 
 # ---------------------------------------------------------------------------
 # Allow older cmake_minimum_required() in third-party FetchContent deps
-# (yaml-cpp 0.8 requires CMake 3.4)
+# (yaml-cpp 0.8 requires CMake 3.4; < 3.10 prints a deprecation warning)
 # ---------------------------------------------------------------------------
-set(CMAKE_POLICY_VERSION_MINIMUM 3.5 CACHE STRING "" FORCE)
+set(CMAKE_POLICY_VERSION_MINIMUM 3.10 CACHE STRING "" FORCE)
 
 # ---------------------------------------------------------------------------
 # miniupnpc — UPnP port mapping (Module 6)
@@ -586,6 +586,10 @@ vcpkg, or set BOOST_ROOT) or pass -DEMULE_BITTORRENT=OFF")
             COMMAND ${CMAKE_COMMAND}
                 -DPATCH=${CMAKE_SOURCE_DIR}/src/vcpkg-ports/libtorrent/fix-upload-slot-limits.patch
                 -P ${CMAKE_SOURCE_DIR}/cmake/ApplyPatch.cmake
+            # no session slot limit: a torrent's own slots go to its best peers (docs/BitTorrentModule.md)
+            COMMAND ${CMAKE_COMMAND}
+                -DPATCH=${CMAKE_SOURCE_DIR}/src/vcpkg-ports/libtorrent/fix-upload-slot-rotation.patch
+                -P ${CMAKE_SOURCE_DIR}/cmake/ApplyPatch.cmake
             # outgoing_interfaces "<v4>,<v6>": connects bind to an address of the peer's family
             COMMAND ${CMAKE_COMMAND}
                 -DPATCH=${CMAKE_SOURCE_DIR}/src/vcpkg-ports/libtorrent/fix-outgoing-interface-family.patch
@@ -599,7 +603,17 @@ vcpkg, or set BOOST_ROOT) or pass -DEMULE_BITTORRENT=OFF")
                 -DPATCH=${CMAKE_SOURCE_DIR}/src/vcpkg-ports/libtorrent/fix-abort-queued-reads.patch
                 -P ${CMAKE_SOURCE_DIR}/cmake/ApplyPatch.cmake
         )
+        # policies libtorrent leaves unset (warnings only): CMP0183 add_feature_info() conditions;
+        # CMP0167 FindBoost removed - bare header tree still needs FindBoost
+        set(CMAKE_POLICY_DEFAULT_CMP0183 NEW)
+        if(Boost_FOUND)
+            set(CMAKE_POLICY_DEFAULT_CMP0167 NEW)
+        else()
+            set(CMAKE_POLICY_DEFAULT_CMP0167 OLD)
+        endif()
         FetchContent_MakeAvailable(libtorrent)
+        unset(CMAKE_POLICY_DEFAULT_CMP0183)
+        unset(CMAKE_POLICY_DEFAULT_CMP0167)
         set(BUILD_SHARED_LIBS ${_emule_saved_shared})
         if(NOT TARGET torrent-rasterbar)
             message(FATAL_ERROR "BitTorrent: libtorrent-rasterbar target missing. ${_emule_bt_hint}")
@@ -676,6 +690,10 @@ endif()
 # The one place EMULE_HAVE_ED3K is set
 if(EMULE_ED3K)
     add_compile_definitions(EMULE_HAVE_ED3K=1)
+    set(EMULE_ED3K_ACTIVE ON CACHE INTERNAL "ed3k really built in")
+else()
+    # the option stays ON in the cache when packmule or cargo is missing: CI checks this one
+    set(EMULE_ED3K_ACTIVE OFF CACHE INTERNAL "ed3k really built in")
 endif()
 
 # ---------------------------------------------------------------------------

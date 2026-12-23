@@ -48,6 +48,8 @@ public:
         qint64 added = 0;        ///< ms since the epoch
         bool paused = false;     ///< its downloads start paused (Add Links "Add paused")
         QString destDir;         ///< Add Links "Download to"; empty: incoming
+        int priority = 0;        ///< JD's Priority, -3..3; its downloads' package priority
+        int find = 0;            ///< "Find links on ed3k": 1 on, -1 off, 0 the switch; its downloads keep it
     };
 
     struct Link {
@@ -61,6 +63,10 @@ public:
         bool enabled = true;
         bool dupe = false;       ///< already a hoster download
         bool autoNamed = false;  ///< no name when added: its package follows the name the check finds
+        QList<ResolverVariant> variants;   ///< media qualities; url is variants[variant]'s
+        int variant = -1;
+        int priority = 0;        ///< JD's Priority, -3..3; 0: follows its package
+        int find = 0;            ///< "Find links on ed3k": 1 on, -1 off, 0 its package's, else the switch
     };
 
     /// What the grabber needs of the hoster join; the daemon wires these, tests fake them.
@@ -78,6 +84,26 @@ public:
         /// the remembered "Download to" (Add Links): new packages and packages without a
         /// folder download there; empty or unset: incoming
         std::function<QString()> defaultDestDir;
+        /// after add(): @p ids' package gets @p packagePriority (0: kept), the items of the urls in
+        /// @p linkPriorities their own
+        std::function<void(const QList<quint32>& ids, int packagePriority, const QHash<QString, int>& linkPriorities)>
+            prioritize;
+        /// the switch "Find links on ed3k"; unset: on
+        std::function<bool()> findOnEd3k;
+        /// right before add(): "Find links on ed3k" of its package and of single urls (1 on, -1 off,
+        /// 0 not set); not called when none is set
+        std::function<void(int package, const QHash<QString, int>& links)> findNext;
+        /// the folder or list link @p url stands for @p links (not a deep crawl of a page)
+        std::function<void(const QString& url, const QList<ResolverLink>& links)> expanded;
+        /// the resolver expands @p url now (not a deep crawl)
+        std::function<void(const QString& url)> crawling;
+        /// it gave no list for @p url: the one published in ed3k (hoster.md §4), to @p done once;
+        /// false: none is looked for, @p done not called
+        std::function<bool(const QString& url, std::function<void(const QList<ResolverLink>&)> done)> published;
+        /// whether a published list names the file of @p url: ed3k users may have it, link dead or not
+        std::function<bool(const QString& url)> knownInEd3k;
+        /// other links of the file of @p url in that list: mirrors of its download
+        std::function<QStringList(const QString& url)> mirrorsOf;
     };
 
     /// How grab() delivers what it found.
@@ -141,6 +167,9 @@ public:
     /// A link check's result (Ed3kHosterJoin::linkChecked); @p status a LinkStatus value.
     void onLinkChecked(const QString& url, int status, const QString& host, const QString& name, std::uint64_t size);
 
+    /// Backend::knownInEd3k() is true now for @p urls: those offline at the hoster may be tried.
+    void onKnownInEd3k(const QStringList& urls);
+
     /// Renames packages (@p name not empty) and replaces their passwords (@p passwords set).
     bool editPackages(const QList<quint32>& ids, const QString& name, const std::optional<QStringList>& passwords);
     /// "Download to" of @p packageIds and of the packages of @p linkIds: @p dir, absolute. Only some
@@ -148,6 +177,13 @@ public:
     /// the same name there, the rest stays. False: nothing found or no absolute folder.
     bool setDestDir(const QList<quint32>& packageIds, const QList<quint32>& linkIds, const QString& dir);
     void setLinksEnabled(const QList<quint32>& linkIds, bool on);
+    /// JD's Priority (-3..3, clamped) of @p packageIds and of @p linkIds; their downloads keep it.
+    void setPriority(const QList<quint32>& packageIds, const QList<quint32>& linkIds, int priority);
+    /// "Find links on ed3k" of @p packageIds and of @p linkIds: 1 on, -1 off, 0 not their own.
+    void setFind(const QList<quint32>& packageIds, const QList<quint32>& linkIds, int find);
+    /// The links with a media quality named @p name switch to it (JD's Variant column) and are
+    /// checked again. The number changed.
+    int setVariant(const QList<quint32>& linkIds, const QString& name);
     /// Moves links into package @p packageId; 0: a new package @p newName. The package id.
     quint32 moveLinks(const QList<quint32>& linkIds, quint32 packageId, const QString& newName);
     /// One package per hoster for each of @p packageIds that holds links of several.
@@ -170,7 +206,7 @@ public:
     [[nodiscard]] const Package* package(quint32 id) const;
     [[nodiscard]] const Link* link(quint32 id) const;
     /// Links being crawled or waiting for it.
-    [[nodiscard]] int crawling() const { return int(m_crawls.size()) + int(m_queue.size()); }
+    [[nodiscard]] int crawling() const { return int(m_crawls.size()) + int(m_queue.size()) + int(m_publishedWaits.size()); }
 
     /// The package name for a file: archive volumes of one set share it (".part2.rar", ".r01",
     /// ".7z.001", ...), else the name without its extension.
@@ -225,11 +261,17 @@ private:
     [[nodiscard]] QString defaultDestDir() const;
     [[nodiscard]] bool knownToBackend(const QString& url) const;
     void pump();
+    /// Expands @p c; the task takes a crawl slot.
+    void expand(const Crawl& c);
+    /// The resolver has no list for @p c (@p code why): the published one is waited for. false: none.
+    bool askPublished(const Crawl& c, const QString& code);
     void crawlDone(quint64 token, const QList<ResolverLink>& links, const QString& code);
     /// The package for a link of @p source: @p name, or one of that name made now.
     quint32 packageFor(const QString& name, const QString& source, const QStringList& passwords,
                        bool paused = false, const QString& destDir = {});
     void dropEmptyPackages();
+    /// Whether @p k is looked up on ed3k: its own choice, its package's, the switch.
+    [[nodiscard]] bool finds(const Link& k) const;
     void touchLink(quint32 id);
     void touchPackage(quint32 id);
     void touchAll();
@@ -254,6 +296,8 @@ private:
     std::map<quint64, Grab> m_grabs;
     QList<Crawl> m_queue;
     std::map<Ed3kResolver::TaskId, Task> m_crawls;   ///< running match/expand tasks
+    std::map<quint64, Crawl> m_publishedWaits;       ///< askPublished(): no crawl slot
+    quint64 m_nextWait = 1;
     Delta m_delta;
     QTimer m_emit;
     QTimer m_save;

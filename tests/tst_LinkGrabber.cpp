@@ -3,10 +3,14 @@
 /// resolver, checks and downloads through a fake backend; grouping, edits, confirm, saving.
 
 #include "utils/BackgroundFileWriter.h"
+#include "Ed3kJdResolver.h"
 #include "Ed3kLinkGrabber.h"
 #include "Ed3kResolver.h"
 
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
@@ -196,6 +200,24 @@ private slots:
         QCOMPARE(g.links().size(), 3);
     }
 
+    void taggedFilesOfOneLinkShareAPackage()
+    {
+        QTemporaryDir tmp;
+        Ed3kLinkGrabber g(tmp.path());
+        Backend b;
+        b.grabber = &g;
+        g.setBackend(b.make());
+        // one video link, no package from the plugin: video, audio, subtitles, cover → "Talk 5"
+        g.add({link(QStringLiteral("Talk 5 (1080p_30fps_H264).mp4")), link(QStringLiteral("Talk 5 (152kbit_Opus).opus")),
+               link(QStringLiteral("Talk 5 (English).srt")), link(QStringLiteral("Talk 5 (BQ).jpg"))},
+              QStringLiteral("test"));
+        QCOMPARE(g.packages().size(), 1);
+        QCOMPARE(packageOf(g, QStringLiteral("Talk 5 (English).srt")), QStringLiteral("Talk 5"));
+        // a single tagged file keeps its whole name
+        g.add({link(QStringLiteral("Movie (2020).mkv"))}, QStringLiteral("test"));
+        QCOMPARE(packageOf(g, QStringLiteral("Movie (2020).mkv")), QStringLiteral("Movie (2020)"));
+    }
+
     void givenPackageAndPasswordsWin()
     {
         QTemporaryDir tmp;
@@ -376,6 +398,97 @@ private slots:
         g.confirm({pid}, {}, true);
         g.confirm({}, {byName(g, QStringLiteral("q.mkv"))->id}, true);
         QCOMPARE(b.addedPaused, (QList<bool>{true, false}));
+    }
+
+    /// JD's Priority: kept over a restart, moved with the links, handed to the downloads
+    void priorityGoesToDownloads()
+    {
+        QTemporaryDir tmp;
+        quint32 pid = 0;
+        {
+            Ed3kLinkGrabber g(tmp.path());
+            Backend b;
+            b.grabber = &g;
+            g.setBackend(b.make());
+            g.add({link(QStringLiteral("r.part1.rar")), link(QStringLiteral("r.part2.rar")), link(QStringLiteral("s.mkv"))}, {});
+            pid = byName(g, QStringLiteral("r.part1.rar"))->packageId;
+            g.setPriority({pid}, {byName(g, QStringLiteral("r.part2.rar"))->id}, 9);   // clamped
+            QCOMPARE(g.package(pid)->priority, 3);
+            QCOMPARE(byName(g, QStringLiteral("r.part2.rar"))->priority, 3);
+            g.setPriority({}, {byName(g, QStringLiteral("r.part2.rar"))->id}, -1);
+            QCOMPARE(byName(g, QStringLiteral("r.part1.rar"))->priority, 0);
+            // a new package of moved links takes the priority of the one they left
+            const quint32 moved = g.moveLinks({byName(g, QStringLiteral("r.part1.rar"))->id}, 0, QStringLiteral("Moved"));
+            QCOMPARE(g.package(moved)->priority, 3);
+            g.moveLinks({byName(g, QStringLiteral("r.part1.rar"))->id}, pid, {});
+            g.save();
+        }
+        eMule::BackgroundFileWriter::instance().flush();
+        Ed3kLinkGrabber g(tmp.path());
+        Backend b;
+        b.grabber = &g;
+        auto backend = b.make();
+        QList<std::tuple<QList<quint32>, int, QHash<QString, int>>> given;
+        backend.prioritize = [&given](const QList<quint32>& ids, int pkgPrio, const QHash<QString, int>& own) {
+            given.append({ids, pkgPrio, own});
+        };
+        g.setBackend(std::move(backend));
+        g.load();
+        QVERIFY(g.package(pid));
+        QCOMPARE(g.package(pid)->priority, 3);
+        QCOMPARE(byName(g, QStringLiteral("r.part2.rar"))->priority, -1);
+        g.confirm({pid}, {}, true);
+        QCOMPARE(given.size(), 1);
+        QCOMPARE(std::get<0>(given[0]).size(), 2);
+        QCOMPARE(std::get<1>(given[0]), 3);
+        QCOMPARE(std::get<2>(given[0]), (QHash<QString, int>{{link(QStringLiteral("r.part2.rar")).url, -1}}));
+        // all at Default: not asked
+        g.confirm({}, {byName(g, QStringLiteral("s.mkv"))->id}, true);
+        QCOMPARE(given.size(), 1);
+    }
+
+    /// "Find links on ed3k" of a package or link: kept over a restart, told before the add, no
+    /// mirrors of a published list for a link that is not looked up
+    void findGoesToDownloads()
+    {
+        QTemporaryDir tmp;
+        quint32 pid = 0;
+        const QString p1 = link(QStringLiteral("r.part1.rar")).url;
+        const QString p2 = link(QStringLiteral("r.part2.rar")).url;
+        {
+            Ed3kLinkGrabber g(tmp.path());
+            Backend b;
+            b.grabber = &g;
+            g.setBackend(b.make());
+            g.add({link(QStringLiteral("r.part1.rar")), link(QStringLiteral("r.part2.rar"))}, {});
+            pid = byName(g, QStringLiteral("r.part1.rar"))->packageId;
+            g.setFind({pid}, {byName(g, QStringLiteral("r.part2.rar"))->id}, 9);   // clamped
+            g.setFind({pid}, {}, -1);
+            const quint32 moved = g.moveLinks({byName(g, QStringLiteral("r.part1.rar"))->id}, 0, QStringLiteral("Moved"));
+            QCOMPARE(g.package(moved)->find, -1);
+            g.moveLinks({byName(g, QStringLiteral("r.part1.rar"))->id}, pid, {});
+            g.save();
+        }
+        eMule::BackgroundFileWriter::instance().flush();
+        Ed3kLinkGrabber g(tmp.path());
+        Backend b;
+        b.grabber = &g;
+        auto backend = b.make();
+        QList<std::pair<int, QHash<QString, int>>> told;
+        backend.findNext = [&](int pkg, const QHash<QString, int>& own) {
+            QVERIFY(b.added.isEmpty());   // before the add
+            told.append({pkg, own});
+        };
+        backend.mirrorsOf = [](const QString& url) { return QStringList{url + QStringLiteral("?mirror")}; };
+        g.setBackend(std::move(backend));
+        g.load();
+        QVERIFY(g.package(pid));
+        QCOMPARE(g.package(pid)->find, -1);
+        g.confirm({pid}, {}, true);
+        QCOMPARE(told.size(), 1);
+        QCOMPARE(told[0].first, -1);
+        QCOMPARE(told[0].second, (QHash<QString, int>{{p2, 1}}));
+        QCOMPARE(std::get<0>(b.added.first()), (QList<QStringList>{{p1}, {p2, p2 + QStringLiteral("?mirror")}}));
     }
 
     /// loadAsync(): links added while the read is out keep their ids, saved ones that clash
@@ -572,6 +685,107 @@ private slots:
         QCOMPARE(why, QStringLiteral("no new links"));
     }
 
+    /// hoster.md §4: what a folder link stands for is told on, a page crawled deep is no folder
+    void expandedFoldersAreTold()
+    {
+        for (const auto mode : {Ed3kLinkGrabber::Mode::List, Ed3kLinkGrabber::Mode::Ask}) {
+            QTemporaryDir tmp;
+            Ed3kLinkGrabber g(tmp.path());
+            FakeResolver r;
+            const QString folder = QStringLiteral("https://files.example/folder/1");
+            const QString page = QStringLiteral("https://blog.example/post");
+            r.folders.insert(folder, {link(QStringLiteral("a.bin")), link(QStringLiteral("b.bin"))});
+            r.folders.insert(page, {link(QStringLiteral("c.bin"))});
+            Backend b;
+            b.grabber = &g;
+            QHash<QString, qsizetype> told;
+            auto backend = b.make();
+            backend.expanded = [&told](const QString& url, const QList<ResolverLink>& links) { told.insert(url, links.size()); };
+            g.setResolver(&r);
+            g.setBackend(std::move(backend));
+            g.setEnabled(true, false);
+            QVERIFY(g.grab(folder, {}, false, {}, {}, mode) != 0);
+            QVERIFY(g.grab(page, {}, true, {}, {}, mode) != 0);
+            QTRY_COMPARE(g.crawling(), 0);
+            QCOMPARE(told, (QHash<QString, qsizetype>{{folder, 2}}));
+        }
+    }
+
+    /// hoster.md §4: the hoster gives no list, the one published in ed3k is taken; its files are
+    /// tried though their links are dead, with their other links as mirrors
+    void publishedListWhenTheHosterHasNone()
+    {
+        QTemporaryDir tmp;
+        Ed3kLinkGrabber g(tmp.path());
+        FakeResolver r;
+        const QString gone = QStringLiteral("https://files.example/folder/gone");
+        const QString unknown = QStringLiteral("https://files.example/folder/unknown");
+        const QString file = QStringLiteral("https://files.example/a.bin");
+        Backend b;
+        b.grabber = &g;
+        b.offline.insert(file);
+        auto backend = b.make();
+        QStringList crawled;
+        std::function<void(const QList<ResolverLink>&)> waiting;
+        backend.crawling = [&crawled](const QString& url) { crawled << url; };
+        backend.published = [&](const QString& url, std::function<void(const QList<ResolverLink>&)> done) {
+            if (url == gone)
+                waiting = std::move(done);
+            return url == gone;
+        };
+        bool known = false;
+        backend.knownInEd3k = [&](const QString& url) { return known && url == file; };
+        backend.mirrorsOf = [&](const QString& url) { return url == file ? QStringList{QStringLiteral("https://other.example/a")} : QStringList{}; };
+        g.setResolver(&r);
+        g.setBackend(std::move(backend));
+        g.setEnabled(true, false);
+        QVERIFY(g.grab(gone, {}, false, {}, {}, Ed3kLinkGrabber::Mode::List) != 0);
+        QTRY_VERIFY(waiting);
+        QCOMPARE(crawled, QStringList{gone});
+        QCOMPARE(g.crawling(), 1);   // still at it
+        known = true;
+        waiting({link(QStringLiteral("a.bin"))});
+        QCOMPARE(g.crawling(), 0);
+        QCOMPARE(g.links().size(), 1);
+        QCOMPARE(g.links().first().status, Ed3kLinkGrabber::Status::Unknown);   // not Offline
+        QCOMPARE(g.confirm({g.packages().first().id}, {}, false).size(), 1);
+        QCOMPARE(std::get<0>(b.added.first()), (QList<QStringList>{{file, QStringLiteral("https://other.example/a")}}));
+
+        // nothing looked for: the hoster's answer at once
+        QSignalSpy spy(&g, &Ed3kLinkGrabber::grabbed);
+        QVERIFY(g.grab(unknown, {}, false, {}, {}, Ed3kLinkGrabber::Mode::Ask) != 0);
+        QTRY_COMPARE(spy.count(), 1);
+        QCOMPARE(spy.first().at(3).toString(), QStringLiteral("gone"));
+
+        // aborted while waiting: the late answer is dropped
+        waiting = {};
+        QVERIFY(g.grab(gone, {}, false, {}, {}, Ed3kLinkGrabber::Mode::List) != 0);
+        QTRY_VERIFY(waiting);
+        g.abortCrawls();
+        QCOMPARE(g.crawling(), 0);
+        waiting({link(QStringLiteral("z.bin"))});
+        QVERIFY(g.links().isEmpty());
+    }
+
+    /// a file named in ed3k after its link was found offline is tried too
+    void offlineLinkKnownLater()
+    {
+        QTemporaryDir tmp;
+        Ed3kLinkGrabber g(tmp.path());
+        FakeResolver r;
+        Backend b;
+        b.grabber = &g;
+        const ResolverLink a = link(QStringLiteral("a.bin"));
+        b.offline.insert(a.url);
+        g.setResolver(&r);
+        g.setBackend(b.make());
+        g.setEnabled(true, false);
+        QCOMPARE(g.add({a}, {}), 1);
+        QCOMPARE(g.links().first().status, Ed3kLinkGrabber::Status::Offline);
+        g.onKnownInEd3k({a.url, QStringLiteral("https://files.example/not-listed")});
+        QCOMPARE(g.links().first().status, Ed3kLinkGrabber::Status::Unknown);
+    }
+
     void grabManyLinks()
     {
         QTemporaryDir tmp;
@@ -719,6 +933,111 @@ private slots:
         const auto r = spy[0][0].value<Ed3kLinkGrabber::Delta>();
         QCOMPARE(r.removedLinks.size(), 1);
         QCOMPARE(r.removedPackages.size(), 1);
+    }
+
+    void hdVariantPicked()
+    {
+        const auto v = [](int h) { return ResolverVariant{QStringLiteral("u%1").arg(h), QStringLiteral("%1p").arg(h), {}, h}; };
+        // best of at most 1080 lines; first of a height wins
+        QCOMPARE(hdVariant({v(2160), v(1440), v(1080), v(1080), v(720)}, 0), 2);
+        QCOMPARE(hdVariant({v(360), v(720), v(480)}, 0), 1);
+        // only above HD: the smallest of those
+        QCOMPARE(hdVariant({v(4320), v(1440), v(2160)}, 0), 1);
+        // no video (audio, subtitles): the resolver's pick
+        QCOMPARE(hdVariant({v(0), v(0), v(0)}, 2), 2);
+        QCOMPARE(hdVariant({v(0), v(0)}, 7), 0);
+        QCOMPARE(hdVariant({}, 0), -1);
+    }
+
+    void resolverLinksTakeHdVariant()
+    {
+        // #344: JD's youtubev2:// pattern never reaches the core, the variants' http urls do
+        const auto variant = [](const char* q, const char* name, int h) {
+            const QString n = QString::fromLatin1(name);
+            return QJsonObject{{QStringLiteral("url"), QString(QStringLiteral("https://www.youtube.com/watch?v=a#variant=") + QString::fromLatin1(q))},
+                               {QStringLiteral("name"), n},
+                               {QStringLiteral("file"), QString(QStringLiteral("T (") + n + QStringLiteral(").mp4"))},
+                               {QStringLiteral("height"), h}};
+        };
+        QJsonObject bad = variant("x", "720p", 720);
+        bad.insert(QStringLiteral("url"), QStringLiteral("youtubev2://a/x"));
+        const QJsonObject media{{QStringLiteral("url"), variant("Yg", "2160p", 2160).value(QStringLiteral("url"))},
+                                {QStringLiteral("name"), QStringLiteral("T (2160p).mp4")},
+                                {QStringLiteral("host"), QStringLiteral("youtube.com")},
+                                {QStringLiteral("package"), QStringLiteral("T")},
+                                {QStringLiteral("variant"), 0},
+                                {QStringLiteral("variants"), QJsonArray{variant("Yg", "2160p", 2160), variant("Yw", "1080p", 1080), bad}}};
+        const QJsonObject plain{{QStringLiteral("url"), QStringLiteral("https://files.example/a.bin")},
+                                {QStringLiteral("name"), QStringLiteral("a.bin")},
+                                {QStringLiteral("dir"), QJsonArray{QStringLiteral("Disc 1"), QStringLiteral("x/y")}},
+                                {QStringLiteral("host"), QStringLiteral("files.example")}};
+        const QByteArray line = QJsonDocument(QJsonObject{{QStringLiteral("ev"), QStringLiteral("links")},
+                                                          {QStringLiteral("id"), 5},
+                                                          {QStringLiteral("links"), QJsonArray{media, plain}}})
+                                    .toJson(QJsonDocument::Compact);
+        const auto ev = Ed3kJdResolver::parseEvent(line);
+        QVERIFY(ev);
+        const QList<ResolverLink>& links = ev->second.links;
+        QCOMPARE(links.size(), 2);
+        QCOMPARE(links[0].variants.size(), 2);   // the non-http one dropped
+        QCOMPARE(links[0].variant, 1);
+        QCOMPARE(links[0].url, QStringLiteral("https://www.youtube.com/watch?v=a#variant=Yw"));
+        QCOMPARE(links[0].name, QStringLiteral("T (1080p).mp4"));
+        QCOMPARE(links[0].package, QStringLiteral("T"));
+        QVERIFY(links[0].dir.isEmpty());   // an older resolver, or none told
+        QCOMPARE(links[1].dir, (QStringList{QStringLiteral("Disc 1"), QStringLiteral("x/y")}));
+        QVERIFY(links[1].variants.isEmpty());
+        QCOMPARE(links[1].variant, -1);
+    }
+
+    void variantSwitchedAndSaved()
+    {
+        QTemporaryDir tmp;
+        const auto make = [](const QString& tag, int h) {
+            return ResolverVariant{QStringLiteral("https://media.example/v.mp4?q=") + tag, tag, tag + QStringLiteral(".mp4"), h};
+        };
+        ResolverLink video = link(QStringLiteral("v.mp4?q=1080p"), 0, QStringLiteral("media.example"));
+        video.name = QStringLiteral("1080p.mp4");
+        video.variants = {make(QStringLiteral("2160p"), 2160), make(QStringLiteral("1080p"), 1080), make(QStringLiteral("720p"), 720)};
+        video.variant = 1;
+        quint32 id = 0;
+        {
+            Ed3kLinkGrabber g(tmp.path());
+            Backend b;
+            b.grabber = &g;
+            g.setBackend(b.make());
+            QCOMPARE(g.add({video, link(QStringLiteral("plain.bin"))}, QStringLiteral("src")), 2);
+            id = g.links().first().id;
+            QCOMPARE(g.link(id)->variant, 1);
+            // a name no link has, or a link without qualities: nothing
+            QCOMPARE(g.setVariant({id}, QStringLiteral("480p")), 0);
+            QCOMPARE(g.setVariant({byName(g, QStringLiteral("plain.bin"))->id}, QStringLiteral("720p")), 0);
+            QCOMPARE(g.setVariant({id, byName(g, QStringLiteral("plain.bin"))->id}, QStringLiteral("720p")), 1);
+            const auto* k = g.link(id);
+            QCOMPARE(k->variant, 2);
+            QCOMPARE(k->url, QStringLiteral("https://media.example/v.mp4?q=720p"));
+            QCOMPARE(k->status, Ed3kLinkGrabber::Status::Online);   // checked again
+            // the same again: no change
+            QCOMPARE(g.setVariant({id}, QStringLiteral("720p")), 0);
+            // confirmed: the chosen quality's url downloads
+            g.confirm({}, {id}, false);
+            QCOMPARE(b.added.size(), 1);
+            QCOMPARE(std::get<0>(b.added.first()).first().first(), QStringLiteral("https://media.example/v.mp4?q=720p"));
+            // added once more: saved with its qualities
+            QCOMPARE(g.add({video}, QStringLiteral("src")), 1);
+        }
+        eMule::BackgroundFileWriter::instance().flush();
+        Ed3kLinkGrabber g(tmp.path());
+        g.load();
+        bool found = false;
+        for (const auto& k : g.links())
+            if (k.variants.size() == 3) {
+                found = true;
+                QCOMPARE(k.variant, 1);
+                QCOMPARE(k.variants[2].file, QStringLiteral("720p.mp4"));
+                QCOMPARE(k.variants[0].height, 2160);
+            }
+        QVERIFY(found);
     }
 
     void savedAndLoaded()

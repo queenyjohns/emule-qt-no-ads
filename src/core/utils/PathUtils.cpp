@@ -20,6 +20,9 @@
 #include <QThread>
 #include <QThreadPool>
 
+#include <algorithm>
+#include <filesystem>
+#include <system_error>
 #include <utility>
 
 #if defined(Q_OS_WIN)
@@ -260,6 +263,47 @@ QString pathUnder(const QString& base, const QString& path)
     if (p.size() <= prefix.size() || !p.startsWith(prefix, cs))
         return {};
     return p.mid(prefix.size());
+}
+
+bool sameOnDisk(const QString& a, const QString& b)
+{
+    if (a.isEmpty() || b.isEmpty())
+        return false;
+    std::error_code ec;
+    return std::filesystem::equivalent(QFileInfo(a).filesystemFilePath(), QFileInfo(b).filesystemFilePath(), ec) && !ec;
+}
+
+bool atOrBelowOnDisk(const QString& root, const QString& path)
+{
+    if (root.isEmpty() || path.isEmpty())
+        return false;
+    // each parent asked by identity: a text compare misses another spelling
+    for (QString dir = QFileInfo(path).canonicalFilePath(); !dir.isEmpty();) {
+        if (sameOnDisk(root, dir))
+            return true;
+        const QString parent = QFileInfo(dir).path();
+        if (parent == dir)
+            break;
+        dir = parent;
+    }
+    return false;
+}
+
+const QStringList& appSecretFolders()
+{
+    // node keys; router keys; tracker URLs with passkeys; NZBs and archive passwords
+    static const QStringList folders{QStringLiteral("ed3k"), QStringLiteral("I2P"), QStringLiteral("BT"),
+                                     QStringLiteral("Usenet")};
+    return folders;
+}
+
+bool holdsAppSecrets(const QString& configDir, const QString& dir)
+{
+    if (configDir.isEmpty() || dir.isEmpty())
+        return false;
+    return sameOnDisk(configDir, dir) || std::ranges::any_of(appSecretFolders(), [&](const QString& sub) {
+        return atOrBelowOnDisk(QDir(configDir).filePath(sub), dir);
+    });
 }
 
 std::uint64_t freeDiskSpace(const QString& path)

@@ -54,10 +54,14 @@
 #include "net/natt/NatRendezvous.h"
 #include "net/Packet.h"
 #include "prefs/Preferences.h"
+#include "stats/RouteCensus.h"
 #include "stats/StatsHistory.h"
 #include "utils/DiskPool.h"
+#include "utils/HashReads.h"
+#include "utils/ShutdownFlag.h"
 #include "utils/Opcodes.h"
 #include "utils/OtherFunctions.h"
+#include "utils/PathUtils.h"
 #include "utils/FolderMounts.h"
 #include "utils/SafeFile.h"
 #include "utils/TimeUtils.h"
@@ -289,6 +293,11 @@ void CoreSession::stopWorkerThreads()
         m_uploadDiskIO->wait();
     }
     // Holds the shared list; gone before shutdownUploadPipeline() frees it.
+    if (m_aichSync) {
+        m_aichSync->requestStop();
+        if (!HashReads::leave(m_aichSync.get()))
+            (void)m_aichSync.release();   // still in a read on a slow drive
+    }
     m_aichSync.reset();
     if (m_lastCommonRouteFinder) {
         m_lastCommonRouteFinder->endThread();
@@ -455,6 +464,8 @@ void CoreSession::shutdownUploadPipeline()
         theApp.uploadBandwidthThrottler = nullptr;
 
     m_uploadQueue.reset();
+    if (UploadDiskIOThread::leftReads())
+        (void)m_uploadDiskIO.release();   // a read on a slow drive still uses it
     m_uploadDiskIO.reset();
     m_uploadThrottler.reset();
     m_sharedFileList.reset();
@@ -1020,6 +1031,11 @@ void CoreSession::initClientInfra()
             QFileInfo(thePrefs.cumulativeStatsBackupPath()).absolutePath());
         theApp.clientCensus = m_clientCensus.get();
     }
+    if (!theApp.routeCensus) {
+        m_routeCensus = std::make_unique<RouteCensus>(
+            QFileInfo(thePrefs.cumulativeStatsBackupPath()).absolutePath());
+        theApp.routeCensus = m_routeCensus.get();
+    }
 
     // Anti-leecher rules (eMule Xtreme DLP); loaded even when off so the switch needs no restart
     if (!theApp.dlp) {
@@ -1145,6 +1161,11 @@ void CoreSession::shutdownClientInfra()
         m_clientCensus->save();
         theApp.clientCensus = nullptr;
         m_clientCensus.reset();
+    }
+    if (m_routeCensus) {
+        m_routeCensus->save();
+        theApp.routeCensus = nullptr;
+        m_routeCensus.reset();
     }
 
     // After the client list: no client may ask the rules any more
@@ -1339,10 +1360,8 @@ void CoreSession::initClientUDP()
                 return;
             auto* sender = theApp.downloadQueue->downloadClientByIP_UDP(
                 senderEP.address(), senderEP.port(), true);
-            if (sender && sender->udpPacketPending()) {
-                sender->setRemoteQueueFull(true);
-                sender->udpReaskACK(0);
-            }
+            if (sender && sender->udpPacketPending())
+                sender->udpReaskQueueFull();
         });
 
     // OP_REASKCALLBACKUDP — firewalled client asks us to relay reask to our buddy.
@@ -2412,7 +2431,10 @@ bool CoreSession::ensureDataDirectories(const QString& incomingDir, const QStrin
     QStringList dirs = tempDirs;
     dirs.prepend(incomingDir);
     for (const QString& dir : std::as_const(dirs)) {
-        if (dir.isEmpty() || QDir().mkpath(dir))
+        if (dir.isEmpty())
+            continue;
+        // unplugged: mkpath would make a stand-in on the boot disk that hides the mount
+        if (!volumeMissing(dir) && QDir().mkpath(dir))
             continue;
         logWarning(QStringLiteral("Cannot create directory %1").arg(dir));
         ok = false;
@@ -2720,22 +2742,9 @@ void CoreSession::loadStep()
             shared->setPollMinutes(thePrefs.sharedDirsPollMinutes());
             shared->setWatchingEnabled(thePrefs.watchSharedDirs());
         }
-        // Existing .part files from the configured temp directories, listed and read off-thread
-        m_partMetsListed = false;
-        diskPool().start([self = QPointer<CoreSession>(this), dirs = thePrefs.tempDirs()] {
-            auto mets = std::make_shared<std::vector<PartMetPreload>>();   // the post takes copyable functions
-            for (const QString& path : DownloadQueue::partMetFiles(dirs))
-                mets->push_back(PartMetPreload::read(path));
-            postToMainThread([self, mets] {
-                if (!self)
-                    return;
-                self->m_pendingPartMets = std::move(*mets);
-                self->m_nextPartMet = 0;
-                self->m_partMetsListed = true;
-                if (std::exchange(self->m_partMetsAwaited, false))
-                    self->loadStep();   // it stopped to wait for us
-            });
-        });
+        // Existing .part files from the configured temp directories, listed and read off-thread.
+        // One job per dir: a slow one (network mount, disk asleep) must not hold the start
+        listPartMetDirs();
         m_loadStage = LoadStage::PartFiles;
         break;
 
@@ -2789,6 +2798,71 @@ void CoreSession::loadStep()
         }
     }
     QTimer::singleShot(0, this, &CoreSession::loadStep);
+}
+
+void CoreSession::listPartMetDirs()
+{
+    m_partMetsListed = false;
+    m_pendingPartMets.clear();
+    m_nextPartMet = 0;
+    m_partMetDirsPending.clear();
+    for (const QString& dir : thePrefs.tempDirs())
+        if (!m_partMetDirsPending.contains(dir))
+            m_partMetDirsPending << dir;
+    if (m_partMetDirsPending.isEmpty()) {
+        m_partMetsListed = true;
+        return;
+    }
+    QElapsedTimer started;
+    started.start();
+    for (const QString& dir : std::as_const(m_partMetDirsPending)) {
+        diskPool().start([self = QPointer<CoreSession>(this), dir, started] {
+            auto mets = std::make_shared<std::vector<PartMetPreload>>();   // the post takes copyable functions
+            for (const QString& path : DownloadQueue::partMetFiles({dir})) {
+                if (shuttingDown())
+                    return;   // a partial list would load as the whole one
+                mets->push_back(PartMetPreload::read(path));
+            }
+            postToMainThread([self, dir, started, mets] {
+                if (self)
+                    self->partMetDirListed(dir, std::move(*mets), started.elapsed());
+            });
+        });
+    }
+    // Go on without the dirs still listing then: they are taken up when they answer
+    QTimer::singleShot(kSlowTempDirMs, this, [this] {
+        if (m_partMetsListed)
+            return;
+        logInfo(QStringLiteral("Temp folder slow to answer, start goes on without it: %1")
+                    .arg(m_partMetDirsPending.join(QStringLiteral(", "))));
+        m_partMetsListed = true;
+        if (std::exchange(m_partMetsAwaited, false))
+            loadStep();
+    });
+}
+
+void CoreSession::partMetDirListed(const QString& dir, std::vector<PartMetPreload> mets, qint64 tookMs)
+{
+    m_partMetDirsPending.removeOne(dir);
+    if (!m_partMetsListed) {
+        // in time: loaded with the others in loadStep()
+        std::ranges::move(mets, std::back_inserter(m_pendingPartMets));
+        if (m_partMetDirsPending.isEmpty()) {
+            m_partMetsListed = true;
+            if (std::exchange(m_partMetsAwaited, false))
+                loadStep();
+        }
+        return;
+    }
+    // late: start went on without it
+    if (m_loadStage == LoadStage::PartFiles) {
+        std::ranges::move(mets, std::back_inserter(m_pendingPartMets));   // loadStep() still slicing
+        logInfo(QStringLiteral("Temp folder answered after %1 s: %2").arg(tookMs / 1000).arg(dir));
+        return;
+    }
+    const int added = m_downloadQueue ? m_downloadQueue->takeUpPartMets(mets) : 0;
+    logInfo(QStringLiteral("Temp folder answered after %1 s: %2 — %3 eD2K download(s) taken up")
+                .arg(tookMs / 1000).arg(dir).arg(added));
 }
 
 void CoreSession::finishStart()

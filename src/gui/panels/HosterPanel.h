@@ -149,6 +149,10 @@ private:
     void renumber();
     void showContextMenu(const QPoint& pos);
     void act(const QString& op);
+    /// HosterAction ops with a value (Priority, "Find links on ed3k") for @p packages and @p items
+    /// (one request each).
+    void sendValue(const QList<qint64>& packages, const QString& packageOp, const QList<qint64>& items,
+                   const QString& itemOp, int value);
     void onPuzzle(const Ipc::IpcMessage& msg);
     /// PushHosterAccount: error "code" opens the login's confirmation code window, a result closes it
     void onAccountChecked(const Ipc::IpcMessage& msg);
@@ -185,6 +189,10 @@ private:
     void moveToFolder();
     /// Pasted links: added, or into the Link Grabber with "open all links" there.
     void pasteLinks(const QStringList& links);
+    /// "Find links on ed3k" as the core has it, in both tabs.
+    void showFindOnEd3k(bool on);
+    /// The user switched it: to the core.
+    void sendFindOnEd3k(bool on);
     /// Shows or hides the Link Grabber tab.
     void setGrabberOn(bool on);
     /// Shows only the rows of filter @p filter (persisted in UiState).
@@ -232,6 +240,9 @@ private:
     QAction* m_addAction = nullptr;
     QList<QPointer<HosterPuzzleDialog>> m_puzzleDialogs;   ///< open ones, for "Skip hoster"
     bool m_enabled = false;
+    bool m_loadingItems = false;   ///< the core still reads unfinished items from its temp dirs
+    bool m_loadingAll = false;     ///< ... and any package may get some (not known whose they are)
+    QSet<qint64> m_loadingPackages;   ///< ... else these packages only
     QMap<qint64, QTreeWidgetItem*> m_rows;
     QMap<qint64, QTreeWidgetItem*> m_packages;   ///< package id -> its row
     QMap<qint64, QCborMap> m_items;
@@ -240,6 +251,8 @@ private:
     QSet<qint64> m_cnlTokens;   ///< Click'n'Load posts of this GUI the core reads
     QSet<qint64> m_grabTokens;  ///< copied links of this GUI the core crawls (GrabLinks ask)
     QTabWidget* m_tabs = nullptr;
+    QCheckBox* m_findCheck = nullptr;   ///< "Find links on ed3k", one switch with the Link Grabber's
+    bool m_findOnEd3k = true;           ///< the core's ed3kHosterFindOnEd3k
     LinkGrabberPanel* m_grabber = nullptr;
     HosterUploadsPanel* m_uploads = nullptr;   ///< builds with hoster uploads only
     bool m_grabberOn = false;

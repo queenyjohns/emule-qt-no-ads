@@ -15,6 +15,7 @@
 #include "controls/LogTextView.h"
 #include "controls/NoNeighbourSelect.h"
 #include "utils/Appearance.h"
+#include "utils/AsyncMessageBox.h"
 #include "utils/ChatEditDialogs.h"
 #include "dialogs/AddFriendDialog.h"
 #include "utils/StringUtils.h"
@@ -534,7 +535,7 @@ void MessagesPanel::setupUi()
     auto* removeAction = showListKey(m_contextMenu->addAction(skinIcon(QStringLiteral(":/icons/UserDelete.ico")), tr("Remove")), ListKey::Remove);
     connect(removeAction, &QAction::triggered, this, &MessagesPanel::removeSelectedFriend);
 
-    auto* sendMsgAction = m_contextMenu->addAction(skinIcon(QStringLiteral(":/icons/UserMessage.ico")), tr("Send Message"));
+    auto* sendMsgAction = m_contextMenu->addAction(skinIcon(QStringLiteral(":/icons/UserMessage.ico")), tr("Send &Message"));
     connect(sendMsgAction, &QAction::triggered, this, [this]() {
         if (const FriendRow* row = m_friendModel->rowAt(m_friendListView->currentIndex().row()))
             startSession(row->hash, row->network == FriendNetwork::Ed3k && row->name.isEmpty()
@@ -542,7 +543,7 @@ void MessagesPanel::setupUi()
                                         : row->name);
     });
 
-    auto* viewSharedAction = m_contextMenu->addAction(skinIcon(QStringLiteral(":/icons/SharedFilesList.ico")), tr("View Shared Files"));
+    auto* viewSharedAction = m_contextMenu->addAction(skinIcon(QStringLiteral(":/icons/SharedFilesList.ico")), tr("&View Shared Files"));
     connect(viewSharedAction, &QAction::triggered, this, [this]() {
         if (!IpcFeedback::requireConnection(m_ipc, tr("cannot view shared files.")))
             return;
@@ -705,6 +706,7 @@ void MessagesPanel::updateInfoSection(int row)
             }
             const QString ident = d.value(QStringLiteral("identification")).toString();
             self->m_infoIdent->setText(ident == QLatin1String("ok") ? tr("Successful")
+                                       : ident == QLatin1String("pending") ? tr("Pending")
                                        : ident == QLatin1String("failed") ? tr("Invalid")
                                        : tr("Not supported or disabled"));
             self->m_infoUploaded->setText(formatByteSize(
@@ -1420,7 +1422,7 @@ void MessagesPanel::copyMyEd3kLink()
         if (!self)
             return;
         if (resp.type() == IpcMsgType::Error || !resp.fieldBool(0)) {
-            QMessageBox::warning(self, tr("ed3k"), tr("The ed3k node is not running."));
+            AsyncMessageBox::warning(self, tr("ed3k"), tr("The ed3k node is not running."));
             return;
         }
         QApplication::clipboard()->setText(resp.fieldString(1));

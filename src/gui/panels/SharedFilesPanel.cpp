@@ -540,7 +540,7 @@ void SharedFilesPanel::onFileContextMenu(const QPoint& pos)
     // the daemon's host and travels over the web server, so this stays available there
     // as long as the stream token has arrived.
     {
-        auto* act = showListKey(m_contextMenu->addAction(menuIcon("FileOpen.ico"), tr("Open File"), this,
+        auto* act = showListKey(m_contextMenu->addAction(menuIcon("FileOpen.ico"), tr("&Open File"), this,
                                              [this, hashes]() { openSharedFile(hashes.value(0)); }), ListKey::Activate);
         const bool canOpen = singleSel && single && !single->isPartFile
                              && (localConn || !m_streamToken.isEmpty());
@@ -776,14 +776,14 @@ void SharedFilesPanel::onFileContextMenu(const QPoint& pos)
 
     // Details... / Comments... — several files open one combined sheet, as in MFC
     {
-        auto* act = showListKey(m_contextMenu->addAction(menuIcon("FileInfo.ico"), tr("Details..."), this,
+        auto* act = showListKey(m_contextMenu->addAction(menuIcon("FileInfo.ico"), tr("&Details..."), this,
                                              [this, hashes]() {
             fetchAndShowSharedFileDetails(hashes, FileDetailDialog::General);
         }), ListKey::Details);
         act->setEnabled(hasSel);
     }
     {
-        auto* act = m_contextMenu->addAction(menuIcon("FileComments.ico"), tr("Comments..."), this,
+        auto* act = m_contextMenu->addAction(menuIcon("FileComments.ico"), tr("Comm&ents..."), this,
                                              [this, hashes]() {
             fetchAndShowSharedFileDetails(hashes, FileDetailDialog::Comments);
         });
@@ -793,7 +793,7 @@ void SharedFilesPanel::onFileContextMenu(const QPoint& pos)
     // MFC shows one of the two, picked by the hidden ShowCopyEd2kLinkCmd INI key
     // (SharedFilesCtrl.cpp:1332-1335); both here (issue #42)
     {
-        auto* act = showListKey(m_contextMenu->addAction(menuIcon("eD2kLink.ico"), tr("Copy eD2K Links"), this,
+        auto* act = showListKey(m_contextMenu->addAction(menuIcon("eD2kLink.ico"), tr("Copy eD2K &Links"), this,
                                              [this, hashes]() { copyEd2kLinks(hashes); }), ListKey::Copy);
         act->setEnabled(hasSel);
         act->setProperty("ed2kOnly", true);
@@ -876,7 +876,7 @@ void SharedFilesPanel::onFileContextMenu(const QPoint& pos)
     // Web Services submenu — the macros describe one file (MFC greys it for a multi-selection).
     // Advanced mode only.
     if (thePrefs.showExtControls()) {
-        auto* webMenu = m_contextMenu->addMenu(menuIcon("Web.ico"), tr("Web Services"));
+        auto* webMenu = m_contextMenu->addMenu(menuIcon("Web.ico"), tr("&Web Services"));
         if (single) {
             // ed3k-only: no eD2K hash, #hashid entries left out
             WebServices::instance().populateFileMenu(webMenu, single->ed3kOnly ? QString() : single->hash,
@@ -1224,7 +1224,7 @@ QWidget* SharedFilesPanel::createTopSection()
                             header->visualIndex(SharedFilesModel::ColCompleteSources));
     }
     // File Name, Size, Type, Priority, Requests, Transferred, Shared Parts, Complete
-    // Sources, Shared eD2K|Kad, Folder, File ID, Accepted Requests, Artist, Album,
+    // Sources, Shared eD2K|Kad|ed3k, Folder, File ID, Accepted Requests, Artist, Album,
     // Title, Length, Bitrate, Codec, Ratio, Session Ratio, Last Request. Hidden by default as in MFC.
     fileView->bindColumns(QStringLiteral("sharedfiles"),
         // + ed3k Key (batch 15, shown by default: hops.md §1 MUST)
@@ -1264,7 +1264,7 @@ QWidget* SharedFilesPanel::createTopSection()
         m_proxy->setAltSort(SharedFilesModel::ColSharedNetworks, kad);
     });
 
-    // The cell text of one column; Shared parts and Shared eD2K|Kad have none
+    // The cell text of one column; Shared parts and Shared eD2K|Kad|ed3k have none
     // (MFC SharedFilesWnd.cpp:95-98)
     m_filterEdit->setIgnoredColumns({SharedFilesModel::ColSharedParts,
                                      SharedFilesModel::ColSharedNetworks});
@@ -1580,6 +1580,7 @@ SharedFileRow sharedRowFromCbor(const QCborMap& m)
     row.codec             = m.value(QStringLiteral("codec")).toString();
     row.publishedED2K     = m.value(QStringLiteral("publishedED2K")).toBool();
     row.kadPublished      = m.value(QStringLiteral("kadPublished")).toBool();
+    row.ed3kPublished     = m.value(QStringLiteral("ed3kPublished")).toBool();
     row.ed3kKey           = m.value(QStringLiteral("ed3kKey")).toString();   // batch 15
     row.path              = m.value(QStringLiteral("path")).toString();
     row.filePath          = m.value(QStringLiteral("filePath")).toString();
@@ -2346,10 +2347,15 @@ QStringList SharedFilesPanel::selectedHashes() const
 
     QStringList hashes;
     hashes.reserve(rows.size());
+    // was: hashes.contains(hash): Select All on 44000 files froze the GUI (report 100)
+    QSet<QString> seen;
+    seen.reserve(rows.size());
     for (const QModelIndex& proxyIdx : rows) {
         const QString hash = m_model->hashAt(m_proxy->mapToSource(proxyIdx).row());
-        if (!hash.isEmpty() && !hashes.contains(hash))
+        if (!hash.isEmpty() && !seen.contains(hash)) {
+            seen.insert(hash);
             hashes.append(hash);
+        }
     }
     return hashes;
 }
@@ -3154,13 +3160,13 @@ void SharedFilesPanel::showSharedDirMenu(QTreeWidgetItem* item, const QPoint& gl
     }
 
     menu.addSeparator();
-    menu.addAction(menuIcon("FileInfo.ico"), tr("Details..."), this, [this, hashes] {
+    menu.addAction(menuIcon("FileInfo.ico"), tr("&Details..."), this, [this, hashes] {
         fetchAndShowSharedFileDetails(hashes, FileDetailDialog::General);
     })->setEnabled(connected && state.details);
-    menu.addAction(menuIcon("FileComments.ico"), tr("Comments..."), this, [this, hashes] {
+    menu.addAction(menuIcon("FileComments.ico"), tr("Comm&ents..."), this, [this, hashes] {
         fetchAndShowSharedFileDetails(hashes, FileDetailDialog::Comments);
     })->setEnabled(connected && state.comment);
-    menu.addAction(menuIcon("eD2kLink.ico"), tr("Copy eD2K Links"), this, [this, hashes] {
+    menu.addAction(menuIcon("eD2kLink.ico"), tr("Copy eD2K &Links"), this, [this, hashes] {
         copyEd2kLinks(hashes);
     })->setEnabled(connected && state.link);
     menu.addAction(menuIcon("eD2kLink.ico"), tr("eD2K Links..."), this, [this, hashes] {

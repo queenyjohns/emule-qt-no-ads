@@ -500,14 +500,14 @@ struct Preferences::Data {
     int hashingDiskLoad = 80;        // % of the time hashing may keep a disk busy (10-100, 100 = no limit)
     int extractMetaData = 1;         // 0=never, 1=MediaInfo library
     uint32 queueSize = 5000;         // Upload queue size (2000-50000)
-    uint32 uploadSlotTargetRate = 0; // KiB/s per upload slot (12+, slider 12-256/512), 0 = automatic
+    uint32 uploadSlotTargetRate = 0; // KiB/s per upload slot (12+, slider 12-384/1024), 0 = automatic
     uint32 powerShareMode = 0;        // PowerShareMode of files without their own: off
     uint32 powerShareOnSources = 2;   // automatic: on at this many complete sources or fewer
     uint32 powerShareOffSources = 5;  // automatic: off at this many or more
     uint32 powerShareStopCopies = 3;  // automatic: off after this many copies uploaded, 0 = never
     QString powerShareKeywords;       // automatic: only files with one of these in the name
     uint32 powerShareSlotPercent = 75; // most upload slots PowerShare takes while others wait
-    bool uploadUnderfillSlots = false; // open extra slots (up to 2x) while the upload limit is not reached
+    bool uploadUnderfillSlots = false; // open extra slots (up to 2x) while the upload limit is not reached; off on purpose
 
     // Upload SpeedSense (USS)
     bool dynUpEnabled = false;
@@ -628,6 +628,7 @@ struct Preferences::Data {
     IndexerCounters cumIndexer;
     KadCounters cumKad;
     NattCounters cumNatt;
+    Ed2kRouteCounters cumEd2kRoute;
     BtCounters cumBt;
     HosterCounters cumHoster;
     Ed3kCounters cumEd3k;
@@ -829,6 +830,7 @@ struct Preferences::Data {
     bool minimizeToTray = true;
     bool showTrayIcon = true;               // off = no tray icon, tray options inert
     bool closeToTray = false;               // close button hides to tray (qBittorrent); MFC quits
+    bool xmasIcons = true;                  // YAML only, see xmasIcons()
     bool transferDoubleClick = true;
     bool showDwlPercentage = false;
     int downloadBarMode = 0;                // DownloadBarMode, 0 = MFC
@@ -976,6 +978,7 @@ struct Preferences::Data {
     uint32 btMaxDownloadKb = 0;        // 0 = unlimited
     uint32 btMaxUploadKb = 0;
     bool btDht = true;
+    int btDhtNodesMaxAgeDays = 30;     // yaml only
     bool btLsd = true;
     bool btLsdWhenBound = false;       // LSD binds 0.0.0.0:6771 even with an interface selected
     bool btPex = true;
@@ -2135,6 +2138,8 @@ KadCounters Preferences::cumKad() const { return get(&Data::cumKad); }
 void Preferences::setCumKad(const KadCounters& val) { set(&Data::cumKad, val); }
 NattCounters Preferences::cumNatt() const { return get(&Data::cumNatt); }
 void Preferences::setCumNatt(const NattCounters& val) { set(&Data::cumNatt, val); }
+Ed2kRouteCounters Preferences::cumEd2kRoute() const { return get(&Data::cumEd2kRoute); }
+void Preferences::setCumEd2kRoute(const Ed2kRouteCounters& val) { set(&Data::cumEd2kRoute, val); }
 BtCounters Preferences::cumBt() const { return get(&Data::cumBt); }
 void Preferences::setCumBt(const BtCounters& val) { set(&Data::cumBt, val); }
 HosterCounters Preferences::cumHoster() const { return get(&Data::cumHoster); }
@@ -2279,6 +2284,7 @@ void Preferences::forEachCumulativeStat(D& d, F&& f)
     f("cumIndexer", d.cumIndexer);
     f("cumKad", d.cumKad);
     f("cumNatt", d.cumNatt);
+    f("cumEd2kRoute", d.cumEd2kRoute);
     f("cumBt", d.cumBt);
     f("cumHoster", d.cumHoster);
     f("cumEd3k", d.cumEd3k);
@@ -2875,6 +2881,7 @@ bool Preferences::btMetaSelectedFileOnly() const { return get(&Data::btMetaSelec
 void Preferences::setBtMetaSelectedFileOnly(bool val) { set(&Data::btMetaSelectedFileOnly, val); }
 bool Preferences::btDht() const { return get(&Data::btDht); }
 void Preferences::setBtDht(bool val) { set(&Data::btDht, val); }
+int Preferences::btDhtNodesMaxAgeDays() const { return get(&Data::btDhtNodesMaxAgeDays); }
 
 bool Preferences::btLsd() const { return get(&Data::btLsd); }
 void Preferences::setBtLsd(bool val) { set(&Data::btLsd, val); }
@@ -3323,6 +3330,43 @@ void Preferences::setEd3kSitePort(uint16 val) { set(&Data::ed3kSitePort, val); }
 Ed3kCreditPrefs Preferences::ed3kCredit() const { return get(&Data::ed3kCredit); }
 void Preferences::setEd3kCredit(const Ed3kCreditPrefs& val) { set(&Data::ed3kCredit, val); }
 
+std::vector<Ed3kLedgerMove>& Ed3kCreditPrefs::ledgerMoves()
+{
+    // printed by `ed3k-chainctl migrate prepare`; an entry stays for good: old configs name its `from`
+    static std::vector<Ed3kLedgerMove> moves{
+        // the public ledger did not move so far (dev/ed3k-chainctl/docs/migration.md)
+        // test network (Fuji), 2026-12-22
+        {4672, QStringLiteral("0x8E973663b9547a2dBB6d05Aa194106C848f08847"), QStringLiteral("0x2fc27f69e4f7d270ed96e6aEF5B9A7527A47a032"), 1797939606, 1797941406},
+    };
+    return moves;
+}
+
+const Ed3kLedgerMove* Ed3kCreditPrefs::dueMove(qint64 now) const
+{
+    const auto& moves = ledgerMoves();
+    const auto it = std::ranges::find_if(moves, [&](const Ed3kLedgerMove& m) {
+        return m.chainId == chainId && m.switchAt <= now && contract.compare(m.from, Qt::CaseInsensitive) == 0;
+    });
+    return it == moves.end() ? nullptr : &*it;
+}
+
+bool Ed3kCreditPrefs::isPublicLedger() const
+{
+    if (chainId != kPublicChainId)
+        return false;
+    QString known = kPublicContract;
+    if (contract.compare(known, Qt::CaseInsensitive) == 0)
+        return true;
+    // oldest first: one pass follows a chain of moves
+    for (const Ed3kLedgerMove& m : ledgerMoves())
+        if (m.chainId == chainId && (known.compare(m.from, Qt::CaseInsensitive) == 0 || known.compare(m.to, Qt::CaseInsensitive) == 0)) {
+            if (contract.compare(m.from, Qt::CaseInsensitive) == 0 || contract.compare(m.to, Qt::CaseInsensitive) == 0)
+                return true;
+            known = m.to;
+        }
+    return false;
+}
+
 bool Preferences::applyEd3kCreditKey(Ed3kCreditPrefs& c, const QString& key, const QCborValue& val)
 {
     // a u64 as a number or a decimal string; anything else keeps the value
@@ -3643,6 +3687,10 @@ bool Preferences::applyEd3kHosterKey(Ed3kHosterPrefs& h, const QString& key, con
         h.maxStreams = static_cast<uint32>(std::clamp<qint64>(val.toInteger(h.maxStreams), 1, 16));
     else if (key == QLatin1StringView("ed3kHosterMaxPerHoster"))
         h.maxPerHoster = static_cast<uint32>(std::clamp<qint64>(val.toInteger(h.maxPerHoster), 0, 16));
+    else if (key == QLatin1StringView("ed3kHosterDownloadMaxRate"))
+        h.downMaxRate = static_cast<int>(std::clamp<qint64>(val.toInteger(h.downMaxRate), 0, 1 << 22));
+    else if (key == QLatin1StringView("ed3kHosterDownloadRateShare"))
+        h.downRateShare = static_cast<int>(std::clamp<qint64>(val.toInteger(h.downRateShare), 1, 99));
     else if (key == QLatin1StringView("ed3kHosterPuzzles"))
         h.askPuzzles = val.toBool(h.askPuzzles);
     else if (key == QLatin1StringView("ed3kHosterGenericHttp"))
@@ -3653,6 +3701,8 @@ bool Preferences::applyEd3kHosterKey(Ed3kHosterPrefs& h, const QString& key, con
         h.publishLinks = val.toBool(h.publishLinks);
     else if (key == QLatin1StringView("ed3kHosterFromPeers"))
         h.fromPeers = val.toBool(h.fromPeers);
+    else if (key == QLatin1StringView("ed3kHosterFindOnEd3k"))
+        h.findOnEd3k = val.toBool(h.findOnEd3k);
     else if (key == QLatin1StringView("ed3kHosterCheckSearchLinks"))
         h.checkSearchLinks = val.toBool(h.checkSearchLinks);
     else if (key == QLatin1StringView("ed3kHosterExtract"))
@@ -3661,6 +3711,8 @@ bool Preferences::applyEd3kHosterKey(Ed3kHosterPrefs& h, const QString& key, con
         h.shareFiles = val.toBool(h.shareFiles);
     else if (key == QLatin1StringView("ed3kHosterDeleteArchives"))
         h.deleteArchives = val.toBool(h.deleteArchives);
+    else if (key == QLatin1StringView("ed3kHosterKeepWritesAtStop"))
+        h.keepWritesAtStop = val.toBool(h.keepWritesAtStop);
     else if (key == QLatin1StringView("ed3kHosterClipboard"))
         h.clipboard = val.toBool(h.clipboard);
     else if (key == QLatin1StringView("ed3kHosterLinkGrabber"))
@@ -4834,6 +4886,10 @@ bool Preferences::closeToTray() const { return get(&Data::closeToTray); }
 
 void Preferences::setCloseToTray(bool val) { set(&Data::closeToTray, val); }
 
+bool Preferences::xmasIcons() const { return get(&Data::xmasIcons); }
+
+void Preferences::setXmasIcons(bool val) { set(&Data::xmasIcons, val); }
+
 bool Preferences::transferDoubleClick() const { return get(&Data::transferDoubleClick); }
 
 void Preferences::setTransferDoubleClick(bool val) { set(&Data::transferDoubleClick, val); }
@@ -5417,15 +5473,19 @@ QCborMap Preferences::toIpcMap() const
         prefs.insert(QStringLiteral("ed3kHosterAutoJava"), h.autoJava);
         prefs.insert(QStringLiteral("ed3kHosterMaxStreams"), static_cast<qint64>(h.maxStreams));
         prefs.insert(QStringLiteral("ed3kHosterMaxPerHoster"), static_cast<qint64>(h.maxPerHoster));
+        prefs.insert(QStringLiteral("ed3kHosterDownloadMaxRate"), static_cast<qint64>(h.downMaxRate));
+        prefs.insert(QStringLiteral("ed3kHosterDownloadRateShare"), static_cast<qint64>(h.downRateShare));
         prefs.insert(QStringLiteral("ed3kHosterPuzzles"), h.askPuzzles);
         prefs.insert(QStringLiteral("ed3kHosterGenericHttp"), h.genericHttp);
         prefs.insert(QStringLiteral("ed3kHosterDirect"), h.direct);
         prefs.insert(QStringLiteral("ed3kHosterPublishLinks"), h.publishLinks);
         prefs.insert(QStringLiteral("ed3kHosterFromPeers"), h.fromPeers);
+        prefs.insert(QStringLiteral("ed3kHosterFindOnEd3k"), h.findOnEd3k);
         prefs.insert(QStringLiteral("ed3kHosterCheckSearchLinks"), h.checkSearchLinks);
         prefs.insert(QStringLiteral("ed3kHosterExtract"), h.extract);
         prefs.insert(QStringLiteral("ed3kHosterShareFiles"), h.shareFiles);
         prefs.insert(QStringLiteral("ed3kHosterDeleteArchives"), h.deleteArchives);
+        prefs.insert(QStringLiteral("ed3kHosterKeepWritesAtStop"), h.keepWritesAtStop);
         prefs.insert(QStringLiteral("ed3kHosterClipboard"), h.clipboard);
         prefs.insert(QStringLiteral("ed3kHosterLinkGrabber"), h.linkGrabber);
         prefs.insert(QStringLiteral("ed3kHosterGrabAll"), h.grabAll);
@@ -6847,6 +6907,7 @@ bool Preferences::load(const QString& filePath)
             m_data->cumIndexer = readStatValue(st["cumIndexer"], m_data->cumIndexer);
             m_data->cumKad = readStatValue(st["cumKad"], m_data->cumKad);
             m_data->cumNatt = readStatValue(st["cumNatt"], m_data->cumNatt);
+            m_data->cumEd2kRoute = readStatValue(st["cumEd2kRoute"], m_data->cumEd2kRoute);
             m_data->cumBt = readStatValue(st["cumBt"], m_data->cumBt);
             m_data->cumHoster = readStatValue(st["cumHoster"], m_data->cumHoster);
             m_data->cumEd3k = readStatValue(st["cumEd3k"], m_data->cumEd3k);
@@ -7040,6 +7101,7 @@ bool Preferences::load(const QString& filePath)
             m_data->minimizeToTray = d["minimizeToTray"].as<bool>(m_data->minimizeToTray);
             m_data->showTrayIcon = d["showTrayIcon"].as<bool>(m_data->showTrayIcon);
             m_data->closeToTray = d["closeToTray"].as<bool>(m_data->closeToTray);
+            m_data->xmasIcons = d["xmasIcons"].as<bool>(m_data->xmasIcons);
             m_data->transferDoubleClick = d["transferDoubleClick"].as<bool>(m_data->transferDoubleClick);
             m_data->showDwlPercentage = d["showDwlPercentage"].as<bool>(m_data->showDwlPercentage);
             if (auto mode = d["downloadBarMode"])
@@ -7408,6 +7470,8 @@ bool Preferences::load(const QString& filePath)
             m_data->btMetaSelectedFileOnly =
                 bt["selectedFileOnly"].as<bool>(m_data->btMetaSelectedFileOnly);
             m_data->btDht = bt["dht"].as<bool>(m_data->btDht);
+            m_data->btDhtNodesMaxAgeDays = std::clamp(
+                bt["dhtNodesMaxAgeDays"].as<int>(m_data->btDhtNodesMaxAgeDays), 0, 3650);
             m_data->btLsd = bt["lsd"].as<bool>(m_data->btLsd);
             m_data->btLsdWhenBound = bt["lsdWhenBound"].as<bool>(m_data->btLsdWhenBound);
             m_data->btPex = bt["pex"].as<bool>(m_data->btPex);
@@ -7658,15 +7722,19 @@ bool Preferences::load(const QString& filePath)
                 h.autoJava = ho["autoJava"].as<bool>(h.autoJava);
                 h.maxStreams = std::clamp<uint32>(ho["maxStreams"].as<uint32>(h.maxStreams), 1, 16);
                 h.maxPerHoster = std::min<uint32>(ho["maxPerHoster"].as<uint32>(h.maxPerHoster), 16);
+                h.downMaxRate = std::clamp(ho["downloadMaxRate"].as<int>(h.downMaxRate), 0, 1 << 22);
+                h.downRateShare = std::clamp(ho["downloadRateShare"].as<int>(h.downRateShare), 1, 99);
                 h.askPuzzles = ho["puzzles"].as<bool>(h.askPuzzles);
                 h.genericHttp = ho["genericHttp"].as<bool>(h.genericHttp);
                 h.direct = ho["direct"].as<bool>(h.direct);
                 h.publishLinks = ho["publishLinks"].as<bool>(h.publishLinks);
                 h.fromPeers = ho["fromPeers"].as<bool>(h.fromPeers);
+                h.findOnEd3k = ho["findOnEd3k"].as<bool>(h.findOnEd3k);
                 h.checkSearchLinks = ho["checkSearchLinks"].as<bool>(h.checkSearchLinks);
                 h.extract = ho["extract"].as<bool>(h.extract);
                 h.shareFiles = ho["shareFiles"].as<bool>(h.shareFiles);
                 h.deleteArchives = ho["deleteArchives"].as<bool>(h.deleteArchives);
+                h.keepWritesAtStop = ho["keepWritesAtStop"].as<bool>(h.keepWritesAtStop);
                 h.clipboard = ho["clipboard"].as<bool>(h.clipboard);
                 h.linkGrabber = ho["linkGrabber"].as<bool>(h.linkGrabber);
                 h.grabAll = ho["grabAll"].as<bool>(h.grabAll);
@@ -8739,6 +8807,8 @@ QByteArray Preferences::encode(const QString& filePath) const
     emitStatValue(out, m_data->cumKad);
     out << YAML::Key << "cumNatt" << YAML::Value;
     emitStatValue(out, m_data->cumNatt);
+    out << YAML::Key << "cumEd2kRoute" << YAML::Value;
+    emitStatValue(out, m_data->cumEd2kRoute);
     out << YAML::Key << "cumBt" << YAML::Value;
     emitStatValue(out, m_data->cumBt);
     out << YAML::Key << "cumHoster" << YAML::Value;
@@ -8919,6 +8989,7 @@ QByteArray Preferences::encode(const QString& filePath) const
     out << YAML::Key << "minimizeToTray" << YAML::Value << m_data->minimizeToTray;
     out << YAML::Key << "showTrayIcon" << YAML::Value << m_data->showTrayIcon;
     out << YAML::Key << "closeToTray" << YAML::Value << m_data->closeToTray;
+    out << YAML::Key << "xmasIcons" << YAML::Value << m_data->xmasIcons;
     out << YAML::Key << "transferDoubleClick" << YAML::Value << m_data->transferDoubleClick;
     out << YAML::Key << "showDwlPercentage" << YAML::Value << m_data->showDwlPercentage;
     out << YAML::Key << "downloadBarMode" << YAML::Value << m_data->downloadBarMode;
@@ -9202,6 +9273,7 @@ QByteArray Preferences::encode(const QString& filePath) const
     out << YAML::Key << "removeEmptiedTorrent" << YAML::Value << m_data->btRemoveEmptiedTorrent;
     out << YAML::Key << "selectedFileOnly" << YAML::Value << m_data->btMetaSelectedFileOnly;
     out << YAML::Key << "dht" << YAML::Value << m_data->btDht;
+    out << YAML::Key << "dhtNodesMaxAgeDays" << YAML::Value << m_data->btDhtNodesMaxAgeDays;
     out << YAML::Key << "lsd" << YAML::Value << m_data->btLsd;
     out << YAML::Key << "lsdWhenBound" << YAML::Value << m_data->btLsdWhenBound;
     out << YAML::Key << "pex" << YAML::Value << m_data->btPex;
@@ -9392,15 +9464,19 @@ QByteArray Preferences::encode(const QString& filePath) const
         out << YAML::Key << "autoJava" << YAML::Value << h.autoJava;
         out << YAML::Key << "maxStreams" << YAML::Value << h.maxStreams;
         out << YAML::Key << "maxPerHoster" << YAML::Value << h.maxPerHoster;
+        out << YAML::Key << "downloadMaxRate" << YAML::Value << h.downMaxRate;
+        out << YAML::Key << "downloadRateShare" << YAML::Value << h.downRateShare;
         out << YAML::Key << "puzzles" << YAML::Value << h.askPuzzles;
         out << YAML::Key << "genericHttp" << YAML::Value << h.genericHttp;
         out << YAML::Key << "direct" << YAML::Value << h.direct;
         out << YAML::Key << "publishLinks" << YAML::Value << h.publishLinks;
         out << YAML::Key << "fromPeers" << YAML::Value << h.fromPeers;
+        out << YAML::Key << "findOnEd3k" << YAML::Value << h.findOnEd3k;
         out << YAML::Key << "checkSearchLinks" << YAML::Value << h.checkSearchLinks;
         out << YAML::Key << "extract" << YAML::Value << h.extract;
         out << YAML::Key << "shareFiles" << YAML::Value << h.shareFiles;
         out << YAML::Key << "deleteArchives" << YAML::Value << h.deleteArchives;
+        out << YAML::Key << "keepWritesAtStop" << YAML::Value << h.keepWritesAtStop;
         out << YAML::Key << "clipboard" << YAML::Value << h.clipboard;
         out << YAML::Key << "linkGrabber" << YAML::Value << h.linkGrabber;
         out << YAML::Key << "grabAll" << YAML::Value << h.grabAll;
@@ -9785,6 +9861,7 @@ Preferences::sanitizeCategories(const QList<DownloadCategory>& cats, const QStri
             if (!isShareableDirectory(entry.incomingPath, configDir, incomingDir, tempDirs)) {
                 entry.incomingPath.clear();
             } else if (!QDir(entry.incomingPath).exists()
+                       && !volumeMissing(entry.incomingPath)   // unplugged: kept, not made
                        && !QDir().mkpath(entry.incomingPath)) {
                 logWarning(QStringLiteral(
                                "Category \"%1\": cannot use incoming directory %2 — "

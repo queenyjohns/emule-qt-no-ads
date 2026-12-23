@@ -8,6 +8,7 @@
 #include "client/UpDownClient.h"
 #include "media/FrameGrabThread.h"
 #include "client/ClientCensus.h"
+#include "stats/RouteCensus.h"
 #include "client/ClientCredits.h"
 #include "client/ClientList.h"
 #include "client/DeadSourceList.h"
@@ -419,6 +420,15 @@ bool UpDownClient::hasLowID() const
 bool UpDownClient::canDialIPv6() const
 {
     return m_openIPv6 && !m_userIPv6.isNull() && theApp.hasConfidentPublicIPv6();
+}
+
+void UpDownClient::noteHelloAddress(const Address& peer)
+{
+    if (peer.isIPv6())
+        m_helloIPv6 = peer;
+    else if (m_userAddress.isIPv4() && m_userAddress != peer)
+        m_helloIPv6 = Address();   // moved: a new lease often brings a new IPv6 prefix too
+    setUserAddress(peer);
 }
 
 DeadSourceKey UpDownClient::deadSourceKey() const
@@ -1488,7 +1498,7 @@ bool UpDownClient::processHelloTypePacket(SafeMemFile& data)
     if (m_socket) {
         const auto addr = m_socket->peerAddress();
         if (!addr.isNull())
-            setUserAddress(Address::fromQHostAddress(addr));
+            noteHelloAddress(Address::fromQHostAddress(addr));
     }
 
     // Learn the peer's server only when the user asked for it, and at low priority —
@@ -1596,6 +1606,9 @@ bool UpDownClient::processHelloTypePacket(SafeMemFile& data)
     // A hello on a TCP connection: the hash goes with a real address.
     if (theApp.clientCensus)
         theApp.clientCensus->noteSeen(m_userHash.data(), m_userAddress);
+    if (theApp.routeCensus)
+        theApp.routeCensus->note(isIPv6Connection() ? RouteCensus::Route::Ed2kIPv6 : RouteCensus::Route::Ed2kIPv4,
+                                 m_userHash.data());
 
     if (m_isHybrid)
         m_sharedDirectories = true;
@@ -3072,6 +3085,21 @@ bool UpDownClient::disconnected(const QString& reason, bool fromSocket)
         && !connectFailed && !proxyFailed && !m_incomingConnection
         && m_infoPacketsReceived == InfoPacketState::None
         && !m_supportsCryptLayer && hasValidHash() && thePrefs.cryptLayerSupported();
+    // Kad callback dialled plain, its 0xAD came while the dial ran: the peer took the TCP
+    // dial and closed the plain hello
+    if (const auto crypt = std::exchange(m_callbackCryptRetry, nullptr);
+        crypt && m_dialedPlain && !connectFailed && !proxyFailed && !m_incomingConnection
+        && m_infoPacketsReceived == InfoPacketState::None && theApp.clientList) {
+        // Queued, and by address: the socket is still being torn down, this client may be reaped
+        QTimer::singleShot(0, theApp.clientList,
+                           [target = m_connectAddress, port = m_userPort, fields = *crypt] {
+            if (!theApp.clientList || vetKadCallbackTarget(target.toUint32(), port).isNull())
+                return;
+            kad::logKad(QStringLiteral("Kad: %1:%2 closed our plain dial, dialling again with its hash")
+                            .arg(target.toString(), argStr(port)));
+            dialKadCallbackRequester(target, port, &fields, true);
+        });
+    }
     m_dialedPlain = false;
 
     // The preview we were waiting for is not coming.
@@ -3178,6 +3206,7 @@ bool UpDownClient::disconnected(const QString& reason, bool fromSocket)
             logDebug([&]() -> QString { return QStringLiteral("IPv6 dial to LowID source %1 failed, trying its LowID route")
                          .arg(dbgGetClientInfo()); });
             m_openIPv6 = false;
+            m_helloIPv6 = Address();   // no UDP re-ask there either
             // Back to the IPv4 endpoint a Kad source came with (NAT-T needs it); null
             // for the others, as before
             m_connectAddress = std::exchange(m_ipv4BeforeIPv6Dial, Address());
@@ -7119,9 +7148,16 @@ void UpDownClient::processKadCallbackCrypt(const Address& requester, const uint8
         }
         break;
     case cc::ReaskAction::DialAgain: {
-        const UpDownClient* answered = theApp.clientList->findByConnIP(requester.toNetworkUint32(), tcp);
-        if (answered && answered->socket() && answered->socket()->isConnected())
+        UpDownClient* answered = theApp.clientList->findByConnIP(requester.toNetworkUint32(), tcp);
+        if (answered && (answered->m_connectingState == ConnectingState::DirectTCP
+                         || (answered->socket() && answered->socket()->isConnected()))) {
+            // The plain dial still runs. One that requires obfuscation closes it: dial again then
+            if (answered->m_dialedPlain && answered->m_infoPacketsReceived == InfoPacketState::None
+                && (reask->fields.cryptOptions & CONNECT_OPT_CRYPT_REQUIRED)
+                && thePrefs.cryptLayerSupported())
+                answered->m_callbackCryptRetry = std::make_unique<cc::Fields>(reask->fields);
             break;
+        }
         if (const Address target = vetKadCallbackTarget(ip, tcp); !target.isNull()) {
             kad::logKad(QStringLiteral("Kad: 0xAD from %1, dialling its callback again with its hash").arg(who));
             dialKadCallbackRequester(target, tcp, &reask->fields, true);

@@ -11,6 +11,7 @@
 #include "prefs/Preferences.h"
 #include "queue/UsenetQueueItem.h"
 #include "utils/Log.h"
+#include "utils/PathUtils.h"
 
 #include <QDir>
 #include <QFile>
@@ -43,6 +44,64 @@ constexpr int kPar2MagicLen = 8;
     return f.read(kPar2MagicLen) == QByteArray(kPar2Magic, kPar2MagicLen);
 }
 
+/// The recovery set a par2 file belongs to, from its first readable packet: magic, length,
+/// MD5, set id. Empty when none is found.
+[[nodiscard]] QByteArray par2SetId(const QString& path)
+{
+    constexpr qsizetype kIdAt = 32;
+    constexpr qsizetype kIdLen = 16;
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        return {};
+    // damaged at its start: a later packet names it as well
+    const QByteArray head = f.read(256 * 1024);
+    const qsizetype at = head.indexOf(QByteArray(kPar2Magic, kPar2MagicLen));
+    return at < 0 || at + kIdAt + kIdLen > head.size() ? QByteArray() : head.mid(at + kIdAt, kIdLen);
+}
+
+/// One recovery set of the release.
+struct Par2Set {
+    QByteArray id;
+    QStringList files;
+    QString index;             ///< the file handed to par2
+    QSet<QString> covered;     ///< bare names of its recoverable files
+    qint64 bytes = 0;          ///< what they add up to
+};
+
+/// @p par2Files by set, the one that covers most first: it decides about the release.
+[[nodiscard]] QList<Par2Set> par2SetsOf(const QStringList& par2Files, const QString& dir)
+{
+    QList<Par2Set> sets;
+    QStringList unread;
+    for (const QString& path : par2Files) {
+        const QByteArray id = par2SetId(path);
+        if (id.isEmpty()) {
+            unread.append(path);
+            continue;
+        }
+        const auto it = std::ranges::find(sets, id, &Par2Set::id);
+        if (it != sets.end())
+            it->files.append(path);
+        else
+            sets.append({id, {path}, {}, {}, 0});
+    }
+    if (sets.isEmpty() && !unread.isEmpty())
+        sets.append({{}, unread, {}, {}, 0});   // par2 says what is wrong with it
+    for (Par2Set& set : sets) {
+        set.index = Par2Verifier::chooseIndexFile(set.files);
+        if (sets.size() == 1)
+            break;
+        for (const Par2SetFile& f : Par2Verifier().listFiles(set.index, dir).files) {
+            if (!f.recoverable)
+                continue;
+            set.covered.insert(QFileInfo(f.fileName).fileName());
+            set.bytes += f.size;
+        }
+    }
+    std::ranges::stable_sort(sets, std::ranges::greater{}, &Par2Set::bytes);
+    return sets;
+}
+
 /// The par2 files of a release, by extension and then by content.
 ///
 /// The content check is not redundant. A post that obfuscates the .par2
@@ -73,21 +132,33 @@ constexpr int kPar2MagicLen = 8;
         return result;
 
     // libpar2 rejects an index not named *.par2 ("PAR2 error") and finds the
-    // volumes by "<base>.*.par2", so give the hidden ones names of that shape.
-    // ".volN+0" keeps chooseIndexFile() on the index.
+    // volumes by "<base>.*.par2", so give the hidden ones names of that shape, each
+    // set its own. ".volN+0" keeps chooseIndexFile() on the index.
     QDir d(dir);
-    QString base;
-    if (!result.isEmpty()) {
+    QHash<QByteArray, QStringList> named;
+    for (const QString& path : std::as_const(result))
+        named[par2SetId(path)].append(path);
+    QHash<QByteArray, QString> bases;
+    const auto baseOf = [&](const QString& path) {
+        const QByteArray id = par2SetId(path);
+        if (const auto known = bases.constFind(id); known != bases.cend())
+            return *known;
         static const QRegularExpression volTail(QStringLiteral("\\.vol\\d*[+-]\\d+$"),
                                                 QRegularExpression::CaseInsensitiveOption);
-        base = QFileInfo(Par2Verifier::chooseIndexFile(result)).completeBaseName();
-        base.remove(volTail);
-    } else {
-        base = QFileInfo(hidden.first()).fileName();
-    }
+        QString base;
+        if (const QStringList siblings = named.value(id); !siblings.isEmpty()) {
+            base = QFileInfo(Par2Verifier::chooseIndexFile(siblings)).completeBaseName();
+            base.remove(volTail);
+        } else {
+            base = QFileInfo(path).fileName();
+        }
+        bases.insert(id, base);
+        return base;
+    };
 
     int vol = 0;
     for (const QString& path : std::as_const(hidden)) {
+        const QString base = baseOf(path);
         QString target = d.filePath(base + QLatin1String(".par2"));
         while (QFile::exists(target))
             target = d.filePath(QStringLiteral("%1.vol%2+0.par2").arg(base).arg(vol++));
@@ -145,6 +216,36 @@ void removePar2Backups(const QStringList& backups)
     }
 }
 
+/// Whether @p path is @p good with damage: of blocks spread over both, both @p size long,
+/// most are the same. Blocks of one repeated byte (padding, a missing article) say nothing.
+[[nodiscard]] bool isDamagedCopy(const QString& path, const QString& good, qint64 size)
+{
+    constexpr qint64 kBlock = 4096;
+    constexpr qint64 kMaxBlocks = 64;
+    QFile a(path);
+    QFile b(good);
+    if (size <= 0 || !a.open(QIODevice::ReadOnly) || !b.open(QIODevice::ReadOnly))
+        return false;
+
+    const auto uniform = [](const QByteArray& d) { return d.isEmpty() || d.count(d.front()) == d.size(); };
+    const qint64 blocks = (size + kBlock - 1) / kBlock;
+    const qint64 samples = std::min(blocks, kMaxBlocks);
+    qint64 same = 0;
+    qint64 different = 0;
+    for (qint64 i = 0; i < samples; ++i) {
+        const qint64 at = i * blocks / samples * kBlock;
+        if (!a.seek(at) || !b.seek(at))
+            return false;
+        const QByteArray left = a.read(kBlock);
+        const QByteArray right = b.read(kBlock);
+        if (uniform(left) || uniform(right))
+            continue;
+        ++(left == right ? same : different);
+    }
+    // was: one equal block (a header) was enough, two mostly empty files counted as copies
+    return same > different && same >= std::min<qint64>(4, (samples + 1) / 2);
+}
+
 /// Delete copies of a covered file that are sitting under some other name.
 ///
 /// A repair does not overwrite what it repaired. When the damaged file carried
@@ -159,9 +260,10 @@ void removePar2Backups(const QStringList& backups)
 /// nowhere else. hash16k identifies an undamaged copy exactly; a damaged one
 /// cannot be hashed into place — the damage may be *inside* the identity window,
 /// which is the very reason it was never named — so a file of exactly a covered
-/// file's length, under a name the set does not use, while the properly named
-/// file is right there, counts too.
-void removeStaleCopiesOfCoveredFiles(const QString& par2Path, const QString& dir)
+/// file's length that holds mostly the same bytes counts too. The length alone
+/// says nothing: the volumes of a second archive in the release have it as well.
+/// @p keep: names other sets cover, the same bytes or not.
+void removeStaleCopiesOfCoveredFiles(const QString& par2Path, const QString& dir, const QSet<QString>& keep)
 {
     Par2Verifier verifier;
     const Par2FileList list = verifier.listFiles(par2Path, dir);
@@ -169,7 +271,7 @@ void removeStaleCopiesOfCoveredFiles(const QString& par2Path, const QString& dir
         return;
 
     QSet<QString> coveredNames;
-    QHash<qint64, QString> coveredBySize;
+    QMultiHash<qint64, QString> coveredBySize;
     Par2NameIndex names;
     names.setFiles(list.files);
 
@@ -184,8 +286,17 @@ void removeStaleCopiesOfCoveredFiles(const QString& par2Path, const QString& dir
     if (coveredNames.isEmpty())
         return;
 
+    // by identity, asked before a delete only: on macOS and Windows "Movie.rar" is the covered
+    // "movie.rar", and a name may come in another Unicode form.
+    // was: compared by name alone, the one good copy was deleted
+    const auto isNamedFile = [&dir](const QSet<QString>& wanted, const QFileInfo& fi) {
+        return std::ranges::any_of(wanted, [&](const QString& name) {
+            return sameOnDisk(fi.absoluteFilePath(), QDir(dir).filePath(name));
+        });
+    };
+
     for (const QFileInfo& fi : QDir(dir).entryInfoList(QDir::Files | QDir::NoDotAndDotDot)) {
-        if (coveredNames.contains(fi.fileName()))
+        if (coveredNames.contains(fi.fileName()) || keep.contains(fi.fileName()))
             continue;
         if (fi.suffix().compare(QLatin1String("par2"), Qt::CaseInsensitive) == 0)
             continue;
@@ -193,8 +304,14 @@ void removeStaleCopiesOfCoveredFiles(const QString& par2Path, const QString& dir
             continue;
 
         QString of = names.matchFile(fi.absoluteFilePath(), fi.size());
-        if (of.isEmpty())
-            of = coveredBySize.value(fi.size());
+        if (of.isEmpty()) {
+            for (const QString& bare : coveredBySize.values(fi.size())) {
+                if (isDamagedCopy(fi.absoluteFilePath(), QDir(dir).filePath(bare), fi.size())) {
+                    of = bare;
+                    break;
+                }
+            }
+        }
         if (of.isEmpty())
             continue;
 
@@ -202,6 +319,8 @@ void removeStaleCopiesOfCoveredFiles(const QString& par2Path, const QString& dir
         // file, merely misnamed, and deleting it would destroy the release.
         const QString good = QFileInfo(of).fileName();
         if (!QFileInfo::exists(QDir(dir).filePath(good)))
+            continue;
+        if (isNamedFile(coveredNames, fi) || isNamedFile(keep, fi))
             continue;
 
         if (QFile::remove(fi.absoluteFilePath())) {
@@ -337,6 +456,41 @@ QStringList orphanedSfvFiles(const QStringList& payload)
 
 } // namespace
 
+void settlePar2Backups(const Par2Result& run, const QString& dir)
+{
+    if (run.ok()) {
+        removePar2Backups(run.backupFiles);
+        return;
+    }
+    // was: deleted after a failed rename pass, which repairs as well
+    static const QRegularExpression tail(QStringLiteral("\\.\\d+$"));
+    for (const QString& backup : run.backupFiles) {
+        QString name = backup;
+        name.remove(tail);
+        if (name == backup || !QFile::exists(backup))
+            continue;
+        const bool good = std::ranges::any_of(run.files, [&](const Par2FileStatus& f) {
+            return f.complete && sameOnDisk(name, QDir(dir).filePath(f.fileName));
+        });
+        if (good) {
+            QFile::remove(backup);
+            continue;
+        }
+        // what stands there is par2's unfinished target
+        if ((QFile::exists(name) && !QFile::remove(name)) || !QFile::rename(backup, name))
+            logUsenetWarning(QStringLiteral("Usenet: cannot restore \"%1\"").arg(name));
+    }
+}
+
+QString par2SetName(const QString& par2Name)
+{
+    static const QRegularExpression tail(QStringLiteral("(\\.vol\\d*[+-]\\d+)?\\.par2$"),
+                                         QRegularExpression::CaseInsensitiveOption);
+    QString name = sanitizeName(QFileInfo(par2Name).fileName());
+    name.remove(tail);
+    return name.toCaseFolded();
+}
+
 QString describePostStage(PostStage stage)
 {
     switch (stage) {
@@ -384,10 +538,18 @@ void UsenetPostProcessor::requestStop()
 
 void UsenetPostProcessor::process(const UsenetPostJob& job)
 {
-    m_stopRequested = false;
+    // was: m_stopRequested reset here; a stop asked while this call was queued was lost
+    const std::function<bool()> stopped = [this, &job] {
+        return m_stopRequested.load() || (job.ticket && job.ticket->cancel.load());
+    };
 
     UsenetPostResult result;
     result.itemId = job.itemId;
+    if (stopped()) {
+        result.message = QObject::tr("Cancelled");
+        emit finished(result);
+        return;
+    }
 
     // Whether PAR2 rewrote any of the volumes, at any stage. Anything unpacked
     // from them while they were downloading came from bytes that no longer
@@ -401,11 +563,26 @@ void UsenetPostProcessor::process(const UsenetPostJob& job)
     QStringList verifiedSfvFiles;
 
     // -- verify, and repair if we can -------------------------------------
-    if (canVerify) {
-        const QString index = Par2Verifier::chooseIndexFile(par2Files);
+    // The set that covers most decides. Another one that cannot be repaired is a warning
+    // (user, 2026-12-22): the release is published all the same.
+    const QList<Par2Set> sets = canVerify ? par2SetsOf(par2Files, job.workDir) : QList<Par2Set>();
+    QSet<QString> coveredByAny;
+    for (const Par2Set& set : sets)
+        coveredByAny += set.covered;
+    QList<UsenetPostJob::SetBlocks> shortExtras;
+    QStringList goodIndexes;
+    for (qsizetype n = 0; n < sets.size(); ++n) {
+        const bool main = n == 0;
+        const QString& index = sets.at(n).index;
+        const QString setName = par2SetName(QFileInfo(index).fileName());
+        const auto warn = [&](Par2Outcome outcome) {
+            logUsenetWarning(QStringLiteral("Usenet: \"%1\": files of the PAR2 set \"%2\" are damaged and "
+                                            "cannot be repaired (%3); they stay as they are")
+                                 .arg(argStr(job.jobName), argStr(setName), argStr(describePar2Outcome(outcome))));
+        };
 
         Par2Verifier verifier;
-        verifier.setCancelCheck([this] { return m_stopRequested.load(); });
+        verifier.setCancelCheck(stopped);
 
         if (job.renameEnabled) {
             // Before verify, not after. An obfuscated release verifies as
@@ -416,7 +593,7 @@ void UsenetPostProcessor::process(const UsenetPostJob& job)
                 emitStage(job.itemId, PostStage::Verifying, percent, file);
             });
             const Par2Result renamed = verifier.rename(index, job.workDir);
-            removePar2Backups(renamed.backupFiles);
+            settlePar2Backups(renamed, job.workDir);
             // par2's rename pass repairs as a side effect: RenameTargetFiles()
             // lives inside `if (dorepair)`, so a renameonly run still rewrites
             // damaged data. The verify that follows then reports Clean, which
@@ -437,7 +614,8 @@ void UsenetPostProcessor::process(const UsenetPostJob& job)
         });
 
         Par2Result check = verifier.verify(index, job.workDir);
-        result.par2Outcome = check.outcome;
+        if (main)
+            result.par2Outcome = check.outcome;
 
         if (check.outcome == Par2Outcome::Cancelled) {
             result.message = QObject::tr("Cancelled");
@@ -454,10 +632,13 @@ void UsenetPostProcessor::process(const UsenetPostJob& job)
             const SkippedJudgement judged = judgeSkippedFiles(check, job);
             if (judged.onlySkipped) {
                 onlySkippedMissing = true;
-                result.par2Outcome = Par2Outcome::Clean;
+                if (main)
+                    result.par2Outcome = Par2Outcome::Clean;
                 logUsenet(QStringLiteral("Usenet: \"%1\" verified; only skipped files are absent")
                             .arg(job.itemId));
-            } else if (check.outcome == Par2Outcome::NeedMoreBlocks && !judged.needed.isEmpty()) {
+            } else if (check.outcome == Par2Outcome::NeedMoreBlocks && !judged.needed.isEmpty()
+                       && (main || job.mayFetchMore)) {
+                result.par2Outcome = Par2Outcome::NeedMoreBlocks;   // no verdict yet
                 result.needsSkippedFiles = judged.needed;
                 result.message = QObject::tr("The repair needs %n skipped file(s)", nullptr,
                                              int(judged.needed.size()));
@@ -466,11 +647,30 @@ void UsenetPostProcessor::process(const UsenetPostJob& job)
             }
         }
 
+        if (!main && !onlySkippedMissing && check.outcome == Par2Outcome::NeedMoreBlocks) {
+            int left = 0;
+            for (const UsenetPostJob::SetBlocks& v : job.recoveryLeft)
+                left += v.setName == setName ? v.blocks : 0;
+            if (job.mayFetchMore && left >= check.blocksStillNeeded())
+            {
+                // two sets may share a name: one request, the larger; a later round asks again
+                const auto same = std::ranges::find(shortExtras, setName, &UsenetPostJob::SetBlocks::setName);
+                if (same == shortExtras.end())
+                    shortExtras.append({setName, check.blocksStillNeeded()});
+                else
+                    same->blocks = std::max(same->blocks, check.blocksStillNeeded());
+            }
+            else
+                warn(check.outcome);
+            continue;
+        }
+
         if (!onlySkippedMissing && check.outcome == Par2Outcome::NeedMoreBlocks) {
             // Not a failure. The queue skipped the recovery volumes on purpose;
             // this is the moment it finds out how many of them it actually needs.
             result.needsMoreBlocks = true;
             result.blocksNeeded = check.blocksStillNeeded();
+            result.shortSets.append({setName, result.blocksNeeded});
             result.message = QObject::tr("Needs %n more recovery block(s)",
                                          nullptr, result.blocksNeeded);
             emit finished(result);
@@ -484,12 +684,20 @@ void UsenetPostProcessor::process(const UsenetPostJob& job)
             });
 
             const Par2Result repaired = verifier.repair(index, job.workDir);
-            removePar2Backups(repaired.backupFiles);
-            result.par2Outcome = repaired.outcome;
+            settlePar2Backups(repaired, job.workDir);
+            if (main)
+                result.par2Outcome = repaired.outcome;
             par2Repaired = par2Repaired || repaired.outcome == Par2Outcome::Repaired;
             result.repaired = par2Repaired;
             result.blocksRepaired += repaired.repairedBlocks;
 
+            if (!main && !repaired.ok() && repaired.outcome != Par2Outcome::Cancelled) {
+                // it may have written some of them
+                par2Repaired = true;
+                result.repaired = true;
+                warn(repaired.outcome);
+                continue;
+            }
             if (!repaired.ok()) {
                 result.message = repaired.outcome == Par2Outcome::Cancelled
                     ? QObject::tr("Cancelled")
@@ -498,6 +706,9 @@ void UsenetPostProcessor::process(const UsenetPostJob& job)
                 return;
             }
             logUsenet(QStringLiteral("Usenet: repaired \"%1\"").arg(job.itemId));
+        } else if (!main && !onlySkippedMissing && !check.ok()) {
+            warn(check.outcome);
+            continue;
         } else if (!onlySkippedMissing && !check.ok()) {
             result.message = QObject::tr("Verification failed: %1")
                                  .arg(describePar2Outcome(check.outcome));
@@ -505,10 +716,26 @@ void UsenetPostProcessor::process(const UsenetPostJob& job)
             return;
         }
 
-        // The set is good now, so every file it covers is on disk under its own
-        // name — and anything else that is a copy of one is a leftover of the
-        // repair, not part of the release.
-        removeStaleCopiesOfCoveredFiles(index, job.workDir);
+        goodIndexes.append(index);
+    }
+    // These sets are good now, so every file they cover is on disk under its own
+    // name — and anything else that is a copy of one is a leftover of the
+    // repair, not part of the release. After all sets: a later one names its files first.
+    for (const QString& index : std::as_const(goodIndexes))
+        removeStaleCopiesOfCoveredFiles(index, job.workDir, coveredByAny);
+    if (!shortExtras.isEmpty()) {
+        result.needsMoreBlocks = true;
+        result.par2Outcome = Par2Outcome::NeedMoreBlocks;   // no verdict yet
+        for (const UsenetPostJob::SetBlocks& set : std::as_const(shortExtras))
+            result.blocksNeeded += set.blocks;
+        result.shortSets = shortExtras;
+        result.message = QObject::tr("Needs %n more recovery block(s)", nullptr, result.blocksNeeded);
+        emit finished(result);
+        return;
+    }
+
+    if (canVerify) {
+        // checked above
     } else if (job.hasMissingSegments) {
         // The one case phase 3 got wrong: a short file used to be published and
         // offered to peers regardless. Without a usable recovery set there is
@@ -527,7 +754,7 @@ void UsenetPostProcessor::process(const UsenetPostJob& job)
             [&](int percent, const QString& file) {
                 emitStage(job.itemId, PostStage::Verifying, percent, file);
             },
-            [this] { return m_stopRequested.load(); });
+            stopped);
 
         if (sfv.outcome == SfvCheck::Outcome::Cancelled) {
             result.message = QObject::tr("Cancelled");
@@ -567,7 +794,7 @@ void UsenetPostProcessor::process(const UsenetPostJob& job)
             logUsenet(QStringLiteral("Usenet: dropped skipped file \"%1\"").arg(name));
     }
 
-    if (m_stopRequested) {
+    if (stopped()) {
         result.message = QObject::tr("Cancelled");
         emit finished(result);
         return;
@@ -586,7 +813,7 @@ void UsenetPostProcessor::process(const UsenetPostJob& job)
         // they were downloading came from bytes that no longer exist. Throw it
         // away and unpack the repaired set instead. A clean verify means the
         // volumes were right all along, and so is what came out of them.
-        const bool volumesRewritten = par2Repaired;
+        const bool volumesRewritten = par2Repaired || job.volumesRewritten;
 
         QSet<QString> skip;
         QStringList directPayload;
@@ -631,6 +858,8 @@ void UsenetPostProcessor::process(const UsenetPostJob& job)
                 return unwantedFileNames(names, job.unwantedExtensions, job.mediaRelease);
             });
         }
+
+        unpacker.setCancelCheck(stopped);
 
         UsenetUnpacker::Options unpackOptions;
         unpackOptions.passwords = QStringList{job.password} + job.extraPasswords;
@@ -790,7 +1019,7 @@ void UsenetPostProcessor::process(const UsenetPostJob& job)
         consumed.clear();
     }
 
-    if (m_stopRequested) {
+    if (stopped()) {
         result.message = QObject::tr("Cancelled");
         emit finished(result);
         return;
@@ -811,17 +1040,37 @@ void UsenetPostProcessor::process(const UsenetPostJob& job)
     // -- stage --------------------------------------------------------------
     emitStage(job.itemId, PostStage::Staging, 0, QString());
 
-    if (!stageForPublish(payload, job.destDir, result, renames)) {
-        result.staged.clear();
-        result.message = QObject::tr("Could not move the finished files into %1")
-                             .arg(job.destDir);
+    if (!stageForPublish(payload, job.destDir, result, renames, stopped)) {
+        result.message = stopped() ? QObject::tr("Cancelled")
+                                   : QObject::tr("Could not move the finished files into %1")
+                                         .arg(job.destDir);
         emit finished(result);
         return;
     }
 
     result.consumed = consumed;
     result.success = true;
+    if (job.ticket) {
+        job.ticket->files = result.staged;
+        job.ticket->consumed = consumed;
+        job.ticket->staged = true;
+    }
     emit finished(result);
+}
+
+void UsenetPostProcessor::unstage(const QList<UsenetStagedFile>& staged)
+{
+    for (const auto& [source, stagedPath, finalPath] : staged) {
+        if (!QFile::exists(stagedPath))
+            continue;
+        // the copy ran, removing the source did not
+        if (QFile::exists(source)) {
+            QFile::remove(stagedPath);
+            continue;
+        }
+        if (!QFile::rename(stagedPath, source))   // copies across volumes itself
+            logUsenetWarning(QStringLiteral("Usenet: could not move \"%1\" back to %2").arg(stagedPath, source));
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -836,7 +1085,8 @@ void UsenetPostProcessor::emitStage(const QString& itemId, PostStage stage, int 
 
 bool UsenetPostProcessor::stageForPublish(const QStringList& files, const QString& destDir,
                                           UsenetPostResult& result,
-                                          const QHash<QString, QString>& renames)
+                                          const QHash<QString, QString>& renames,
+                                          const std::function<bool()>& stopped)
 {
     if (destDir.isEmpty()) {
         logUsenetError(QStringLiteral("Usenet: no incoming directory configured"));
@@ -844,8 +1094,18 @@ bool UsenetPostProcessor::stageForPublish(const QStringList& files, const QStrin
     }
     QDir().mkpath(destDir);
 
+    // was: left where they were, and lost: a retry looks in the work folder, the next
+    // start's sweep deletes staged files nobody names
+    const auto giveUp = [&result] {
+        unstage(result.staged);
+        result.staged.clear();
+        return false;
+    };
+
     int index = 0;
     for (const QString& source : files) {
+        if (stopped())
+            return giveUp();
         const QString name = renames.value(source, QFileInfo(source).fileName());
         const QString finalPath = uniqueDestination(destDir, name);
         const QString stagedPath = finalPath + QString(Preferences::kUsenetPartSuffix);
@@ -858,7 +1118,7 @@ bool UsenetPostProcessor::stageForPublish(const QStringList& files, const QStrin
         if (!QFile::rename(source, stagedPath)) {
             if (!QFile::copy(source, stagedPath)) {
                 logUsenetError(QStringLiteral("Usenet: cannot place \"%1\" in %2").arg(name, destDir));
-                return false;
+                return giveUp();
             }
             QFile::remove(source);
         }
@@ -870,7 +1130,7 @@ bool UsenetPostProcessor::stageForPublish(const QStringList& files, const QStrin
                       ++index * 100 / files.size(), name);
         }
     }
-    return true;
+    return stopped() ? giveUp() : true;
 }
 
 } // namespace eMule::usenet

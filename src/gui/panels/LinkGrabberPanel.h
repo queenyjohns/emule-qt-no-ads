@@ -16,7 +16,9 @@
 #include <QPointer>
 #include <QWidget>
 
+class QCheckBox;
 class QLabel;
+class QMenu;
 class QPushButton;
 class QTreeWidgetItem;
 
@@ -39,6 +41,8 @@ public:
     void setIpcClient(IpcClient* ipc);
     /// The resolver crawls pages: the Add Links dialog offers "Deep crawl".
     void setDeepCrawl(bool on) { m_deep = on; }
+    /// The core's "Find links on ed3k" switch.
+    void setFindOnEd3k(bool on);
     /// Asks for links (text, package, passwords, deep crawl, folder, paused); they are crawled into the list.
     void promptAddLinks(const QStringList& prefill = {});
     /// Crawls the http(s) links of @p text into the list. @p clipboard: only links a plugin takes.
@@ -53,6 +57,8 @@ public:
 signals:
     /// The number of packages or the crawling count changed (the tab's label).
     void countChanged(int packages, int crawling);
+    /// The user switched "Find links on ed3k" (the Hoster tab sends it).
+    void findOnEd3kClicked(bool on);
 
 private:
     /// The GrabLinks request of grab().
@@ -68,6 +74,8 @@ private:
     void removePackage(qint64 id);
     void updatePackage(qint64 id);
     void fillLink(QTreeWidgetItem* row, const QCborMap& k);
+    /// The Priority cell of link @p k: its own, else (sorted, tooltip) its package's.
+    void setLinkPriority(QTreeWidgetItem* row, const QCborMap& k) const;
     void setCrawling(int n);
     void showContextMenu(const QPoint& pos);
     void onItemChanged(QTreeWidgetItem* row, int column);
@@ -89,12 +97,15 @@ private:
     void openInBrowser();
     /// Sends @p req; a refusal is shown.
     void send(Ipc::IpcMessage req);
+    /// The qualities of media link @p linkId into @p menu; a pick switches it and the selected links.
+    void addQualityMenu(QMenu* menu, qint64 linkId);
 
     QPointer<IpcClient> m_ipc;
     ListTreeWidget* m_tree = nullptr;
     HosterHostsDelegate* m_hostsDelegate = nullptr;   ///< the Hoster column: favicons
     SortHold m_sortHold;   ///< a burst of pushes sorts once
     QLabel* m_statusLabel = nullptr;
+    QCheckBox* m_findCheck = nullptr;
     QPushButton* m_startBtn = nullptr;
     QPushButton* m_clearBtn = nullptr;
     bool m_deep = false;

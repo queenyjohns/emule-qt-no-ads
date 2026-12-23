@@ -38,6 +38,7 @@ PasteTextDialog::PasteTextDialog(const Chrome& chrome, QWidget* parent)
     m_edit = new QPlainTextEdit(this);
     m_edit->setPlaceholderText(chrome.placeholder);
     m_edit->setReadOnly(chrome.readOnlyText);
+    m_label->setBuddy(m_edit);   // & mnemonic in the label (MFC "eD&2K Links:")
     layout->addWidget(m_edit);
 
     if (!chrome.passwordLabel.isEmpty()) {
@@ -98,7 +99,9 @@ PasteTextDialog::PasteTextDialog(const Chrome& chrome, QWidget* parent)
         auto* pathRow = new QHBoxLayout;
         pathRow->addWidget(new QLabel(chrome.savePathLabel, this));
         m_savePath = new QLineEdit(this);
-        m_savePath->setPlaceholderText(tr("default download folder"));
+        m_savePath->setPlaceholderText(chrome.queueCategories.isEmpty()
+                                           ? tr("default download folder")
+                                           : tr("category's folder, else the default download folder"));
         pathRow->addWidget(m_savePath, 1);
         m_savePathBrowse = new QPushButton(tr("Browse…"), this);
         connect(m_savePathBrowse, &QPushButton::clicked, this, [this] {

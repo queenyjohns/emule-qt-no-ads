@@ -62,6 +62,20 @@ enum class AppDir {
 /// Same rules as samePath() (no disk access); a drive root like "D:/" works.
 [[nodiscard]] QString pathUnder(const QString& base, const QString& path);
 
+/// @p a and @p b are one existing file or folder, however spelled (links, case). Asks the disk.
+[[nodiscard]] bool sameOnDisk(const QString& a, const QString& b);
+
+/// @p path is the folder @p root or inside it, links resolved. False when either is missing.
+/// Asks the disk.
+[[nodiscard]] bool atOrBelowOnDisk(const QString& root, const QString& path);
+
+/// The folders below the config folder that hold keys, tokens and passwords.
+[[nodiscard]] const QStringList& appSecretFolders();
+
+/// Whether @p dir is the config folder or one of appSecretFolders() with its subtree, by any
+/// spelling or link. Other subfolders are not: with --config, incoming and temp may sit there.
+[[nodiscard]] bool holdsAppSecrets(const QString& configDir, const QString& dir);
+
 /// Free disk space in bytes on the volume containing @p path.
 /// Returns 0 on error.
 ///

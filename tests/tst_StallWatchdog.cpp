@@ -63,6 +63,7 @@ private slots:
     void linuxSyscall_namesTheFile();
     void backgroundWriter_newestWinsAndReadsBack();
     void backgroundWriter_discardDropsQueued();
+    void backgroundWriter_flushUnderSkipsOtherFolders();
     void backgroundWriter_producedOnWorker();
     void atomicFile_replacesWholeLeavesNoTemp();
     void atomicFile_cancelKeepsOldFile();
@@ -73,6 +74,8 @@ private slots:
     void backgroundWriter_writeAfterRemoveKeepsTheRemoval();
     void backgroundWriter_heldFileGoesOnceFree();
     void backgroundWriter_heldFileWrittenAgainStays();
+    void backgroundWriter_stuckTempFileLeavesTheOthers();
+    void backgroundWriter_removalWaitsForEarlierWrites();
 };
 
 // a .part another reader has open (Windows): not given up on after one try
@@ -378,6 +381,39 @@ void tst_StallWatchdog::backgroundWriter_discardDropsQueued()
     QCOMPARE(fileBytes(kept), QByteArray("k"));
 }
 
+void tst_StallWatchdog::backgroundWriter_flushUnderSkipsOtherFolders()
+{
+    // a stop's flush of the ed3k state: never behind a .part.met save on a slow temp mount
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString slow = dir.filePath(QStringLiteral("temp/1.hoster.part.met"));
+    const QString state = dir.filePath(QStringLiteral("ed3k/shared-index.dat"));
+    const QString beside = dir.filePath(QStringLiteral("ed3kother/x.dat"));
+    std::binary_semaphore release(0);
+    std::atomic<bool> slowDone{false};
+    BackgroundFileWriter writer;
+    writer.write(slow, "m", [&](const QString& p, const QByteArray& d) {
+        release.acquire();
+        slowDone = BackgroundFileWriter::saveFile(p, d);
+        return slowDone.load();
+    });
+    writer.write(state, "s", &BackgroundFileWriter::saveFile);
+    writer.flushUnder(dir.filePath(QStringLiteral("ed3k")));
+    QCOMPARE(fileBytes(state), QByteArray("s"));
+    QVERIFY(!slowDone.load());   // still held: not waited for
+    std::binary_semaphore releaseBeside(0);
+    writer.write(beside, "b", [&releaseBeside](const QString& p, const QByteArray& d) {
+        releaseBeside.acquire();
+        return BackgroundFileWriter::saveFile(p, d);
+    });
+    writer.flushUnder(dir.filePath(QStringLiteral("ed3k")));   // a name prefix is no folder
+    release.release();
+    releaseBeside.release();
+    writer.flush();
+    QCOMPARE(fileBytes(slow), QByteArray("m"));
+    QCOMPARE(fileBytes(beside), QByteArray("b"));
+}
+
 void tst_StallWatchdog::backgroundWriter_producedOnWorker()
 {
     // report 28: the bytes are made on the worker, not by the caller
@@ -554,6 +590,77 @@ void tst_StallWatchdog::backgroundWriter_folderGoneNoRetries()
     QCOMPARE(tries.load(), 1);
     QVERIFY2(timer.elapsed() < 1000, "flush waited for retries into a missing folder");
     QVERIFY(writer.failed(path));
+}
+
+// one call stuck on a cloud mount: the config and most other part files still land
+void tst_StallWatchdog::backgroundWriter_stuckTempFileLeavesTheOthers()
+{
+    QTemporaryDir dir;
+    std::binary_semaphore stuck{0};
+    std::atomic<int> landed{0};
+    BackgroundFileWriter writer;
+    const QString hung = dir.filePath(QStringLiteral("hung.hoster.part.hash"));
+    writer.write(hung, "h", [&stuck](const QString& p, const QByteArray& d) {
+        stuck.acquire();
+        return BackgroundFileWriter::saveFile(p, d);
+    });
+    const auto count = [&landed](const QString& p, const QByteArray& d) {
+        ++landed;
+        return BackgroundFileWriter::saveFile(p, d);
+    };
+    constexpr int kFiles = 64;
+    for (int i = 0; i < kFiles; ++i)
+        writer.write(dir.filePath(QStringLiteral("f%1.hoster.part.met").arg(i)), "m", count);
+    writer.write(dir.filePath(QStringLiteral("known.met")), "k", {});
+    writer.flush(dir.filePath(QStringLiteral("known.met")));
+    // those that share its worker wait, about one in eight
+    QTRY_VERIFY2(landed.load() >= kFiles / 2, qPrintable(QString::number(landed.load())));
+    QVERIFY(!writer.flushFor(50ms));
+    QCOMPARE(writer.outstanding().value(0), hung);
+    // the same file's own order holds
+    writer.write(hung, "newer", {});
+    stuck.release();
+    writer.flush();
+    QVERIFY(writer.flushFor(0ms));
+    QCOMPARE(landed.load(), kFiles);
+    QCOMPARE(BackgroundFileWriter::readFile(hung), std::optional<QByteArray>("newer"));
+    for (int i = 0; i < kFiles; ++i)
+        QVERIFY(QFile::exists(dir.filePath(QStringLiteral("f%1.hoster.part.met").arg(i))));
+}
+
+// a move writes the new .met, then takes the old one away: never the other way round
+void tst_StallWatchdog::backgroundWriter_removalWaitsForEarlierWrites()
+{
+    QTemporaryDir dir;
+    std::binary_semaphore stuck{0};
+    BackgroundFileWriter writer;
+    constexpr int kFiles = 16;
+    const auto old = [&dir](int i) { return dir.filePath(QStringLiteral("old%1.part.met").arg(i)); };
+    for (int i = 0; i < kFiles; ++i)
+        QVERIFY(BackgroundFileWriter::saveFile(old(i), "old"));
+    const QString fresh = dir.filePath(QStringLiteral("new.part.met"));
+    writer.write(fresh, "new", [&stuck](const QString& p, const QByteArray& d) {
+        stuck.acquire();
+        return BackgroundFileWriter::saveFile(p, d);
+    });
+    std::atomic<bool> early{false};
+    for (int i = 0; i < kFiles; i += 2) {
+        writer.removeLater(old(i));
+        writer.writeAfterOthers(old(i + 1), {}, [&early, fresh](const QString& p, const QByteArray&) {
+            if (!QFile::exists(fresh))
+                early = true;
+            return QFile::remove(p);
+        });
+    }
+    QTest::qWait(200);
+    for (int i = 0; i < kFiles; ++i)
+        QVERIFY(QFile::exists(old(i)));
+    stuck.release();
+    writer.flush();
+    QVERIFY(!early.load());
+    QVERIFY(QFile::exists(fresh));
+    for (int i = 0; i < kFiles; ++i)
+        QVERIFY(!QFile::exists(old(i)));
 }
 
 QTEST_GUILESS_MAIN(tst_StallWatchdog)

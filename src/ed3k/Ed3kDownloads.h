@@ -486,12 +486,10 @@ private:
     void load();
     /// Takes up the *.ed3k.part.met of the temp dirs not in the list yet.
     void scanTempDirs();
-    /// scanTempDirs() on a worker; scanDone() takes the .met files up
+    /// scanTempDirs() on a worker (scanMets): the .met files taken up in batches
     void launchScan();
-    struct ScanFound;
-    void scanDone(quint32 gen, bool forStart, const std::shared_ptr<ScanFound>& found);
     void takeUp(const QString& metPath, std::optional<Entry> e);
-    /// the rest of start() once the temp dirs are scanned
+    /// the rest of start(); background scans: with the first batch, the others follow in takeUp()
     void finishStart();
     [[nodiscard]] static std::optional<Entry> readMet(const QString& metPath, const QString& incomingDir);
     void writeMet(Entry& e);
@@ -521,12 +519,11 @@ private:
     Ed3kCancelledFiles m_cancelled;
     int m_nextId = 0;
     QStringList m_tempDirs;
-    enum class StartState : std::uint8_t { None, Wanted, Scanning };
+    enum class StartState : std::uint8_t { None, Scanning };
     bool m_bgScans = false;
     StartState m_startState = StartState::None;
     bool m_scanRunning = false;
     bool m_scanAgain = false;
-    quint32 m_scanGen = 0;
     QString m_incomingDir;
     std::function<void(const Ed3kDownloadInfo&)> m_completedHook;
     AnonAddedHook m_anonAdded;

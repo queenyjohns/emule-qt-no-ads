@@ -4,6 +4,7 @@
 #include "pch.h"
 #include "dialogs/Ed3kOptionsPages.h"
 #include "dialogs/FitDialog.h"
+#include "utils/AsyncMessageBox.h"
 #include "utils/CreditsText.h"
 #include "utils/Clipboard.h"
 #include "controls/AbstractListView.h"
@@ -57,6 +58,7 @@
 #include <QLocale>
 #include <QMessageBox>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QRegularExpressionValidator>
@@ -429,6 +431,8 @@ void Ed3kOptionsPages::load(const QCborMap& p)
     updateHosterNodeHint();
     m_hosterStreamsSpin->setValue(int(h.maxStreams));
     m_hosterPerHosterSpin->setValue(int(h.maxPerHoster));
+    m_hosterDownShareSpin->setValue(h.downRateShare);
+    m_hosterDownMaxSpin->setValue(h.downMaxRate);
     m_hosterPuzzlesCheck->setChecked(h.askPuzzles);
     m_hosterGenericCheck->setChecked(h.genericHttp);
     m_hosterDirectCheck->setChecked(h.direct);
@@ -436,6 +440,7 @@ void Ed3kOptionsPages::load(const QCborMap& p)
     m_hosterCheckLinksCheck->setChecked(h.checkSearchLinks);
     m_hosterExtractCheck->setChecked(h.extract);
     m_hosterDeleteArchivesCheck->setChecked(h.deleteArchives);
+    m_extTree->setChecked(m_hosterKeepWritesItem, h.keepWritesAtStop);
     m_hosterShareCheck->setChecked(h.shareFiles);
     m_hosterDeleteArchivesCheck->setEnabled(h.extract);
     m_hosterClipboardCheck->setChecked(h.clipboard);
@@ -560,6 +565,8 @@ void Ed3kOptionsPages::appendTo(IpcMessage& req) const
     put("ed3kHosterAutoJava", h.autoJava);
     put("ed3kHosterMaxStreams", qint64(h.maxStreams));
     put("ed3kHosterMaxPerHoster", qint64(h.maxPerHoster));
+    put("ed3kHosterDownloadRateShare", qint64(h.downRateShare));
+    put("ed3kHosterDownloadMaxRate", qint64(h.downMaxRate));
     put("ed3kHosterPuzzles", h.askPuzzles);
     put("ed3kHosterGenericHttp", h.genericHttp);
     put("ed3kHosterDirect", h.direct);
@@ -569,6 +576,7 @@ void Ed3kOptionsPages::appendTo(IpcMessage& req) const
     put("ed3kHosterExtract", h.extract);
     put("ed3kHosterShareFiles", h.shareFiles);
     put("ed3kHosterDeleteArchives", h.deleteArchives);
+    put("ed3kHosterKeepWritesAtStop", h.keepWritesAtStop);
     put("ed3kHosterClipboard", h.clipboard);
     put("ed3kHosterLinkGrabber", h.linkGrabber);
     put("ed3kHosterGrabAll", h.grabAll);
@@ -1212,12 +1220,12 @@ QWidget* Ed3kOptionsPages::buildNames(QWidget* parent)
     layout->addWidget(pinGroup);
     connect(unpin, &QPushButton::clicked, this, [this, selected] {
         if (auto* it = selected(m_pinsTree); it && m_ipc)
-            m_ipc->unpinEd3kName(it->text(0), [this](const IpcMessage& r) { failed(r, tr("Unpin")); });
+            m_ipc->unpinEd3kName(it->text(0), [self = QPointer<Ed3kOptionsPages>(this)](const IpcMessage& r) { if (self) self->failed(r, tr("Unpin")); });
     });
     connect(vouch, &QPushButton::clicked, this, [this, selected] {
         if (auto* it = selected(m_pinsTree); it && m_ipc)
             m_ipc->vouchEd3kName(it->text(0), !it->data(3, Qt::UserRole).toBool(),
-                                 [this](const IpcMessage& r) { failed(r, tr("Vouch")); });
+                                 [self = QPointer<Ed3kOptionsPages>(this)](const IpcMessage& r) { if (self) self->failed(r, tr("Vouch")); });
     });
 
     // -- Petnames
@@ -1232,7 +1240,7 @@ QWidget* Ed3kOptionsPages::buildNames(QWidget* parent)
     connect(addPet, &QPushButton::clicked, this, &Ed3kOptionsPages::addPetname);
     connect(removePet, &QPushButton::clicked, this, [this, selected] {
         if (auto* it = selected(m_petnamesTree); it && m_ipc)
-            m_ipc->removeEd3kPetname(it->text(0), [this](const IpcMessage& r) { failed(r, tr("Remove")); });
+            m_ipc->removeEd3kPetname(it->text(0), [self = QPointer<Ed3kOptionsPages>(this)](const IpcMessage& r) { if (self) self->failed(r, tr("Remove")); });
     });
 
     // -- Followed name lists, in order: the first wins
@@ -1251,7 +1259,7 @@ QWidget* Ed3kOptionsPages::buildNames(QWidget* parent)
     connect(unfollow, &QPushButton::clicked, this, [this, selected] {
         if (auto* it = selected(m_listsTree); it && m_ipc)
             m_ipc->unfollowEd3kNameList(it->data(0, Qt::UserRole).toLongLong(),
-                                        [this](const IpcMessage& r) { failed(r, tr("Unfollow")); });
+                                        [self = QPointer<Ed3kOptionsPages>(this)](const IpcMessage& r) { if (self) self->failed(r, tr("Unfollow")); });
     });
     connect(up, &QPushButton::clicked, this, [this] { moveList(-1); });
     connect(down, &QPushButton::clicked, this, [this] { moveList(1); });
@@ -1437,7 +1445,7 @@ void Ed3kOptionsPages::exportKey()
         }
         scrub(text);
         if (!ok)
-            QMessageBox::warning(self->m_parent, tr("ed3k credits"), tr("Could not write %1.").arg(path));
+            AsyncMessageBox::warning(self->m_parent, tr("ed3k credits"), tr("Could not write %1.").arg(path));
     });
 }
 
@@ -1589,8 +1597,8 @@ void Ed3kOptionsPages::migrateEd2kCompat()
         const int ed3kFrom = int(plan.value(QStringLiteral("ed3kFrom")).toInteger());
         const bool hashChange = plan.value(QStringLiteral("hashChange")).toBool();
         if (plan.value(QStringLiteral("busy")).toBool()) {
-            QMessageBox::warning(self->m_parent, tr("eD2K compatibility"),
-                                 tr("UDP port %1 is used by another program or by BitTorrent. Change the TCP "
+            AsyncMessageBox::warning(self->m_parent, tr("eD2K compatibility"),
+                                     tr("UDP port %1 is used by another program or by BitTorrent. Change the TCP "
                                     "port first.").arg(port));
             return;
         }
@@ -1602,37 +1610,41 @@ void Ed3kOptionsPages::migrateEd2kCompat()
         if (udpFrom != port)
             changes << tr("Open UDP port %1 in your router.").arg(port);
         if (changes.isEmpty()) {
-            QMessageBox::information(self->m_parent, tr("eD2K compatibility"), tr("Nothing to change."));
+            AsyncMessageBox::information(self->m_parent, tr("eD2K compatibility"), tr("Nothing to change."));
             return;
         }
         const QString text = tr("Switch to eD2K compatibility?") + QStringLiteral("\n\n• ")
                              + changes.join(QStringLiteral("\n• "));
-        if (QMessageBox::question(self->m_parent, tr("eD2K compatibility"), text, QMessageBox::Yes | QMessageBox::No,
-                                  QMessageBox::No)
-            != QMessageBox::Yes)
-            return;
-        IpcMessage apply(IpcMsgType::MigrateEd2kCompat);
-        apply.append(true);
-        self->m_ipc->sendRequest(std::move(apply), [self](const IpcMessage& done) {
-            if (!self || self->failed(done, tr("eD2K compatibility")))
+        // not inside the reply: the question runs its own event loop
+        QTimer::singleShot(0, self, [self, text] {
+            if (QMessageBox::question(self->m_parent, tr("eD2K compatibility"), text, QMessageBox::Yes | QMessageBox::No,
+                                      QMessageBox::No)
+                    != QMessageBox::Yes
+                || !self || !self->m_ipc)
                 return;
-            const QCborMap result = done.fieldMap(1);
-            if (result.value(QStringLiteral("busy")).toBool())
-                return;   // taken meanwhile: nothing applied
-            const int joined = int(result.value(QStringLiteral("port")).toInteger());
-            self->m_loading = true;
-            self->m_udpPortSpin->setValue(joined);
-            self->m_loading = false;
-            self->m_portJoined = true;
-            self->setJoinedPort(joined);
-            self->m_compatBtn->setEnabled(false);
-            emit self->portsJoined(joined);
-            // core connected: eD2K UDP and ed3k move on a restart; same notice as the Options OK
-            if (!result.value(QStringLiteral("restart")).toBool())
-                showPortChangeResult(self->m_parent, done, [ipc = QPointer<IpcClient>(self->m_ipc)] {
-                    if (ipc)
-                        ipc->sendRestart();
-                });
+            IpcMessage apply(IpcMsgType::MigrateEd2kCompat);
+            apply.append(true);
+            self->m_ipc->sendRequest(std::move(apply), [self](const IpcMessage& done) {
+                if (!self || self->failed(done, tr("eD2K compatibility")))
+                    return;
+                const QCborMap result = done.fieldMap(1);
+                if (result.value(QStringLiteral("busy")).toBool())
+                    return;   // taken meanwhile: nothing applied
+                const int joined = int(result.value(QStringLiteral("port")).toInteger());
+                self->m_loading = true;
+                self->m_udpPortSpin->setValue(joined);
+                self->m_loading = false;
+                self->m_portJoined = true;
+                self->setJoinedPort(joined);
+                self->m_compatBtn->setEnabled(false);
+                emit self->portsJoined(joined);
+                // core connected: eD2K UDP and ed3k move on a restart; same notice as the Options OK
+                if (!result.value(QStringLiteral("restart")).toBool())
+                    showPortChangeResult(self->m_parent, done, [ipc = QPointer<IpcClient>(self->m_ipc)] {
+                        if (ipc)
+                            ipc->sendRestart();
+                    });
+            });
         });
     });
 }
@@ -1649,7 +1661,7 @@ bool Ed3kOptionsPages::failed(const IpcMessage& reply, const QString& what)
     } else {
         why = reply.fieldString(1).isEmpty() ? tr("no answer from the core") : reply.fieldString(1);
     }
-    QMessageBox::warning(m_parent, tr("ed3k"), tr("%1 failed: %2").arg(what, why));
+    AsyncMessageBox::warning(m_parent, tr("ed3k"), tr("%1 failed: %2").arg(what, why));
     return true;
 }
 
@@ -1802,6 +1814,19 @@ QWidget* Ed3kOptionsPages::buildHoster(QWidget* parent)
     m_hosterPerHosterSpin->setToolTip(tr("Downloads at once per hoster, so one hoster cannot take every download "
                                          "slot and downloads of other hosters start too. Off: only the limit above."));
     dlForm->addRow(tr("Per hoster:"), m_hosterPerHosterSpin);
+    m_hosterDownShareSpin = new QSpinBox(dlGroup);
+    m_hosterDownShareSpin->setRange(1, 99);
+    m_hosterDownShareSpin->setSuffix(tr(" %"));
+    m_hosterDownShareSpin->setToolTip(tr("Kept for hoster downloads while eD2K, ed3k, Usenet and BitTorrent download too; "
+                                         "they come first. When they leave the download limit idle, hoster downloads take more."));
+    dlForm->addRow(tr("Share of the download limit:"), m_hosterDownShareSpin);
+    m_hosterDownMaxSpin = new QSpinBox(dlGroup);
+    m_hosterDownMaxSpin->setRange(0, 1 << 22);
+    m_hosterDownMaxSpin->setSuffix(tr(" KB/s"));
+    m_hosterDownMaxSpin->setSpecialValueText(tr("no limit"));
+    m_hosterDownMaxSpin->setToolTip(tr("Download speed of all hoster downloads together at most, on top of their share "
+                                       "of the download limit."));
+    dlForm->addRow(tr("Download speed at most:"), m_hosterDownMaxSpin);
     dlLayout->addLayout(dlForm);
     m_hosterPuzzlesCheck = new QCheckBox(tr("Show image puzzles (captchas)"), dlGroup);
     m_hosterPuzzlesCheck->setToolTip(tr("Off: a link that asks for a puzzle is skipped and shows \"Needs you\"; "
@@ -1891,7 +1916,8 @@ QWidget* Ed3kOptionsPages::buildHoster(QWidget* parent)
     m_publishLinksCheck = new QCheckBox(tr("Publish hoster links"), linkGroup);
     linkLayout->addWidget(m_publishLinksCheck);
     linkLayout->addWidget(noteLabel(tr("A downloaded file is shared either way. Published, its link is found in ed3k "
-                                       "and handed to other nodes: a link is often all that protects a file at a hoster."),
+                                       "and handed to other nodes: a link is often all that protects a file at a hoster. "
+                                       "So is a folder link once all its files are here: whoever knows it finds them in ed3k."),
                                     linkGroup));
     layout->addWidget(linkGroup);
 
@@ -1980,6 +2006,8 @@ QWidget* Ed3kOptionsPages::buildHoster(QWidget* parent)
     connect(m_hosterExtractCheck, &QCheckBox::toggled, m_hosterDeleteArchivesCheck, &QWidget::setEnabled);
     connect(m_hosterStreamsSpin, &QSpinBox::valueChanged, this, edited);
     connect(m_hosterPerHosterSpin, &QSpinBox::valueChanged, this, edited);
+    connect(m_hosterDownShareSpin, &QSpinBox::valueChanged, this, edited);
+    connect(m_hosterDownMaxSpin, &QSpinBox::valueChanged, this, edited);
     connect(m_javaEdit, &QLineEdit::textEdited, this, edited);
 #ifndef EMULE_HAVE_HOSTER_JD
     // built without the resolver: links are still passed on, nothing is downloaded
@@ -2111,7 +2139,8 @@ bool Ed3kOptionsPages::confirmShareLinks()
 {
     const QString text =
         tr("<p>Sharing hoster links means: once a file from a link is downloaded and verified, its link is published "
-           "in ed3k and handed to other nodes that download the same file.</p>"
+           "in ed3k and handed to other nodes that download the same file. So is a folder link once all its files are "
+           "here: whoever knows it finds them in ed3k.</p>"
            "<p>A link is often all that keeps a file at a hoster private. Whoever knows the link can find the file in "
            "ed3k, and anyone can find the link of a file you share.</p><p>Publish hoster links?</p>");
     return QMessageBox::question(m_parent, tr("Publish hoster links"), text, QMessageBox::Yes | QMessageBox::No,
@@ -2688,6 +2717,8 @@ Ed3kHosterPrefs Ed3kOptionsPages::hosterPrefs() const
     h.autoUpdate = m_resolverAutoUpdateCheck->isChecked();
     h.maxStreams = uint32(m_hosterStreamsSpin->value());
     h.maxPerHoster = uint32(m_hosterPerHosterSpin->value());
+    h.downRateShare = m_hosterDownShareSpin->value();
+    h.downMaxRate = m_hosterDownMaxSpin->value();
     h.askPuzzles = m_hosterPuzzlesCheck->isChecked();
     h.genericHttp = m_hosterGenericCheck->isChecked();
     h.direct = m_hosterDirectCheck->isChecked();
@@ -2696,6 +2727,7 @@ Ed3kHosterPrefs Ed3kOptionsPages::hosterPrefs() const
     h.checkSearchLinks = m_hosterCheckLinksCheck->isChecked();
     h.extract = m_hosterExtractCheck->isChecked();
     h.deleteArchives = m_hosterDeleteArchivesCheck->isChecked();
+    h.keepWritesAtStop = m_extTree->isChecked(m_hosterKeepWritesItem);
     h.shareFiles = m_hosterShareCheck->isChecked();
     h.clipboard = m_hosterClipboardCheck->isChecked();
     h.linkGrabber = m_linkGrabberCheck->isChecked();
@@ -2836,6 +2868,11 @@ QWidget* Ed3kOptionsPages::buildExtended(QWidget* parent)
                                         "multi-hoster account set up under Hoster. Free downloads wait and ask for "
                                         "puzzles, which these background downloads never show."));
     m_extTree->setChecked(m_joinPremiumItem, true);
+    QTreeWidgetItem* hoster = m_extTree->addGroup(tr("Hoster"), skinIcon(QStringLiteral(":/icons/Hoster.ico")));
+    m_hosterKeepWritesItem = m_extTree->addCheck(hoster, tr("Keep the hoster block writes on shutdown"));
+    m_hosterKeepWritesItem->setToolTip(0, tr("Downloaded blocks still waiting for the disk are written before the "
+                                             "program exits, instead of being dropped and downloaded again. Exit "
+                                             "can take longer on a slow disk (network or cloud folder)."));
     connect(m_extTree, &OptionsTree::changed, this, [this] {
         if (!m_loading)
             emit changed();

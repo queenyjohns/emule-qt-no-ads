@@ -35,6 +35,7 @@
 #include <atomic>
 #include <memory>
 #include <optional>
+#include <vector>
 
 namespace eMule {
 
@@ -62,6 +63,15 @@ enum class HttpCacheServerAction : uint8 {
     UpdateKey,   ///< same base URL, different credential
     Unchanged,   ///< already configured, enabled, with this exact credential
     Full,        ///< the list is at kMaxHttpCacheServers and this is not in it
+};
+
+/// A ledger that moved to a new contract (credit.md §6.10, ed3k-chainctl `migrate`).
+struct Ed3kLedgerMove {
+    uint64 chainId = 0;
+    QString from;             ///< 0x + 40 hex
+    QString to;
+    qint64 switchAt = 0;      ///< unix s: the new one is used from here on
+    qint64 settleUntil = 0;   ///< unix s: receipts of the old one can be settled until then (snapshot)
 };
 
 /// Credits of the ed3k node (credit.md), YAML `ed3k: credit:`, IPC keys `ed3kCredit*`.
@@ -110,10 +120,13 @@ struct Ed3kCreditPrefs {
         c.contract = kPublicContract;
         return c;
     }
-    [[nodiscard]] bool isPublicLedger() const
-    {
-        return chainId == kPublicChainId && contract.compare(kPublicContract, Qt::CaseInsensitive) == 0;
-    }
+    /// The public network's ledger, also one it moved from or to.
+    [[nodiscard]] bool isPublicLedger() const;
+    /// Every move so far, oldest first; also of test networks. Changed by tests only.
+    [[nodiscard]] static std::vector<Ed3kLedgerMove>& ledgerMoves();
+    /// The move that takes this ledger away at @p now (unix s); null: none, or not yet.
+    /// A ledger the user set himself is never in one.
+    [[nodiscard]] const Ed3kLedgerMove* dueMove(qint64 now) const;
     bool operator==(const Ed3kCreditPrefs&) const = default;
 };
 
@@ -245,15 +258,19 @@ struct Ed3kHosterPrefs {
     bool autoJava = true;          ///< ed3kHosterAutoJava: download a runtime when none is found
     uint32 maxStreams = 8;         ///< ed3kHosterMaxStreams: hoster streams at once, 1..16 (JD runs 8)
     uint32 maxPerHoster = 0;       ///< ed3kHosterMaxPerHoster: downloads at once per hoster, 0 = off (only maxStreams; JD default)
+    int downMaxRate = 0;           ///< ed3kHosterDownloadMaxRate: KiB/s cap of all hoster downloads on top of the split; 0 = none
+    int downRateShare = 25;        ///< ed3kHosterDownloadRateShare: % of the download limit kept while all download; idle line is borrowed
     bool askPuzzles = true;        ///< ed3kHosterPuzzles: show image puzzles; off = skip them
     bool genericHttp = true;       ///< ed3kHosterGenericHttp: plain http(s) links no hoster plugin takes (#202)
     bool direct = false;           ///< ed3kHosterDirect: JD sidecar + lockerup skip the bound interface (VPN), like JD itself
     bool publishLinks = true;      ///< ed3kHosterPublishLinks: publish and hand out vouched links (§4.1)
     bool fromPeers = true;         ///< ed3kHosterFromPeers: use links that peers name
+    bool findOnEd3k = true;        ///< ed3kHosterFindOnEd3k: look links and folder links up on ed3k (§4), again while unfinished
     bool checkSearchLinks = true;  ///< ed3kHosterCheckSearchLinks: a web row's links dialog checks its links
     bool extract = true;           ///< ed3kHosterExtract: unpack finished archives into incoming/<package>/
     bool shareFiles = true;        ///< ed3kHosterShareFiles: share landed files on eD2K/Kad (and ed3k)
     bool deleteArchives = false;   ///< ed3kHosterDeleteArchives: delete the archives (kept in Temp) after a good unpack
+    bool keepWritesAtStop = false; ///< ed3kHosterKeepWritesAtStop: queued block writes land at shutdown (slower exit) instead of being dropped
     bool clipboard = false;        ///< ed3kHosterClipboard: the GUI watches the clipboard for hoster links
     bool linkGrabber = false;      ///< ed3kHosterLinkGrabber: links collect in the Link Grabber before downloading
     bool grabAll = false;          ///< ed3kHosterGrabAll: Click'n'Load, Add Links and DLC go there too (needs linkGrabber)
@@ -981,8 +998,8 @@ public:
     static constexpr uint32 kMaxUploadSlotTargetRate = 1'000'000;
     /// Options slider max; above it only via preferences.yml. A line of 500 Mbit/s
     /// (kFastUploadLineKB, limit or capacity when unlimited) gets the Fast max.
-    static constexpr uint32 kMaxUploadSlotTargetRateGui = 256;
-    static constexpr uint32 kMaxUploadSlotTargetRateGuiFast = 512;
+    static constexpr uint32 kMaxUploadSlotTargetRateGui = 384;
+    static constexpr uint32 kMaxUploadSlotTargetRateGuiFast = 1024;
     static constexpr uint32 kFastUploadLineKB = (500'000'000 / 8 + 1023) / 1024;
     static_assert(uint64{kMaxUploadSlotTargetRate} * 1024 * 3 <= UINT32_MAX);
     [[nodiscard]] uint32 uploadSlotTargetRate() const;
@@ -1005,7 +1022,8 @@ public:
     void setPowerShareSlotPercent(uint32 val);
 
     /// Open extra upload slots (up to twice the normal count) while the upload limit
-    /// is not reached because the peers take too little. Off by default.
+    /// is not reached because the peers take too little. Off by default on purpose: extra
+    /// slots are the user's choice, don't switch it on for everyone.
     [[nodiscard]] bool uploadUnderfillSlots() const;
     void setUploadUnderfillSlots(bool val);
 
@@ -1267,6 +1285,8 @@ public:
     void setCumKad(const KadCounters& val);
     [[nodiscard]] NattCounters cumNatt() const;
     void setCumNatt(const NattCounters& val);
+    [[nodiscard]] Ed2kRouteCounters cumEd2kRoute() const;
+    void setCumEd2kRoute(const Ed2kRouteCounters& val);
     [[nodiscard]] BtCounters cumBt() const;
     void setCumBt(const BtCounters& val);
     [[nodiscard]] HosterCounters cumHoster() const;
@@ -1742,6 +1762,9 @@ public:
 
     [[nodiscard]] bool btDht() const;
     void setBtDht(bool val);
+    /// With a SOCKS5 proxy the DHT's start servers are looked up (system DNS, around the proxy)
+    /// only without saved DHT nodes or with ones older than this; yaml only, 0 = at each start.
+    [[nodiscard]] int btDhtNodesMaxAgeDays() const;
     /// Local service discovery.
     [[nodiscard]] bool btLsd() const;
     void setBtLsd(bool val);
@@ -2796,6 +2819,10 @@ public:
     /// Close button hides to the tray instead of quitting. Tray Exit / Cmd+Q still quit.
     [[nodiscard]] bool closeToTray() const;
     void setCloseToTray(bool val);
+
+    /// Santa hat on the tray and app icons Dec 20-31. YAML only (display.xmasIcons), no GUI/IPC.
+    [[nodiscard]] bool xmasIcons() const;
+    void setXmasIcons(bool val);
 
     [[nodiscard]] bool transferDoubleClick() const;
     void setTransferDoubleClick(bool val);

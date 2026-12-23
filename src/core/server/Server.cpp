@@ -249,6 +249,8 @@ uint32 Server::sessionKeyUDP(qint64 sessionStartMs) const
 
 bool Server::isMetaApiUrl(const QString& url)
 {
+    // loopback and LAN hosts pass, a public server may name one too (then asked without the
+    // proxy): accepted by user decision (2026-12-22)
     const QUrl u(url);
     return u.isValid() && !u.host().isEmpty() && (u.scheme() == u"https" || u.scheme() == u"http");
 }
@@ -338,6 +340,11 @@ void Server::addTagFromFile(const Tag& tag)
     case ST_AUXPORTSLIST:
         if (tag.isStr())
             m_auxPortsList = tag.strValue();
+        break;
+    case ST_ED3K:
+        // its ed3k index node: the server list icon before the next ident/desc reply
+        if (tag.isStr())
+            m_ed3kLink = tag.strValue();
         break;
     case ST_LOWIDUSERS:
         if (tag.isInt())
@@ -523,6 +530,12 @@ uint32 Server::writeTags(FileDataIO& file) const
 
     if (!m_auxPortsList.isEmpty()) {
         Tag(ST_AUXPORTSLIST, m_auxPortsList).writeNewEd2kTag(file, UTF8Mode::OptBOM);
+        ++count;
+    }
+
+    // kept for the icon; an ident without ST_ED3K clears it (ServerConnect::onServerIdent)
+    if (!m_ed3kLink.isEmpty()) {
+        Tag(ST_ED3K, m_ed3kLink).writeNewEd2kTag(file, UTF8Mode::OptBOM);
         ++count;
     }
 

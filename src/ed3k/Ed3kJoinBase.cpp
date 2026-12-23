@@ -10,14 +10,17 @@
 #include "files/PartFile.h"
 #include "transfer/EndgameTrim.h"
 #include "prefs/Preferences.h"
+#include "utils/BackgroundFileWriter.h"
 #include "utils/BlockFileWriter.h"
 #include "utils/DiskLoadLimiter.h"
 #include "utils/FileRelocate.h"
+#include "utils/HashReads.h"
 #include "utils/ReadOnceHint.h"
 #include "utils/Log.h"
 #include "utils/Opcodes.h"
 #include "utils/PathUtils.h"
 #include "utils/SafeRemove.h"
+#include "utils/ShutdownFlag.h"
 #include "utils/ArgStr.h"
 
 #include <QCoreApplication>
@@ -25,9 +28,11 @@
 #include <QDataStream>
 #include <QDateTime>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QPointer>
+#include <QThread>
 #include <QThreadPool>
 #include <QUrl>
 
@@ -80,14 +85,9 @@ constexpr quint32 kKeptHashesMagic = 0x454B4831;   // "EKH1"
 /// Own threads for hashing: they run at lowered priority, which is never undone (#136).
 QThreadPool* hashPool()
 {
-    static QThreadPool* pool = [] {
-        // the app's child: waited for at exit, as the global pool was
-        auto* p = new QThreadPool(QCoreApplication::instance());
-        // was: p->setMaxThreadCount(2);
-        // ed3k's share list hashes one file per disk (as eD2K, up to 4 disks); the joins too
-        p->setMaxThreadCount(4);
-        return p;
-    }();
+    // was: 2 threads
+    // ed3k's share list hashes one file per disk (as eD2K, up to 4 disks); the joins too
+    static QThreadPool* const pool = HashReads::makePool(4);
     return pool;
 }
 
@@ -95,11 +95,7 @@ QThreadPool* hashPool()
 // (hours on a slow network mount); one at a time, the reads stay sequential
 QThreadPool* resumePool()
 {
-    static QThreadPool* pool = [] {
-        auto* p = new QThreadPool(QCoreApplication::instance());
-        p->setMaxThreadCount(1);
-        return p;
-    }();
+    static QThreadPool* const pool = HashReads::makePool(1);
     return pool;
 }
 
@@ -2522,9 +2518,142 @@ QStringList Ed3kJoinBase::metFilesIn(const QStringList& dirs, QStringView suffix
     return out;
 }
 
+void Ed3kJoinBase::scanMets(const QStringList& dirs, QStringView suffix, bool subfolders, std::function<void()> before,
+                            MetRead read, std::function<void(bool last)> batchDone,
+                            std::function<void(const QStringList& paths, bool last)> listed)
+{
+    const quint32 gen = ++m_metScanGen;
+    m_metsLoading = true;
+    m_metsListed = -1;
+    m_metsRead = 0;
+    emit metScanChanged();
+    using Batch = std::vector<std::function<void()>>;
+    QPointer<Ed3kJoinBase> self(this);
+    // one worker posts them: they land in order
+    const auto post = [self, gen, batchDone](Batch batch, qsizetype listed, qsizetype done, bool last) {
+        QMetaObject::invokeMethod(
+            QCoreApplication::instance(),
+            [self, gen, batchDone, batch = std::move(batch), listed, done, last] {
+                if (!self || gen != self->m_metScanGen)
+                    return;   // dropped meanwhile
+                for (const auto& take : batch) {
+                    take();
+                    if (!self || gen != self->m_metScanGen)
+                        return;
+                }
+                self->m_metsListed = listed;
+                self->m_metsRead = done;
+                if (last)
+                    self->m_metsLoading = false;
+                batchDone(last);
+                if (self)
+                    emit self->metScanChanged();
+            },
+            Qt::QueuedConnection);
+    };
+    QThreadPool::globalInstance()->start([self, gen, post, dirs, suffix = suffix.toString(), subfolders, delayMs = m_metReadDelayMs,
+                                          before = std::move(before), read = std::move(read), listed = std::move(listed)] {
+        if (before)
+            before();
+        post({}, -1, 0, false);   // the list goes on: what is there already does not wait for a listing
+        // a slow mount last: it held up the items of the local disks
+        QStringList order = dirs;
+        std::ranges::stable_partition(order, [](const QString& d) { return !onSlowVolume(d); });
+        if (order.isEmpty())
+            order << QString();   // the last batch below still comes
+        // rclone/NAS: ~1 s a .met, latency bound; several at once, kept in list order
+        QThreadPool readers;
+        readers.setMaxThreadCount(kMetReaders);
+        QSet<QString> seen;
+        qsizetype total = 0;
+        qsizetype done = 0;
+        for (qsizetype d = 0; d < order.size(); ++d) {
+            const bool lastDir = d + 1 == order.size();
+            const QStringList paths = metsOf(order[d], suffix, subfolders, seen);
+            total += paths.size();
+            if (listed)
+                QMetaObject::invokeMethod(
+                    QCoreApplication::instance(),
+                    [self, gen, listed, paths, lastDir] {
+                        if (self && gen == self->m_metScanGen)
+                            listed(paths, lastDir);
+                    },
+                    Qt::QueuedConnection);
+            post({}, total, done, false);   // the count first: "n of m"
+            Batch batch;
+            QElapsedTimer since;
+            since.start();
+            for (qsizetype at = 0; at < paths.size();) {
+                if (shuttingDown())
+                    return;   // 1000s of .met on a slow mount held the exit; dropped anyway
+                const qsizetype n = std::min<qsizetype>(2 * kMetReaders, paths.size() - at);
+                Batch takes(std::size_t(n), nullptr);
+                for (qsizetype i = 0; i < n; ++i)
+                    readers.start([&read, &takes, &paths, delayMs, i, at = at + i] {
+                        if (delayMs > 0)
+                            QThread::msleep(static_cast<unsigned long>(delayMs));
+                        takes[std::size_t(i)] = read(paths[at]);
+                    });
+                readers.waitForDone();
+                at += n;
+                done += n;
+                for (auto& take : takes)
+                    if (take)
+                        batch.push_back(std::move(take));
+                if (batch.size() >= kMetBatch || since.elapsed() >= kMetBatchMs) {
+                    post(std::exchange(batch, {}), total, done, false);
+                    since.restart();
+                }
+            }
+            post(std::move(batch), lastDir ? total : -1, done, lastDir);
+        }
+    });
+}
+
+void Ed3kJoinBase::dropMetScan()
+{
+    ++m_metScanGen;
+    if (std::exchange(m_metsLoading, false))
+        emit metScanChanged();
+}
+
+QThreadPool& Ed3kJoinBase::askPool()
+{
+    // leaked: an ask stuck on a dead mount must not hold the exit
+    static auto* pool = [] {
+        auto* p = new QThreadPool;
+        p->setMaxThreadCount(4);
+        return p;
+    }();
+    return *pool;
+}
+
 // ---------------------------------------------------------------------------
 // private
 // ---------------------------------------------------------------------------
+
+QStringList Ed3kJoinBase::metsOf(const QString& dir, const QString& suffix, bool subfolders, QSet<QString>& seen)
+{
+    if (dir.isEmpty())
+        return {};
+    const QString abs = QDir(dir).absolutePath();
+    // before the listing: a write landing meanwhile is in either, a removal is not listed anew
+    const auto queued = BackgroundFileWriter::instance().queuedUnder(abs);
+    const QSet<QString> removals(queued.removals.cbegin(), queued.removals.cend());
+    QStringList out;
+    const auto add = [&](const QString& path) {
+        if (!removals.contains(path) && !seen.contains(path)) {
+            seen.insert(path);
+            out << path;
+        }
+    };
+    for (const QString& path : metFilesIn({abs}, suffix, subfolders))
+        add(path);
+    for (const QString& path : queued.writes)
+        if (path.endsWith(suffix) && QStringView(path).sliced(abs.size() + 1).count(u'/') <= (subfolders ? 1 : 0))
+            add(path);
+    return out;
+}
 
 void Ed3kJoinBase::onEventPolled(const ffi::Event& event, ffi::KeyKind key, bool* handled)
 {

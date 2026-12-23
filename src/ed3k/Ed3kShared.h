@@ -140,6 +140,8 @@ public:
     /// @p md4 is published with its keywords (Publish::Both: found by ed3k search), not only
     /// as a source; not while holding back.
     [[nodiscard]] bool keywordsPublished(const QByteArray& md4) const;
+    /// @p md4 is shared and published: neither waiting (hash, key) nor declined.
+    [[nodiscard]] bool isPublished(const QByteArray& md4) const;
     /// Batch 15 #12: @p check true = never shared (an opened plain copy of a sealed set
     /// member, hidden-set.md §4.2: Ed3kPlainCopies); asked as files come.
     void setNeverShared(std::function<bool(const QString& path)> check) { m_neverShared = std::move(check); }
@@ -154,7 +156,8 @@ public:
     /// under the anonymous key: the user is told once (anonExposed). true: told now.
     bool tellDownloadElsewhere(const QByteArray& md4, const QString& name, const QString& networks);
     /// The user is told once per run that @p root (anonymous key) is on @p networks too.
-    /// true: told now; false: told before.
+    /// Many at once (a whole share moved, a start): the first by name, the rest as one count
+    /// once the burst is over. true: told now or counted; false: told before.
     bool tellExposed(const ::ed3k::Root& root, const QString& name, const QString& networks);
     /// The root @p md4 was hashed to, shared or not (a file of the anonymous key waits while
     /// hiding is off); nullopt: not hashed yet.
@@ -176,6 +179,23 @@ public:
     [[nodiscard]] Counts counts() const;
     /// Files being hashed now (one per disk at most).
     [[nodiscard]] int hashingNow() const { return int(m_hashingVolumes.size()); }
+    /// Files waiting for or in a hash; no walk of all files (counts() walks them).
+    [[nodiscard]] std::size_t hashingFiles() const { return hashQueueSize() + m_hashingVolumes.size(); }
+    /// One file of hashQueue(): read now, or waiting for its disk.
+    struct HashQueueRow {
+        QString path;
+        std::uint64_t size = 0;
+        std::uint64_t done = 0;   ///< bytes read, reading only
+        bool reading = false;
+    };
+    /// Files being read first, then the waiting ones; at most @p limit rows (Shared Files › Hashing).
+    [[nodiscard]] std::vector<HashQueueRow> hashQueue(std::size_t limit) const;
+    /// This hash run in bytes: read (whole files + reads going on), left (reads + queue).
+    struct HashBytes {
+        std::uint64_t done = 0;
+        std::uint64_t left = 0;
+    };
+    [[nodiscard]] HashBytes hashBytes() const;
     /// Tests: which disk a directory counts as (default: DiskLoadLimiter::volumeKey).
     void setVolumeKeyFn(std::function<QString(const QString& dir)> fn)
     {
@@ -242,9 +262,12 @@ public slots:
 signals:
     /// @p md4 is shared and published under @p root.
     void fileShared(const QByteArray& md4);
+    /// isPublished of @p md4 may have changed. Not for a removed file, a stop or hiding switched.
+    void publishedChanged(const QByteArray& md4);
     /// hops.md §1 SHOULD: a file shared under the anonymous key is also on @p networks
     /// (eD2K/Kad: the share list is eD2K's): sources there show the address. Once per file a run.
-    void anonExposed(const QString& name, const QString& networks);
+    /// @p more: that many other files too (a burst).
+    void anonExposed(const QString& name, const QString& networks, int more = 0);
 
 protected:
     [[nodiscard]] std::vector<std::uint64_t> wantedBlocks(const Download& d) const override;
@@ -321,6 +344,9 @@ private:
     /// The `ed2k` ALIAS of shared @p f queued: a share-list scan of thousands of files
     /// published them all in one main-thread pass (report 82: 8 s core stall)
     void queueEd2kAlias(File& f, const QByteArray& md4);
+    void warnExposed(const QString& name, const QString& networks, int more) const;
+    /// The rest of a burst of tellExposed as one line and one anonExposed per networks.
+    void tellExposedBurst();
     /// up to kAliasBatch queued ALIAS records out; the rest on the next turn
     void drainEd2kAliases();
     /// The `ed2k` ALIAS of a shared file; refused: aliasWaits, tried again each minute.
@@ -422,6 +448,13 @@ private:
     std::map<QByteArray, File> m_files;
     /// anonExposed told for these roots (once per file a run)
     std::set<::ed3k::Root> m_exposedTold;
+    /// a burst of anonExposed after its first: networks → last name and how many
+    struct Exposed {
+        QString name;
+        int count = 0;
+    };
+    std::map<QString, Exposed> m_exposedBurst;
+    QTimer m_exposedTimer;   ///< runs while a burst lasts: tellExposedBurst
     std::map<int, QByteArray> m_members;
     int m_nextMember = 0;
     /// md4 → what was hashed (loaded from shared-index.dat, kept while the path exists)
@@ -429,6 +462,14 @@ private:
     /// disk → md4s waiting; one file per disk in m_hashingVolumes
     std::map<QString, std::deque<QByteArray>> m_hashQueues;
     std::set<QString> m_hashingVolumes;
+    /// disk → the file being read there: the progress line names one that reads slowly
+    struct HashRead {
+        QString path;
+        std::uint64_t size = 0;
+        std::shared_ptr<FileStep> step;
+        QElapsedTimer since;
+    };
+    std::map<QString, HashRead> m_hashReads;
     std::map<QString, QString> m_volumeOfDir;
     std::function<QString(const QString&)> m_volumeKeyFn;
     /// read by SideSink factories on hashing workers
@@ -438,6 +479,9 @@ private:
     int m_runFiles = 0;
     qint64 m_runBytes = 0;
     QElapsedTimer m_runTimer;
+    /// bytes read (whole files + those in progress) at the last progress line, and when
+    qint64 m_loggedBytes = 0;
+    QElapsedTimer m_loggedAt;
     /// the count after the share list's first full scan was logged (per start)
     bool m_scanLogged = false;
     /// pruneCacheLater(): a check in flight; when the last one started (0: none yet)

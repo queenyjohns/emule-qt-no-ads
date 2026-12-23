@@ -37,6 +37,7 @@
 #include "utils/StorageWatch.h"
 #include "utils/BlockFileWriter.h"
 
+#include <QDateTime>
 #include <QElapsedTimer>
 #include <QHash>
 #include <QJsonObject>
@@ -76,6 +77,12 @@ public:
             any = forget(u.trimmed().toUtf8()) || any;
         return any;
     }
+};
+
+/// "Find links on ed3k" of added links, known before their first lookup (Ed3kHosterJoin::setFind()).
+struct HosterFindChoice {
+    int package = 0;
+    QHash<QString, int> links;   ///< by url
 };
 
 class Ed3kHosterJoin : public Ed3kJoinBase {
@@ -160,6 +167,7 @@ public:
         ProxyLedgerDown,     ///< Waiting: no credit ledger node answers; goes on by itself
         ProxyUnreachable,    ///< Waiting: the proxies went away; asked again at waitUntil
         HashingKept,         ///< Checking: the bytes kept on disk are hashed again before the open; arg: percent
+        Ed3kOnly,            ///< Downloading from ed3k users alone: its link is gone, a record named the file
     };
 
     /// One download from a hoster link, as the GUI shows it.
@@ -185,6 +193,14 @@ public:
         int mirrorNo = 0;            ///< which of the file's links url is (0: the first)
         quint32 packageId = 0;       ///< 0: no package; else the group it was added in
         QString package;             ///< the package's name; its folder under incoming
+        /// JD's link priority, kMinPriority..kMaxPriority, 0 default: a free stream goes to the
+        /// highest queued item first. 0 follows packagePriority (JD DownloadWatchDog)
+        int priority = 0;
+        int packagePriority = 0;     ///< its package's (each item holds a copy), 0 default
+        [[nodiscard]] int effectivePriority() const { return priority != 0 ? priority : packagePriority; }
+        /// its own "Find links on ed3k": 1 on, -1 off, 0 its package's, else the switch (findOnEd3k)
+        int find = 0;
+        int packageFind = 0;         ///< its package's (each item holds a copy)
         /// Add Links "Download to": where the file lands (its package folder in it); empty: incoming
         QString destDir;
         QStringList passwords;       ///< archive passwords (a container's), tried by the unpack
@@ -241,6 +257,31 @@ public:
         bool reportCheck = false;    ///< the running recheck is the reports' (not saved)
     };
 
+    /// What the downloads know of a link, for the folder link it came from (hoster.md §4).
+    struct LinkFile {
+        std::optional<ffi::Root> root;   ///< it delivers this whole file (confirmed as for SAME)
+        std::uint64_t size = 0;
+        QString name;
+        bool deleted = false;            ///< deleted after unpacking, its records kept (alias.md §3)
+        bool dead = false;               ///< the hoster said it is gone
+    };
+
+    /// The file a record names for a link (hoster.md §4 "Searcher"): a claim until a block from
+    /// the link passes under its root.
+    struct KnownFile {
+        enum class By {
+            List,       ///< a folder link's published list (setKnownFiles)
+            Same,       ///< the link's own SAME record
+            Checksum,   ///< the SAME record of the checksum its hoster told
+        };
+        ffi::Root root;
+        std::uint64_t size = 0;
+        QString name;
+        std::vector<ffi::Key32> publishers;   ///< blamed together
+        bool ownLink = false;                 ///< the hoster named the link too, not the list alone
+        By by = By::List;
+    };
+
     /// A link checked ahead of its download (web search rows), or what its item knows.
     struct LinkCheck {
         LinkStatus status = LinkStatus::Unknown;
@@ -273,6 +314,11 @@ public:
     void setPublishedHook(std::function<void(const QStringList&)> hook) { m_published = std::move(hook); }
     /// Tests: caps Busy/EndedEarly retry waits at @p seconds (0: none); hoster-told waits stay.
     void setRetryCapForTests(int seconds) { m_retryCap = seconds; }
+    /// Tests: unfinished downloads are looked up again after @p ms.
+    void setRelookMsForTests(qint64 ms) { m_relookMs = ms; }
+    static constexpr qint64 kLookupMs = 45 * 1000;   ///< a record's lookup is given up after this
+    void setLookupMsForTests(qint64 ms) { m_lookupMs = ms; }
+    void setTickMsForTests(int ms) { m_tick.setInterval(ms); }
     void setTrafficTtlForTests(qint64 ms) { m_trafficTtlMs = ms; }
     void setStorageCheckMsForTests(qint64 ms) { m_storage.setIntervalForTests(ms); }
 
@@ -286,6 +332,13 @@ public:
     /// Files got through proxies and not proven (proxy.md §6.3) are named here before they land in
     /// incoming (held true): never shared; false once proven.
     void setHoldHook(std::function<void(const QStringList&, bool held)> hook) { m_hold = std::move(hook); }
+    /// What published folder lists say of a link (Ed3kFolderLookup): @p find its file, asked when no
+    /// SAME record is found; @p wrong: the link delivered other bytes.
+    void setKnownFiles(std::function<std::optional<KnownFile>(const QString& url)> find, std::function<void(const QString& url)> wrong)
+    {
+        m_knownFile = std::move(find);
+        m_knownFileWrong = std::move(wrong);
+    }
     /// Downloads through hoster proxies; null: none. Its signals are the join's.
     void setProxyBuyer(Ed3kProxyBuyer* buyer);
     /// Downloads @p id through hoster proxies, or no longer. Off: what was downloaded and not verified
@@ -299,9 +352,12 @@ public:
     /// Temp dir scans (scratch removal, .met listing and reads) on a worker; start() finishes
     /// once its scan is in. Off (tests): all inline.
     void setBackgroundScans(bool on) { m_bgScans = on; }
+    /// Every folder counts as one on a slow volume; the setting before.
+    static bool setSlowDiskForTests(bool on) { return std::exchange(s_slowDiskForTests, on); }
     /// start() waits for its scan (background scans).
     [[nodiscard]] bool isStarting() const { return m_startState != StartState::None; }
 
+    using FindChoice = HosterFindChoice;
     /// Every http(s) link in @p text becomes an item (duplicates skipped); their ids.
     /// @p package, @p paused, @p destDir: see addMirrored().
     QList<quint32> addLinks(const QString& text, const QString& package = {}, quint32 packageId = 0,
@@ -314,12 +370,13 @@ public:
     /// @p keptEntries: the archive entries to extract (Item::keptEntries)
     /// @p paused: new items wait as Paused until resumed
     /// @p destDir: an absolute folder the files land in (shared from there); empty: incoming
+    /// @p choice: "Find links on ed3k" of the package and of single links
     /// a temp dir back (disk plugged in again): its items taken up
     void rescanTempDirs() { scanTempDirs(); }
     QList<quint32> addMirrored(const QList<QStringList>& files, const QString& package = {},
                                quint32 packageId = 0, const QStringList& passwords = {},
                                const QHash<QString, QStringList>& keptEntries = {}, bool paused = false,
-                               const QString& destDir = {});
+                               const QString& destDir = {}, const FindChoice& choice = {});
     /// The archive entries to extract of package @p packageId (0: item @p itemId alone), hoster.md
     /// §6.1; empty: everything. false: nothing matched, or its unpack ran or runs already.
     bool setKeptEntries(quint32 packageId, quint32 itemId, const QHash<QString, QStringList>& entries);
@@ -359,6 +416,16 @@ public:
     [[nodiscard]] QString moveTo(quint32 id, const QString& dir, QString* folder = nullptr, const QString& dest = {});
     /// Starts @p id over from its first link; puzzles of its hosters are asked again.
     void retry(quint32 id);
+    static constexpr int kMinPriority = -3;   ///< JD's Priority.LOWEST
+    static constexpr int kMaxPriority = 3;    ///< JD's Priority.HIGHEST
+    /// JD's link priority of @p id (clamped); started or running items keep going.
+    void setPriority(quint32 id, int priority);
+    /// JD's package priority: its items at 0 follow it, items added to it later too.
+    void setPackagePriority(quint32 packageId, int priority);
+    /// "Find links on ed3k" of @p id alone: 1 on, -1 off, 0 as its package, else as the switch.
+    void setFind(quint32 id, int find);
+    /// The same for a package: its items at 0 follow it, items added to it later too.
+    void setPackageFind(quint32 packageId, int find);
     /// An archive password the user typed for @p id's encrypted set: kept with its package
     /// (each of its items; without a package, the sets waiting for one in its folder), tried
     /// before the others, and the extraction runs again. False: @p id waits for no password.
@@ -433,6 +500,8 @@ public:
     [[nodiscard]] QStringList hostsOf(const QString& site) const;
     /// Opens running here at @p site (hoster stream limits hold over these and the proxy's).
     [[nodiscard]] int runningOpens(const QString& site) const;
+    /// Any open of the user's runs at a hoster (bandwidth demand).
+    [[nodiscard]] bool anyOpenRunning() const;
     /// The hoster an open of the user's own runs at with the hoster's own login; empty: none such.
     [[nodiscard]] QString siteOfOpen(Ed3kResolver::TaskId task) const;
     /// Resolver tasks @p foreign names are someone else's (the hoster proxy): never taken here,
@@ -486,6 +555,9 @@ public:
 
     [[nodiscard]] QList<Item> items() const;
     [[nodiscard]] std::optional<Item> item(quint32 id) const;
+    /// While metsLoading(): the packages with .met files not read yet (pending.json says whose).
+    /// @p all: a .met of no known package is left, or the list is not there yet: any may get more.
+    [[nodiscard]] QSet<quint32> packagesLoading(bool* all) const;
     /// Preview read (seeking on or off, a click asks for these bytes): item @p id read from
     /// @p offset; the end of the bytes held from there (@p offset: none yet). Rooted: the blocks
     /// from the first missing one go first to ed3k peers for PartFile::kStreamFocusMs. The
@@ -494,6 +566,9 @@ public:
     [[nodiscard]] std::optional<std::uint64_t> playFrom(quint32 id, std::uint64_t offset);
     /// The links @p id publishes or held back (SharedLink).
     [[nodiscard]] QList<SharedLink> sharedLinks(quint32 id) const;
+    /// The links of complete downloads that may be published (whole file confirmed, not under
+    /// the anonymous key, nothing unproven), and those found gone.
+    [[nodiscard]] QHash<QString, LinkFile> linkFiles() const;
     /// http(s) links in @p text, one per line or separated by spaces (tests).
     [[nodiscard]] static QStringList linksIn(const QString& text);
     /// Lowercase hex digest of @p path for a hoster checksum type ("md5", "sha1", "sha224",
@@ -679,8 +754,19 @@ private:
 
     /// The steps of a pasted link.
     void begin(Entry& e);
+    /// begin() once it is known how much of the part file is there (@p onDisk, -1: no file).
+    void beginWith(Entry& e, qint64 onDisk);
+    /// startRootless(): the kept bytes go on, @p size of the part file is there.
+    void sized(Entry& e, qint64 size);
     /// temp folder gone (disk unplugged): Failed, the bytes kept for a Resume once it is back
     bool failIfTempGone(Entry& e);
+    void failTempGone(Entry& e, const QString& dir);
+    /// @p next with the part file's size (-1: none), after failIfTempGone(). On a slow volume the
+    /// disk is asked on a worker (stalls of up to 150 s on a cloud mount); void once the item is
+    /// let go of meanwhile (release()).
+    void withPart(Entry& e, std::function<void(Entry&, qint64 size)> next);
+    /// A stat, rename or unlink there may take minutes: never on the main thread.
+    [[nodiscard]] static bool slowDisk(const QString& path);
     /// Are the folders of the items' files there? Looked up on a worker, then storageChecked().
     void checkStorage();
     void storageChecked(const StorageAnswer& answer);
@@ -688,12 +774,42 @@ private:
     [[nodiscard]] QStringList storageOf(const Entry& e) const;
     /// Stats now: true and noted (Item::missing) when @p e's storage is not available.
     bool noteIfStorageGone(Entry& e);
+    /// The same, on a slow volume looked up on a worker.
+    void noteStorageLater(Entry& e);
+    /// storageOf(), or the folder of an unfinished item's file.
+    [[nodiscard]] QStringList storageNeeds(const Entry& e) const;
+    /// @p entry (of StorageWatch) of @p e is not available: noted and logged.
+    void noteMissing(Entry& e, const QString& entry);
     void onMatched(Entry& e, const ResolverEvent& ev);
     void lookUp(Entry& e);
     void onAliasFound(const ::ed3k::event::AliasFound& found);
     void startRooted(Entry& e, const ::ed3k::Root& root, std::uint64_t size, const QString& name,
                      const std::optional<::ed3k::Key32>& publisher);
     void startRootless(Entry& e);
+    /// The item under @p root: its part file and its ed3k download.
+    void takeRoot(Entry& e, const ::ed3k::Root& root, std::uint64_t size, const QString& name);
+    /// On under the root @p known claims; with bytes kept from the link, from the link alone.
+    void startClaimed(Entry& e, KnownFile known);
+    /// The link delivered another file than @p known says: its publishers are blamed (§7).
+    void claimWrong(const QString& url, const KnownFile& known);
+    /// Unfinished downloads without a root: their link's record is looked for again, in turn.
+    void relook(qint64 now);
+    [[nodiscard]] bool relookable(const Entry& e) const;
+    /// Whether @p e is looked up on ed3k: its own choice, its package's, the switch.
+    [[nodiscard]] bool finds(const Entry& e) const;
+    void onRelookFound(const ::ed3k::event::AliasFound& found);
+    /// Under the root a folder's published list names for its link (setKnownFiles); false: none.
+    bool startFromFolder(Entry& e);
+    /// The claimed root's publisher is banned: the link alone, or failed when only its list named it.
+    void claimRefused(Entry& e);
+    /// Nobody has the block values of the claimed root: from the link alone, compared once whole.
+    void leaveClaimedRoot(Entry& e);
+    /// The item without its root and what came under it.
+    void forgetRoot(Entry& e);
+    /// Its last link is gone (or no plugin takes it), but a record named the file:
+    /// on from ed3k users alone. false: not such an item.
+    /// Refused for a rootless item with bytes of its link kept, unless @p linkGone: a root drops them.
+    bool goEd3kOnly(Entry& e, bool linkGone = false);
     /// linkAsk when a stream is free; else Queued and tried by the tick.
     void askOpen(Entry& e);
     /// Queued until a stream of its hoster is free; a peer's link elsewhere goes meanwhile.
@@ -702,6 +818,11 @@ private:
     [[nodiscard]] bool siteFull(const QString& site, const QString& host) const;
     /// Queued links of hosters with a free stream again are asked in this tick.
     void wakeFreeSites(qint64 now);
+    /// m_streamWaiters again: items queued for a stream, highest effectivePriority() first.
+    void listStreamWaiters();
+    /// A waiter of higher priority that could take the stream @p e is about to: it is woken,
+    /// @p e waits. nullptr: @p e takes it.
+    Entry* streamTakenBy(const Entry& e);
     [[nodiscard]] int activeStreams() const;
 
     /// The core asks the resolver.
@@ -731,7 +852,7 @@ private:
     void setChecking(Entry& e);
     [[nodiscard]] static int resumePercent(const Entry& e);
     /// release(): the core's hash state of a rootless link that keeps its file, for the next
-    /// resumeRootless (a move, a pause); none past the bytes written.
+    /// resumeRootless (a move, a pause), cut to the bytes written.
     void keepHash(Entry& e, bool keepFile);
     static void dropKeptHash(Entry& e);
     /// Rootless bytes not the link's any more: wholeAt 0, the saved hash state (<part>.hash) gone.
@@ -740,6 +861,11 @@ private:
     /// once hashSaveDelay old (a power loss can drop bytes written just now): a restart goes on
     /// from it, no rehash.
     void saveHashState(Entry& e, qint64 now);
+    /// stop(), after release(): the state kept saved at once, no hashSaveDelay: the next start
+    /// goes on where this one stopped.
+    void saveKeptHash(Entry& e);
+    /// <part>.hash: the hash over [0, @p at) of @p url, on the writer thread.
+    static void writeHashState(Entry& e, const QString& url, std::uint64_t at, const QByteArray& blob);
     /// readMet: <part>.hash of the same link as the kept hash state.
     static void loadHashState(Entry& e);
     [[nodiscard]] std::uint64_t resumeOffset(const Entry& e) const;
@@ -807,6 +933,9 @@ private:
     void dropWrites(Entry& e, bool wait = true);
     /// Waits for the item's queued writes: its file is read, renamed or served next.
     void settleWrites(Entry& e);
+    /// Shutdown with keepWritesAtStop: every queued write lands and its done() runs (the
+    /// block counts) before stop() releases the items, which would drop them.
+    void landWritesAtStop();
     /// @p next once its queued writes landed; false, none queued: the caller goes on now
     bool afterWrites(Entry& e, std::function<void(Entry&)> next);
     /// dropWrites() + the item's file removed on the writer thread, then @p rmdirs if empty.
@@ -818,7 +947,35 @@ private:
     /// Into incoming; across volumes the copy runs off the main thread (e.moving), then
     /// @p then once Complete.
     void finish(Entry& e, std::function<void(Entry&)> then = {});
+    /// A finished file on its way to where it stays.
+    struct Landing;
+    /// Slow volume: folder made and a free name found on a worker, then land().
+    void pickPlace(quint32 id, std::shared_ptr<Landing> l);
+    void land(Entry& e, const std::shared_ptr<Landing>& l);
+    /// Names files on their way there already have.
+    [[nodiscard]] QSet<QString> landingPaths() const;
+    /// A file beside a finished part file goes; no wait on a slow volume.
+    void removeBeside(const QString& path);
     QString moveComplete(Entry& e, const QString& dir);
+    /// Where a done file goes: a free name, the file's date (to keep over a copy); or why not.
+    struct Place {
+        QString to;
+        QDateTime date;
+        QString error;
+    };
+    /// A done file is at @p to (its item, if still there); before the save.
+    using MoveEnded = std::function<void(Entry* e, const QString& to)>;
+    /// Moves the done file of @p e into @p dir. All on workers when either end is a slow volume,
+    /// errors logged then; else why not. @p renames: at once where a rename does it.
+    QString moveDone(Entry& e, const QString& dir, bool renames, MoveEnded ended);
+    /// The Place in @p dir for @p from, on a worker; its name is taken (m_moveTargets) from then on.
+    void findPlace(const QString& from, const QString& dir, std::function<void(const Place&)> next);
+    void moveDoneEnded(quint32 id, const QString& from, const Place& p, bool held, const QString& error,
+                       const MoveEnded& ended);
+    void beginMove(Entry& e);
+    static void endMove(Entry& e);
+    /// A small file to a new place, also across volumes; false: not there, @p from gone.
+    static bool carryFile(const QString& from, const QString& to);
     /// "Move to" of an archive waiting for its set: unpacks into @p dest; moved to the
     /// hoster-archives folder of dest's disk (@p tempDir adopted if it has none), else stays.
     QString moveWaitingArchive(Entry& e, const QString& tempDir, const QString& dest, QString* folder);
@@ -841,9 +998,22 @@ private:
     /// Where archives wait for their unpack: <first temp>/hoster-archives/<package or "_">.
     [[nodiscard]] QString archiveDirOf(const Item& it) const;
     /// Starts the next archive set whose volumes are all done (one unpack at a time).
-    void queueUnpacks();
+    /// On a slow volume the folder is listed on a worker first, then @p listed has it.
+    struct ListedSets {
+        QString dir;
+        QList<quint32> ids;   ///< the set's items when asked
+        QString gone;         ///< storage entry not available: not listed
+        QList<Ed3kHosterUnpack::Set> sets;
+    };
+    void queueUnpacks(const ListedSets* listed = nullptr);
+    void listSets(const QString& dir, const QList<quint32>& ids, const QStringList& needs);
     /// Retired items whose file left incoming: links withdrawn, item dropped.
     void dropGoneRetired();
+    void dropRetired(const QList<quint32>& gone);
+    /// alias.md §3: a volume deleted after unpacking, its records still out.
+    [[nodiscard]] bool volumeDeleted(const Entry& e) const;
+    /// The unpacked @p volumes and then @p dir, if empty, go.
+    void dropVolumes(const QString& dir, const QStringList& volumes);
     /// alias.md §3 "Deleted file": the items of @p volumes, deleted after unpacking, keep their
     /// links' ALIAS records (rechecked as before) for deletedDays().
     void keepDeletedVolumes(const QStringList& volumes);
@@ -852,6 +1022,8 @@ private:
     /// recheckHours says (0: never, or over 168 h); results come to onRechecked.
     void checkDeleted(qint64 now) override;
     void onUnpacked(const HosterUnpackResult& r);
+    /// @p gone: failed for this storage entry, not available.
+    void unpackEnded(const HosterUnpackResult& r, const QString& gone);
     /// Extraction switched off: archives waiting in Temp go to incoming as they are.
     void releaseArchives();
     void published(const QStringList& files);
@@ -865,6 +1037,9 @@ private:
     void beginProxy(Entry& e);
     void startProxy(Entry& e, const std::optional<::ed3k::Root>& root, std::uint64_t size,
                     const std::vector<::ed3k::Key32>& publishers, std::uint32_t sites = 0);
+    /// startProxy() once its part file was looked for.
+    void startBuy(Entry& e, bool partThere, const std::optional<::ed3k::Root>& root, std::uint64_t size,
+                  const std::vector<::ed3k::NodeId>& nodes, std::uint32_t sites);
     /// A Hoster log line when a proxy download gets to another phase.
     void logProxyPhase(Entry& e, int phase, const QString& arg, qint64 until);
     void onProxyPhase(quint32 id, int phase, const QString& arg, qint64 until);
@@ -891,6 +1066,7 @@ private:
         bool reading = false;
         bool proves = false;
         bool link = false;
+        bool claim = false;    ///< one block for checkClaim(), nothing for the buyer
         int readFailures = 0;
     };
     /// A link the own account can fetch @p e's file from.
@@ -905,6 +1081,17 @@ private:
     [[nodiscard]] bool ownCan(quint32 id) const;
     bool ownFetch(quint32 id, std::uint32_t piece, std::uint64_t size);
     void ownCancel(quint32 id);
+    /// Opens @p s (its url, range and purpose set); false: no scratch folder.
+    bool openSample(OwnSample s, int timeoutMs);
+    /// hoster.md §4.1: links whose whole-file correspondence is proven, before release() drops them.
+    void confirmLinks(Entry& e);
+    /// Whole under a claimed root, no byte of it from the link: one random block of the link is
+    /// compared first. False: the link cannot be asked, complete it.
+    bool checkClaim(Entry& e);
+    /// Opens the sample once a stream is free; ends the check at its limit.
+    void pumpClaimCheck(Entry& e, qint64 now);
+    /// @p same none: nothing to compare, complete as without the check.
+    void claimChecked(quint32 id, std::optional<bool> same);
     void onOwnEvent(Ed3kResolver::TaskId task, const ResolverEvent& ev);
     void readOwn(Ed3kResolver::TaskId task);
     /// Its task cancelled, its files gone; @p failed: the buyer is told.
@@ -941,10 +1128,8 @@ private:
     void touch(Entry& e);
     /// Items of .met files in the temp dirs not known yet (copied in) are taken up.
     void scanTempDirs();
-    /// A scan on the worker; its .met files back in scanDone().
+    /// A scan on the worker (scanMets); its .met files come back in batches.
     void launchScan();
-    struct ScanFound;
-    void scanDone(quint32 gen, bool forStart, const std::shared_ptr<ScanFound>& found);
     /// The .met at @p metPath (read as @p e) becomes an item unless known; false: the list is full.
     /// What the list holds, for many takeUp() in a row.
     struct TakenUp {
@@ -954,14 +1139,32 @@ private:
     };
     [[nodiscard]] TakenUp takenUp() const;
     bool takeUp(const QString& metPath, std::unique_ptr<Entry> e, TakenUp& known);
-    /// start() after its scan.
+    /// One .met of a scan batch; none after the list is full.
+    void takeScanned(const QString& metPath, std::unique_ptr<Entry> e);
+    /// After a scan batch; the start's first one calls finishStart(), the rest start as taken up.
+    void scanBatchDone(bool last);
+    /// A folder of the scan listed; @p last: all of them.
+    void scanListed(const QStringList& paths, bool last);
+    /// The .met of @p key is read: no longer waited for.
+    void scanRead(const QString& key);
+    /// pending.json: key → package and folder of the unfinished items, so a start's scan knows
+    /// which packages still get items before it reads their .met (hours on a cloud mount).
+    [[nodiscard]] QString pendingIndexFile() const;
+    void savePendingIndex() const;
+    /// start() after its scan (a background scan: after its first batch).
     void finishStart();
+    /// An item loaded before or while starting goes on as it stood (finishStart(), takeUp()).
+    void startLoaded(Entry& e);
+    void startByPriority(std::vector<Entry*> loaded);
+    /// The scan batch taken up last (m_scanStart) goes on.
+    void startScanned();
     [[nodiscard]] QSet<QString> itemKeys() const;
     [[nodiscard]] QJsonObject toJson(const Entry& e) const;
     /// Fields toJson() wrote; id, file and package id are the caller's.
     static void fromJson(const QJsonObject& o, Entry& e);
     /// Any thread: touches no member.
-    [[nodiscard]] static std::unique_ptr<Entry> readMet(const QString& metPath);
+    /// @p landed: where its file was being moved when the core went (m_landing).
+    [[nodiscard]] static std::unique_ptr<Entry> readMet(const QString& metPath, const QString& landed = {});
     void writeMet(Entry& e);
     /// The part file of a new item: <temp dir on the disk of its dest folder>/<key>.hoster.part.
     [[nodiscard]] QString partPathFor(const Entry& e) const;
@@ -1002,12 +1205,27 @@ private:
     std::function<void(const QStringList&)> m_published;
     Ed3kHosterPrefs m_prefs;
     QStringList m_tempDirs;
-    enum class StartState : std::uint8_t { None, Wanted, Scanning };
+    enum class StartState : std::uint8_t { None, Scanning };
     bool m_bgScans = false;
     StartState m_startState = StartState::None;
     bool m_scanRunning = false;
     bool m_scanAgain = false;   ///< asked while one ran
-    quint32 m_scanGen = 0;      ///< stop() drops scans in flight
+    bool m_scanFull = false;    ///< the list filled during the scan: the rest left alone
+    std::optional<TakenUp> m_scanKnown;   ///< per scan batch
+    std::vector<quint32> m_scanStart;     ///< taken up in this batch, not started yet
+    bool m_stopping = false;              ///< in stop(): late writes only count their blocks
+    using PackageRef = std::pair<QString, QString>;   ///< name and folder
+    QHash<QString, PackageRef> m_pendingIndex;   ///< pending.json: .met not read yet, whose each is
+    bool m_hadIndex = false;            ///< pending.json was there, or a scan finished
+    QSet<QString> m_scanSeen;           ///< keys listed by the scan
+    QSet<QString> m_scanUnknown;        ///< listed, not read yet, in no index
+    bool m_scanListed = false;          ///< every folder of the scan
+    QHash<QString, QString> m_landing;  ///< key → target of a move into incoming; in pending.json
+    QSet<QString> m_moveTargets;        ///< names moveDone() gives, not all there yet
+    QSet<QString> m_droppingDirs;       ///< archive folders with volumes being deleted
+    bool m_listingSets = false;         ///< listSets() waits for its worker
+    bool m_retiredLooking = false;      ///< dropGoneRetired() too
+    static inline bool s_slowDiskForTests = false;
     QString m_incomingDir;
     std::map<quint32, std::unique_ptr<Entry>> m_items;
     quint32 m_nextId = 1;
@@ -1036,6 +1254,7 @@ private:
     /// checkLinks(): match tasks → url, links waiting, links checking, results by url
     std::map<Ed3kResolver::TaskId, QString> m_probeMatches;
     QList<QueuedProbe> m_probeQueue;
+    std::vector<quint32> m_streamWaiters;   ///< listStreamWaiters(), per tick
     std::map<std::uint64_t, Probe> m_probes;
     std::map<Ed3kResolver::TaskId, DirectCheck> m_directChecks;
     /// items whose ALIAS waits for the root to be shared (publishAlias State) → since
@@ -1075,6 +1294,13 @@ private:
     QHash<QString, QString> m_siteOf;
     /// ALIAS searches (§4 lookup) → item
     std::map<std::uint32_t, quint32> m_searches;
+    struct Relook {
+        quint32 item = 0;
+        QString url;
+        qint64 endAt = 0;
+    };
+    std::map<std::uint32_t, Relook> m_relooks;   ///< searches of relook()
+    qint64 m_nextRelook = 0;
     /// links peers named for our roots
     struct PeerLink {
         quint32 item = 0;
@@ -1107,11 +1333,15 @@ private:
     // was: std::function<bool(Ed3kResolver::TaskId)> m_foreignTask;
     std::map<const void*, std::function<bool(Ed3kResolver::TaskId)>> m_foreignTasks;   ///< setForeignTasksOf
     bool m_resolverReady = false;   ///< last resolver available(), for retryNotReady
+    qint64 m_lookupMs = kLookupMs;
+    qint64 m_relookMs = 60 * 60 * 1000;   ///< between two lookups of an item's record
     int m_retryCap = 0;             ///< setRetryCapForTests
+    std::function<std::optional<KnownFile>(const QString&)> m_knownFile;   ///< setKnownFiles
+    std::function<void(const QString&)> m_knownFileWrong;
     /// A limited login's traffic left counts this long for new downloads, then it is asked again
     qint64 m_trafficTtlMs = 5 * 60 * 1000;
-    /// block writes off the main thread; last: its worker stops before the rest goes
-    BlockFileWriter m_writer{this};
+    /// block writes off the main thread; let go of first (~Ed3kHosterJoin)
+    std::unique_ptr<BlockFileWriter> m_writer = std::make_unique<BlockFileWriter>(this);
 };
 
 } // namespace eMule::ed3k

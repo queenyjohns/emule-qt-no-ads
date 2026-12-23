@@ -15,10 +15,14 @@
 #include "utils/Log.h"
 
 #include <QByteArray>
+#include <QCoreApplication>
+#include <QMetaObject>
 #include <QObject>
+#include <QPointer>
 #include <QSet>
 #include <QString>
 #include <QStringList>
+#include <QThreadPool>
 #include <QTimer>
 
 #include <atomic>
@@ -94,7 +98,16 @@ public:
     [[nodiscard]] std::size_t readsInFlight() const;
     /// Reads of @p owner queued or running.
     [[nodiscard]] bool readsPending(const QString& owner) const;
+    /// A scan of the temp dirs runs (scanMets): unfinished items still come in.
+    [[nodiscard]] bool metsLoading() const { return m_metsLoading; }
+    /// Every .met read of a background scan takes this long (a cloud mount).
+    void setMetReadDelayForTests(int ms) { m_metReadDelayMs = ms; }
+    /// .met files that scan listed (-1: still listing) and read so far.
+    [[nodiscard]] qsizetype metsListed() const { return m_metsListed; }
+    [[nodiscard]] qsizetype metsRead() const { return m_metsRead; }
 signals:
+    /// metsLoading(), metsListed() or metsRead() changed (a batch landed, the scan ended).
+    void metScanChanged();
     /// The kept set and ALIAS records of @p owner were published again after a start
     /// (@p aliases: records taken; 0 while holding back).
     void keptRecordsPublished(const QString& owner, int aliases);
@@ -234,6 +247,25 @@ public:
 
 protected:
     static constexpr std::uint64_t kBlock = 256 * 1024;
+    /// One .met read on the worker; returns what takes it up on this thread (empty: skipped).
+    using MetRead = std::function<std::function<void()>(const QString& metPath)>;
+    /// Lists the @p suffix files of @p dirs and reads them on a worker (@p before first, there).
+    /// Batches (kMetBatch files or kMetBatchMs) are taken up here as they come, @p batchDone(last)
+    /// after each: a slow mount (rclone, NAS) shows its items while read, not after the whole scan.
+    /// @p read runs on kMetReaders threads at once (a mount's latency, not its rate); taken up in list order.
+    /// Folder by folder, local disks first; @p batchDone(false) runs once before any is listed
+    /// (a cloud mount lists for minutes), so the list goes on with what is there.
+    /// Never waits for the write queue: what is queued counts as listed (running downloads keep
+    /// it filled, a scan again waited for good). metsListed() is -1 while a folder is listed.
+    /// @p listed gets each folder's paths before their batches, @p last with the last ones.
+    void scanMets(const QStringList& dirs, QStringView suffix, bool subfolders, std::function<void()> before,
+                  MetRead read, std::function<void(bool last)> batchDone,
+                  std::function<void(const QStringList& paths, bool last)> listed = {});
+    /// The scan in flight is dropped (stop()): no batch of it is taken up any more.
+    void dropMetScan();
+    static constexpr std::size_t kMetBatch = 256;
+    static constexpr qint64 kMetBatchMs = 1000;
+    static constexpr int kMetReaders = 8;
     /// setSharedElsewhere says so
     [[nodiscard]] bool sharedElsewhere(const ffi::Root& root) const { return m_sharedElsewhere && m_sharedElsewhere(root); }
     /// #224: blocks of a local copy per background read
@@ -632,6 +664,27 @@ protected:
     void copyInBackground(const QString& src, const QString& dst, std::shared_ptr<FileStep> step,
                           std::function<void(bool ok)> done);
 
+    /// @p ask (a stat, a mkpath: may block for minutes on a mount) on a worker, then @p done
+    /// with its answer on this thread; not at all once destroyed. Its own few threads: file
+    /// copies and reads fill the global pool.
+    template <class Ask, class Done>
+    void askDisk(Ask ask, Done done)
+    {
+        QPointer<Ed3kJoinBase> self(this);
+        askPool().start([self, ask = std::move(ask), done = std::move(done)]() mutable {
+            auto found = ask();
+            if (auto* app = QCoreApplication::instance())
+                QMetaObject::invokeMethod(
+                    app,
+                    [self, done = std::move(done), found = std::move(found)]() mutable {
+                        if (self)
+                            done(std::move(found));
+                    },
+                    Qt::QueuedConnection);
+        });
+    }
+    [[nodiscard]] static QThreadPool& askPool();
+
     // -- reads ---------------------------------------------------------------
 
     /// One read; nullopt: unreadable, short, or the file changed (size, mtimeMs).
@@ -1003,6 +1056,14 @@ private:
     bool m_keepPublishInfo = true;
     bool m_backgroundWrites = false;
     std::unique_ptr<BlockFileWriter> m_blockWriter;   ///< made on first background write
+    /// Worker: the @p suffix files of @p dir not in @p seen, added to it; queued writes count as
+    /// there, queued removals as gone.
+    [[nodiscard]] static QStringList metsOf(const QString& dir, const QString& suffix, bool subfolders, QSet<QString>& seen);
+    quint32 m_metScanGen = 0;   ///< dropMetScan() drops scans in flight
+    bool m_metsLoading = false;
+    int m_metReadDelayMs = 0;   ///< setMetReadDelayForTests
+    qsizetype m_metsListed = -1;
+    qsizetype m_metsRead = 0;
 };
 
 } // namespace eMule::ed3k

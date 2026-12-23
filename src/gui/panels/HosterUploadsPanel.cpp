@@ -11,6 +11,7 @@
 #include "IpcMessage.h"
 #include "controls/TorrentListModel.h"
 #include "controls/TorrentProgressDelegate.h"
+#include "utils/AsyncMessageBox.h"
 #include "utils/Clipboard.h"
 #include "utils/FileTypeIcons.h"
 #include "utils/HosterHostsDelegate.h"
@@ -495,7 +496,7 @@ void HosterUploadsPanel::act(const QString& action)
             if (!self)
                 return;
             if (resp.type() != IpcMsgType::Result || !resp.fieldBool(0))
-                QMessageBox::warning(self, tr("Hoster uploads"), resp.fieldMap(1).value(QStringLiteral("error")).toString());
+                AsyncMessageBox::warning(self, tr("Hoster uploads"), resp.fieldMap(1).value(QStringLiteral("error")).toString());
             self->refresh();
         });
     }
@@ -562,9 +563,12 @@ QStringList HosterUploadsPanel::selectedLinks() const
 QStringList HosterUploadsPanel::selectedJobIds() const
 {
     QStringList ids;
+    QSet<QString> seen;   // a long selection: no search of the list per row
     for (QTreeWidgetItem* row : m_tree->selectedItems())
-        if (const QString id = row->data(ColName, kJobIdRole).toString(); !id.isEmpty() && !ids.contains(id))
+        if (const QString id = row->data(ColName, kJobIdRole).toString(); !id.isEmpty() && !seen.contains(id)) {
+            seen.insert(id);
             ids << id;
+        }
     return ids;
 }
 

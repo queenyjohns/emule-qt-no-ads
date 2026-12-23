@@ -43,6 +43,8 @@ class QColorDialog;
 class QTimeEdit;
 class QProcess;
 
+class TestOptionsDialogSizing;
+
 namespace eMule {
 
 class AccordionSidebar;
@@ -145,6 +147,8 @@ private slots:
     void markDirty();
 
 private:
+    friend class ::TestOptionsDialogSizing;
+
     /// General › Core button: CoreScriptDialog for the core in use
     void createConnectScript();
     /// General › Core › Paired phones from the core (GetTunnelPeers)
@@ -245,7 +249,7 @@ private:
     void updateSlotRateLabel();
     /// Rate to save: 0 = automatic; a YAML value above the slider while it sits at its max.
     [[nodiscard]] quint32 slotRateValue() const;
-    /// Slider max: 512 from a 500 Mbit/s line (limit, else capacity), else 256.
+    /// Slider max: 1024 from a 500 Mbit/s line (limit, else capacity), else 384.
     void updateSlotRateRange();
     /// MFC CheckUp/CheckDown: the limit sliders held to the UL:DL ratio while moved
     void linkDownToUp();
@@ -258,6 +262,14 @@ private:
     // The server list travels over its own opcodes rather than the generic
     // preference map, because it carries credentials: the daemon never sends a
     // password to the GUI, and an entry saved without one keeps the stored one.
+    // Mirrors the core's rule: a secret stored for another address is not used again.
+    enum class StoredSecret { None, Kept, NewAddress, AskAgain };
+    [[nodiscard]] QCborMap storedNewsServer(const QCborMap& server) const;
+    [[nodiscard]] StoredSecret storedPasswordState(const QCborMap& server) const;
+    void updateNewsServerPasswordHint();
+    [[nodiscard]] QCborMap storedIndexer(const QCborMap& indexer) const;
+    [[nodiscard]] StoredSecret storedKeyState(const QCborMap& indexer) const;
+    void updateIndexerKeyHint();
     void loadNewsServers();
     void saveNewsServers();
     void refreshNewsServerTable();
@@ -477,7 +489,7 @@ private:
     QCheckBox* m_slotRateCheck = nullptr;
     QLabel*    m_slotRateLabel = nullptr;
     QSlider*   m_slotRateSlider = nullptr;
-    quint32    m_slotRateAboveGui = 0;   // preferences.yml rate above 256, else 0
+    quint32    m_slotRateAboveGui = 0;   // stored rate above kMaxUploadSlotTargetRateGui, else 0
     QCheckBox* m_underfillSlotsCheck = nullptr;
     QLabel*    m_slotCountLabel = nullptr;
     QSpinBox*  m_tcpPortSpin = nullptr;
@@ -750,6 +762,7 @@ private:
     /// user actually retyped; every other entry is sent without the field so the
     /// daemon keeps what it has.
     QList<QCborMap> m_newsServers;
+    QList<QCborMap> m_storedNewsServers;   ///< as the core has them, secrets as flags only
     int m_currentNewsServer = -1;
     QHash<QString, QString> m_newsServerCountries;   ///< host -> cc, from LookupHostCountries
     QSet<QString> m_newsServerLookups;               ///< hosts with a lookup in flight
@@ -772,6 +785,7 @@ private:
     QCheckBox* m_usenetRetryOtherNzbCheck = nullptr;
 
     QList<QCborMap> m_indexers;
+    QList<QCborMap> m_storedIndexers;   ///< as the core has them
     int m_currentIndexer = -1;
 
     // Feeds page
