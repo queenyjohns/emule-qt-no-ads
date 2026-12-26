@@ -25,6 +25,7 @@
 #include "controls/FilterEdit.h"
 #include "controls/HighSpeedCreditsLabel.h"
 #include "controls/StatusFilterBar.h"
+#include "controls/DownloadInfoRows.h"
 #include "controls/DownloadListModel.h"
 #include "controls/DownloadProgressDelegate.h"
 #include "controls/Ed3kDownloadRows.h"
@@ -33,6 +34,7 @@
 #include "dialogs/CategoryDialog.h"
 #include "dialogs/ClientDetailDialog.h"
 #include "dialogs/CollectionViewDialog.h"
+#include "dialogs/DownloadInsightDialog.h"
 #include "dialogs/Ed3kFolderDetailDialog.h"
 #include "dialogs/FindInListDialog.h"
 #include "dialogs/RenameFileDialog.h"
@@ -48,6 +50,7 @@
 #include "utils/MenuUtils.h"
 #include "utils/PanelPoller.h"
 #include "utils/PreviewLauncher.h"
+#include "utils/TorrentLinks.h"
 #include "utils/ViewNavigation.h"
 #include "utils/WebServices.h"
 
@@ -62,6 +65,7 @@
 #include <QApplication>
 #include <QCborArray>
 #include <QCborMap>
+#include <QCheckBox>
 #include <QClipboard>
 #include <QComboBox>
 #include <QCursor>
@@ -110,6 +114,12 @@ qint64 folderId(const QString& hash)
 bool isSourceIndex(const QModelIndex& index)
 {
     return index.isValid() && index.data(DownloadListModel::SourceRole).toBool();
+}
+
+/// A source row with a client to show: what Client Details walks over
+bool isClientIndex(const QModelIndex& index)
+{
+    return isSourceIndex(index) && index.data(DownloadListModel::ClientRole).toBool();
 }
 
 /// A download's row, no ed3k folder: what Details walks over
@@ -331,6 +341,7 @@ void TransferPanel::setStreamToken(const QString& token)
     // The tab bar needs it too: "Open Incoming Folder" against a remote core
     // goes through the web server's browse page.
     m_categoryTabBar->setStreamToken(token);
+    updateOpenFileAction();
 }
 
 void TransferPanel::setIpcClient(IpcClient* client)
@@ -636,9 +647,14 @@ void TransferPanel::onDownloadContextMenu(const QPoint& pos)
                                     [this, singleHash]() { sendOpenFolder(singleHash); })
         : m_downloadMenu->addAction(menuIcon("FileOpen.ico"), tr("&Open File"), this,
                                     [this, singleHash]() { openDownload(singleHash); });
-    openAct->setEnabled(singleSel && dl && (dl->isComplete() || folder));
+    openAct->setEnabled(singleSel && canOpenDownload(dl));
     showListKey(openAct, ListKey::Activate);
 
+    // Open File and Preview are both needed, not the same:
+    // - Open File: complete files. Local core: system default app; remote core: media plays
+    //   in the player of Options over the stream
+    // - Preview: unfinished media / archives, in the preview app or player. Grey once
+    //   complete (isPreviewPossible, as MFC); the toolbar's Preview still plays those
     // Advanced mode: a Preview submenu with the per-file preview settings
     // (MFC DownloadListCtrl.cpp:1903-1913)
     const bool canPreview = singleSel && dl && (dl->isPreviewPossible || previewsAsArchive(dl));
@@ -694,6 +710,11 @@ void TransferPanel::onDownloadContextMenu(const QPoint& pos)
         });
     detailsAct->setEnabled(hasSel);
     showListKey(detailsAct, ListKey::Details);
+    {
+        auto* act = m_downloadMenu->addAction(menuIcon("Search.ico"), tr("Why Is This Slow?"), this,
+                                              [this, singleHash]() { showInsight(singleHash); });
+        act->setEnabled(singleSel && dl && !folder && !dl->isComplete());
+    }
     {
         auto* act = m_downloadMenu->addAction(menuIcon("FileComments.ico"), tr("Comme&nts..."), this,
             [this, focusHash, allHashes]() {
@@ -922,7 +943,7 @@ void TransferPanel::onDownloadContextMenu(const QPoint& pos)
     if (hasSel && std::all_of(selectedDls.begin(), selectedDls.end(), [](const DownloadRow* d) { return d && d->isEd3k(); })) {
         // "Preview" is the action or, in ext mode, its submenu (own entries gated above)
         const QSet<QString> ed3kActions{tr("Priority (Download)"), tr("&Pause"), tr("&Stop"), tr("&Resume"), tr("&Cancel"),
-                                        tr("Delete"), tr("&Details..."), tr("Comme&nts..."),
+                                        tr("Delete"), tr("&Details..."), tr("Why Is This Slow?"), tr("Comme&nts..."),
                                         tr("&Open File"), tr("Pre&view"), tr("Preview with"), tr("C&lear Completed"),
                                         tr("Assign To Category"),
                                         pasteLinksText(), tr("Find..."), tr("Show Toolbar"),
@@ -946,7 +967,8 @@ void TransferPanel::onDownloadContextMenu(const QPoint& pos)
             const bool usenetOnly = std::ranges::all_of(selectedDls, [](const DownloadRow* d) {
                 return d->ed3kNetwork == QLatin1String("usenet");
             });
-            QSet<QString> off{tr("&Details..."), tr("Comme&nts..."), tr("Pre&view"), tr("Preview with"), MoveDownloadsAction::menuText(),
+            // was: Details and Preview off too; now the job's own network shows them
+            QSet<QString> off{tr("Comme&nts..."), tr("Preview with"), MoveDownloadsAction::menuText(),
                               Ed3kLinkMenu::copyText(), Ed3kLinkMenu::showText(), tr("Mass Rename..."), tr("Source Handling"),
                               tr("Search Related Files"), tr("&Web Services")};
             if (!usenetOnly)
@@ -954,6 +976,19 @@ void TransferPanel::onDownloadContextMenu(const QPoint& pos)
             for (QAction* act : m_downloadMenu->actions())
                 if (!act->isSeparator() && off.contains(act->text()))
                     act->setEnabled(false);
+            const bool oneJob = singleSel && dl && dl->isNetworkJob();
+            detailsAct->setEnabled(oneJob);
+            for (QAction* act : m_downloadMenu->actions())
+                if (act->text() == tr("Pre&view")) {
+                    // ext mode: the submenu's other entries are eD2K's
+                    if (QMenu* sub = act->menu())
+                        for (QAction* entry : sub->actions())
+                            entry->setEnabled(entry->text() == tr("Pre&view") && oneJob && dl->completedSize > 0);
+                    act->setEnabled(oneJob && dl->completedSize > 0);
+                }
+            if (const QStringList links = networkLinks(allHashes); !links.isEmpty())
+                m_downloadMenu->addAction(menuIcon("Copy.ico"), tr("Copy Download Links"), this,
+                                          [links] { eMule::Clipboard::setText(links.join(u'\n')); });
             m_downloadMenu->popup(m_downloadView->viewport()->mapToGlobal(pos));
             return;
         }
@@ -1104,6 +1139,16 @@ QWidget* TransferPanel::createDownloadsSection()
     m_textFilter = new FilterEdit(widget);
     m_textFilter->setFixedWidth(200);
     m_textFilter->setShown(thePrefs.showExtControls());
+    m_allNetworksCheck = new QCheckBox(tr("Show all downloads"), widget);
+    m_allNetworksCheck->setToolTip(tr("Also list torrents, Usenet and hoster downloads here. They stay in their own "
+                                      "windows and run on as before."));
+    m_allNetworksCheck->setChecked(theUiState.transfersAllNetworks());
+    connect(m_allNetworksCheck, &QCheckBox::toggled, this, [this](bool on) {
+        theUiState.setTransfersAllNetworks(on);
+        requestEd3kDownloads();
+    });
+    updateAllNetworksCheck();
+    headerRow->addWidget(m_allNetworksCheck);
     headerRow->addWidget(m_textFilter);
     headerRow->addWidget(m_categoryTabBar);
     layout->addLayout(headerRow);
@@ -1189,7 +1234,7 @@ QWidget* TransferPanel::createDownloadsSection()
             const QModelIndex catSrcIdx = m_categoryProxy->mapToSource(proxyIdx);
             const QModelIndex srcIdx = m_downloadProxy->mapToSource(catSrcIdx);
             // #320: a candidate file has no client to show
-            if (const auto* src = m_downloadModel->sourceAt(srcIdx); src && !src->candidate) {
+            if (const auto* src = m_downloadModel->sourceAt(srcIdx); src && src->isClient()) {
                 const QString parentHash = m_downloadModel->hashOf(srcIdx);
                 fetchAndShowClientDetails(src->userHash,
                                           makeSourceWalker(parentHash, src->userHash));
@@ -1256,7 +1301,7 @@ QWidget* TransferPanel::createDownloadsSection()
                 return;
             }
             // #320: a candidate file has no client to show
-            if (const auto* src = m_downloadModel->sourceAt(srcIdx); src && !src->candidate) {
+            if (const auto* src = m_downloadModel->sourceAt(srcIdx); src && src->isClient()) {
                 const QString parentHash = m_downloadModel->hashOf(srcIdx);
                 fetchAndShowClientDetails(src->userHash,
                                           makeSourceWalker(parentHash, src->userHash));
@@ -1557,12 +1602,11 @@ QToolBar* TransferPanel::createActionToolbar()
     toolbar->addSeparator();
 
     // Group 2: Open File / Open Folder / Preview / Details / Comments / eD2K Links
-    auto* actOpenFile = toolbar->addAction(
+    m_actOpenFile = toolbar->addAction(
         skinIcon(QStringLiteral(":/icons/FileOpen.ico")), tr("Open File"));
-    connect(actOpenFile, &QAction::triggered, this, [this]() {
-        openDownload(saveDownloadSelection());
+    connect(m_actOpenFile, &QAction::triggered, this, [this]() {
+        openDownload(singleSelectedDownload());
     });
-    m_selectionActions.append(actOpenFile);
 
     auto* actOpenFolder = toolbar->addAction(
         skinIcon(QStringLiteral(":/icons/FolderOpen.ico")), tr("Open Folder"));
@@ -1651,6 +1695,7 @@ QToolBar* TransferPanel::createActionToolbar()
     // Start with all selection-dependent actions disabled (nothing selected)
     for (auto* act : m_selectionActions)
         act->setEnabled(false);
+    m_actOpenFile->setEnabled(false);
     m_actPause->setEnabled(false);
     m_actStop->setEnabled(false);
     m_actResume->setEnabled(false);
@@ -1784,7 +1829,7 @@ void TransferPanel::requestEd3kDownloads()
 {
     if (!m_ipc || !m_ipc->isConnected())
         return;
-    m_ipc->requestEd3kDownloads(this, m_ed3kRows.serial(), [this](const IpcMessage& resp) {
+    m_ipc->requestEd3kDownloads(this, m_ed3kRows.serial(), theUiState.transfersAllNetworks() && hasOtherNetworks(), [this](const IpcMessage& resp) {
         if (resp.type() == IpcMsgType::Result && resp.fieldBool(0))
             takeEd3kDownloads(resp.fieldMap(1));
     });
@@ -1988,6 +2033,7 @@ void TransferPanel::requestDownloadSources(const QString& hash)
 
     IpcMessage req(IpcMsgType::GetDownloadSources);
     req.append(hash);
+    req.append(true);   // a line per network and the lookup too
     m_ipc->sendPoll(this, std::move(req), [this, hash](const IpcMessage& resp) {
         if (resp.type() != IpcMsgType::Result || !resp.fieldBool(0))
             return;
@@ -1998,6 +2044,11 @@ void TransferPanel::requestDownloadSources(const QString& hash)
 
         for (const auto& val : arr) {
             const QCborMap m = val.toMap();
+            if (m.contains(QStringLiteral("info"))) {
+                if (auto info = downloadInfoRow(m))
+                    sources.push_back(std::move(*info));
+                continue;
+            }
             SourceRow src;
             // A4AF sources are an advanced-mode row
             src.a4af = m.value(QStringLiteral("a4af")).toBool();
@@ -2340,13 +2391,46 @@ void TransferPanel::copyEd2kLink(const QString& hash)
     }
 }
 
-void TransferPanel::copyEd2kLinks(const QStringList& hashes)
+bool TransferPanel::hasOtherNetworks()
+{
+    return (thePrefs.btEnabled() && !thePrefs.btSingleTransferOn())
+        || (thePrefs.usenetEnabled() && !thePrefs.usenetSingleTransferOn())
+        || (thePrefs.hosterDownloadsOn() && !thePrefs.hosterSingleTransferOn());
+}
+
+void TransferPanel::updateAllNetworksCheck()
+{
+    m_allNetworksCheck->setVisible(hasOtherNetworks());
+}
+
+void TransferPanel::showInsight(const QString& hash)
+{
+    const DownloadRow* d = m_downloadModel->findByHash(hash);
+    if (!d || d->isFolder() || !m_ipc || !m_ipc->isConnected())
+        return;
+    (new DownloadInsightDialog(m_ipc, hash, d->fileName, this))->show();
+}
+
+QStringList TransferPanel::networkLinks(const QStringList& hashes) const
 {
     QStringList links;
     for (const QString& hash : hashes) {
+        const DownloadRow* d = m_downloadModel->findByHash(hash);
+        if (!d || !d->isNetworkJob() || d->networkLink.isEmpty())
+            continue;
+        links << (d->ed3kNetwork == QLatin1String("torrent") ? gui::torrentMagnetLink(d->networkLink, d->fileName)
+                                                             : d->networkLink);
+    }
+    return links;
+}
+
+void TransferPanel::copyEd2kLinks(const QStringList& hashes)
+{
+    QStringList links = networkLinks(hashes);
+    for (const QString& hash : hashes) {
         for (int i = 0; i < m_downloadModel->downloadCount(); ++i) {
             const auto* dl = m_downloadModel->downloadAt(i);
-            if (dl && dl->hash == hash) {
+            if (dl && dl->hash == hash && !dl->isNetworkJob()) {
                 links.append(ed2kFileLink(dl->fileName, static_cast<uint64>(dl->fileSize), dl->hash));
                 break;
             }
@@ -2433,6 +2517,10 @@ void TransferPanel::sendPreview(const QString& hash)
     // An application of PreviewApps.dat that lists the extension comes first
     // (MFC CPartFile::PreviewFile, srchybrid/PartFile.cpp:3497).
     if (const DownloadRow* dl = m_downloadModel->findByHash(hash)) {
+        if (dl->isNetworkJob()) {   // no stream under its key: its network knows the file
+            emit networkPreviewRequested(dl->ed3kNetwork, dl->networkId());
+            return;
+        }
         if (const int app = previewApps().appForFileName(dl->fileName); app >= 0) {
             previewWith(hash, app);
             return;
@@ -2602,6 +2690,21 @@ QString TransferPanel::streamUrl(const QString& hash) const
     return daemonStreamUrl(m_ipc, hash, m_streamToken);
 }
 
+bool TransferPanel::canOpenDownload(const DownloadRow* dl) const
+{
+    if (!dl || !m_ipc)
+        return false;
+    if (dl->isFolder())
+        return true;
+    if (!dl->isComplete())
+        return false;
+    if (m_ipc->isLocalConnection())
+        return true;
+    // remote: a job has no stream; a collection comes over IPC, the rest over the web server
+    return !dl->isNetworkJob()
+        && (getED2KFileTypeID(dl->fileName) == ED2KFileType::EmuleCollection || !streamUrl(dl->hash).isEmpty());
+}
+
 void TransferPanel::openDownload(const QString& hash)
 {
     if (hash.isEmpty())
@@ -2616,14 +2719,20 @@ void TransferPanel::openDownload(const QString& hash)
         }
     }
 
-    // ed3k: opened from its path by a local GUI (no stream of it over the web server)
+    // ed3k: a local GUI opens the path itself; a remote one takes the ways below, the web
+    // server and the collection viewer know the root too
     if (const DownloadRow* dl = m_downloadModel->findByHash(hash); dl && dl->isEd3k()) {
-        if (dl->isFolder())
+        if (dl->isFolder()) {
             sendOpenFolder(hash);
-        else if (m_ipc && m_ipc->isLocalConnection() && dl->isComplete()
-                 && requireLocalFile(this, dl->ed3kPath, dl->fileName))
+            return;
+        }
+        if (!dl->isComplete())
+            return;
+        const bool local = m_ipc && m_ipc->isLocalConnection();
+        if (local && requireLocalFile(this, dl->ed3kPath, dl->fileName))
             QDesktopServices::openUrl(QUrl::fromLocalFile(dl->ed3kPath));
-        return;
+        if (local || dl->isNetworkJob())   // a job has no root: no stream under its key
+            return;
     }
 
     // A finished collection opens in our viewer. MFC shell-opens it and gets the
@@ -2749,10 +2858,15 @@ void TransferPanel::fetchAndShowFileDetails(const QString& hash,
 {
     if (!m_ipc || !m_ipc->isConnected() || hash.isEmpty())
         return;
-    // single transfer mode rows have no Details (their network's tab is hidden)
-    if (const DownloadRow* d = m_downloadModel->findByHash(hash); d && d->isNetworkJob())
+    // was: no Details for these rows; their network has them, its window hidden or not
+    if (const DownloadRow* d = m_downloadModel->findByHash(hash); d && d->isNetworkJob()) {
+        // a hoster download has no Details of its own: its row there, else what feeds it
+        if (d->ed3kNetwork == QLatin1String("hoster") && d->networkMode)
+            showInsight(hash);
+        else
+            emit networkDetailsRequested(d->ed3kNetwork, d->networkId());
         return;
-    else if (d && d->isFolder()) {
+    } else if (d && d->isFolder()) {
         Ed3kFolderDetailDialog::open(this, m_ipc, folderId(hash));
         return;
     }
@@ -2843,6 +2957,14 @@ QStringList TransferPanel::saveDownloadSelectionMulti() const
         return dl && !dl->folderHash.isEmpty() && seen.contains(dl->folderHash);
     });
     return result;
+}
+
+QString TransferPanel::singleSelectedDownload() const
+{
+    QStringList hashes = saveDownloadSelectionMulti();
+    if (hashes.size() > 1)
+        hashes = filesOf(hashes);   // as the download menu counts them
+    return hashes.size() == 1 ? hashes.first() : QString();
 }
 
 std::vector<const ClientRow*> TransferPanel::selectedClients(QTreeView* view, ClientListModel* model,
@@ -3029,6 +3151,13 @@ void TransferPanel::updateActionStates()
     m_actResume->setEnabled(hasSelection && canResume);
     m_actCancel->setEnabled(hasSelection);
     m_actCancel->setText(cancelActionText(selectedDls));
+    updateOpenFileAction();
+}
+
+void TransferPanel::updateOpenFileAction()
+{
+    if (m_actOpenFile)
+        m_actOpenFile->setEnabled(canOpenDownload(m_downloadModel->findByHash(singleSelectedDownload())));
 }
 
 QString TransferPanel::clientViewName(int clientView)
@@ -3205,6 +3334,7 @@ void TransferPanel::applyExtColumns()
 void TransferPanel::applyDisplayOptions()
 {
     m_statusFilterBar->setRowOn(theUiState.showDownloadStatusFilter());
+    updateAllNetworksCheck();
     m_downloadProxy->setSortHistoryEnabled(theUiState.downloadSortHistory());
     const bool buttons = thePrefs.showTransToolbar();
     m_toolbar1->setButtonsVisible(buttons);
@@ -3592,6 +3722,13 @@ void TransferPanel::onClientContextMenu(QTreeView* view, ClientListModel* model,
 void TransferPanel::showSourceContextMenu(const SourceRow& src, const QString& parentHash,
                                           const QPoint& globalPos)
 {
+    // a network's sum or the lookup: what it says, and the diagnosis
+    if (src.info == SourceInfo::Network || src.info == SourceInfo::Lookup) {
+        QMenu infoMenu(this);
+        infoMenu.addAction(menuIcon("FileInfo.ico"), tr("Why Is This Slow?"), this, [this, parentHash] { showInsight(parentHash); });
+        infoMenu.exec(globalPos);
+        return;
+    }
     // #320: a candidate file of another network: no client behind it, only its name
     if (src.candidate) {
         QMenu candMenu(this);
@@ -3816,7 +3953,7 @@ DetailWalker TransferPanel::makeSourceWalker(const QString& parentHash,
     DetailWalker walker;
     walker.step = [this, anchor](int delta) -> QString {
         const QModelIndex from = sourceIndexFor(anchor->first, anchor->second);
-        const QModelIndex to = ViewNav::step(m_downloadView, from, delta, &isSourceIndex);
+        const QModelIndex to = ViewNav::step(m_downloadView, from, delta, &isClientIndex);
         if (!to.isValid())
             return {};
 
@@ -3832,7 +3969,7 @@ DetailWalker TransferPanel::makeSourceWalker(const QString& parentHash,
     };
     walker.canStep = [this, anchor](int delta) {
         return ViewNav::peekStep(m_downloadView, sourceIndexFor(anchor->first, anchor->second),
-                                 delta, &isSourceIndex).isValid();
+                                 delta, &isClientIndex).isValid();
     };
     return walker;
 }
@@ -3932,6 +4069,18 @@ void TransferPanel::removeSelectedDownloads()
             return;
         sendDownloadActionBatch(toCancel, 2);
     }
+    // a finished torrent, Usenet or hoster download has one entry: it leaves its own window too
+    QStringList shared;
+    for (const QString& hash : std::as_const(completed))
+        if (const DownloadRow* dl = m_downloadModel->findByHash(hash); dl && dl->isNetworkJob() && !dl->networkMode)
+            shared << dl->fileName;
+    if (!shared.isEmpty()
+        && QMessageBox::question(this, tr("Remove Downloads"),
+                                 tr("Remove %n finished download(s) from their own window too? A torrent stops seeding. "
+                                    "The files stay on disk.", nullptr, int(shared.size())),
+                                 QMessageBox::Yes | QMessageBox::No, QMessageBox::No)
+            != QMessageBox::Yes)
+        return;
     if (!completed.isEmpty())
         sendClearCompleted(completed);
 }
@@ -4134,12 +4283,17 @@ void TransferPanel::addUploadFileActions(QMenu& menu, const ClientListModel* mod
     const QString hash = hasFile ? client->uploadFileHash : QString();
     const QString name = hasFile ? client->fileName : QString();
     const QString path = hasFile ? client->uploadFilePath : QString();
+    // both for a complete file: local core opens it in the system app, Preview in the
+    // preview app / player; see the download menu
     auto* previewAct = menu.addAction(menuIcon("Preview.ico"), tr("Pre&view"), this,
                                       [this, hash, name, path]() { previewUploadFile(hash, name, path); });
     previewAct->setEnabled(hasFile);
     if (hasFile && !client->uploadFilePartial) {
-        menu.addAction(menuIcon("FileOpen.ico"), tr("&Open File"), this,
-                       [this, hash, name, path]() { openUploadFile(hash, name, path); });
+        auto* openAct = menu.addAction(menuIcon("FileOpen.ico"), tr("&Open File"), this,
+                                       [this, hash, name, path]() { openUploadFile(hash, name, path); });
+        // remote core: over the web server, collections over IPC
+        openAct->setEnabled(m_ipc && (m_ipc->isLocalConnection() || !streamUrl(hash).isEmpty()
+                                      || getED2KFileTypeID(name) == ED2KFileType::EmuleCollection));
     }
     menu.addSeparator();
 }

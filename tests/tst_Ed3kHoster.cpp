@@ -6,6 +6,7 @@
 /// the Java runtime lookup.
 
 #include "utils/BackgroundFileWriter.h"
+#include "utils/FolderMounts.h"
 #include "utils/ShutdownFlag.h"
 #include "TestHelpers.h"
 
@@ -35,6 +36,7 @@
 #include <QFileInfo>
 #include <QHash>
 #include <QLockFile>
+#include <QLoggingCategory>
 #include <QScopeGuard>
 #include <QSemaphore>
 #include <QSet>
@@ -47,6 +49,7 @@
 #include <QStandardPaths>
 #include <QProcess>
 
+#include <atomic>
 #include <array>
 #include <QTimer>
 #include <QUrl>
@@ -209,6 +212,10 @@ public:
         e.size = std::uint64_t(data.size());
         if (const auto hs = hashes.find(url); hs != hashes.end())
             std::tie(e.hashType, e.hash) = *hs;
+        if (folders.contains(url)) {
+            e = {};
+            e.kind = ResolverEvent::Kind::Folder;
+        }
         const QString h = QUrl(url).host();
         maxRunningChecks[h] = std::max(maxRunningChecks.value(h), ++runningChecks[h]);
         int all = 0;
@@ -221,6 +228,13 @@ public:
         });
         return t;
     }
+    QStringList firsts;   ///< checkFirst() urls, in order
+    TaskId checkFirst(const QString& url, const std::optional<ResolverAccount>& account) override
+    {
+        firsts << url;
+        return check(url, account);
+    }
+    QHash<QString, QList<ResolverLink>> folders;   ///< check(): folders; expand() gives these, none: gone
     QStringList expanded;   ///< expand() urls, in order
     TaskId expand(const QString& url) override
     {
@@ -228,6 +242,13 @@ public:
         expanded << url;
         ResolverEvent e;
         e.kind = ResolverEvent::Kind::Links;
+        if (const auto f = folders.constFind(url); f != folders.cend()) {
+            e.links = *f;
+            if (f->isEmpty())
+                e.kind = ResolverEvent::Kind::Gone;
+            later(t, e);
+            return t;
+        }
         // a DummyCNL link with "bad" in it: nothing decrypts, as with a wrong key
         if (!url.contains(QStringLiteral("dummycnl")) || !QString::fromLatin1(QByteArray::fromHex(url.section(u'#', 1).toLatin1())).contains(QStringLiteral("bad")))
             e.links = {{QStringLiteral("https://fake.example/f/a"), QStringLiteral("a"), QStringLiteral("fake.example"), 1}};
@@ -577,6 +598,12 @@ bool writeHeld(const QString& dir, const QString& key, const QString& url, const
     return met.open(QIODevice::WriteOnly) && met.write(QJsonDocument(o).toJson()) > 0;
 }
 
+QByteArray bytesOf(const QString& path)
+{
+    QFile f(path);
+    return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+}
+
 struct Rig {
     QTemporaryDir tmp;
     Ed3kSession session;
@@ -584,11 +611,13 @@ struct Rig {
     std::unique_ptr<Ed3kHosterJoin> join;
     Ed3kHosterPrefs prefs;
     std::uint32_t smallNetS = 0;   ///< Ed3kSettings::smallNetS
+    std::uint32_t linkFilesMax = 0;   ///< Ed3kSettings::linkFilesMax
 
     bool start(bool enabled)
     {
         Ed3kSettings s = loopback(tmp.filePath(QStringLiteral("cfg")));
         s.smallNetS = smallNetS;
+        s.linkFilesMax = linkFilesMax;
         if (!session.start(s))
             return false;
         join = std::make_unique<Ed3kHosterJoin>(session, tmp.filePath(QStringLiteral("cfg")));
@@ -613,6 +642,39 @@ struct Rig {
         if (!QTest::qWaitFor([&] { return !join->sharedLinks(ids[0]).isEmpty(); }, 10000))
             return 0;
         return ids[0];
+    }
+    /// Stops the join, lets @p edit change each saved item, starts a new one; @p config instead of
+    /// the usual setConfig().
+    bool restartItems(const std::function<void(QJsonObject&)>& edit, const std::function<void(Ed3kHosterJoin&)>& config = {})
+    {
+        join->stop();
+        join.reset();
+        eMule::BackgroundFileWriter::instance().flush();
+        QString path;
+        for (QDirIterator it(tmp.path(), {QStringLiteral("items.json")}, QDir::Files, QDirIterator::Subdirectories); it.hasNext();)
+            path = it.next();
+        QFile f(path);
+        if (path.isEmpty() || !f.open(QIODevice::ReadOnly))
+            return false;
+        QJsonArray list = QJsonDocument::fromJson(f.readAll()).array();
+        f.close();
+        for (int i = 0; i < list.size(); ++i) {
+            QJsonObject o = list.at(i).toObject();
+            edit(o);
+            list[i] = o;
+        }
+        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate) || f.write(QJsonDocument(list).toJson()) < 0)
+            return false;
+        f.close();
+        join = std::make_unique<Ed3kHosterJoin>(session, tmp.filePath(QStringLiteral("cfg")));
+        join->setResolver(&resolver);
+        join->setRetryCapForTests(1);
+        if (config)
+            config(*join);
+        else
+            join->setConfig(prefs, tmp.filePath(QStringLiteral("temp")), tmp.filePath(QStringLiteral("incoming")));
+        join->start();
+        return true;
     }
     /// Stops the join, lets @p edit change each saved link, starts a new one with prefs.
     bool restart(const std::function<void(QJsonObject&)>& edit = {})
@@ -1659,6 +1721,135 @@ private slots:
         QCOMPARE(r.resolver.lastHave, kept);
     }
 
+    /// the core's link table full: an item waiting for another hoster's quota gives up its link,
+    /// with none left the item waits (was: Failed for good), also one an older build failed
+    void linkTableFull_waitsInsteadOfFailing()
+    {
+        using S = Ed3kHosterJoin::State;
+        using R = Ed3kHosterJoin::Reason;
+        Rig r;
+        r.resolver.hosts += QStringLiteral("quota.example");
+        const QString q = QStringLiteral("https://quota.example/f/1");
+        r.resolver.quotaUrls = {q};
+        QVERIFY(r.start(true));
+        const auto waiting = r.join->addLinks(q);
+        QTRY_COMPARE_WITH_TIMEOUT(r.state(waiting[0]), S::Waiting, 20000);
+        QCOMPARE(r.join->item(waiting[0])->reason, R::HosterQuota);
+        const qint64 until = r.join->item(waiting[0])->waitUntil;
+
+        auto* eng = r.session.engine();
+        QVERIFY(eng);
+        std::vector<std::uint64_t> filler;
+        int n = 0;
+        const auto fill = [&] {
+            for (int i = 0; i < 10000; ++i) {
+                const auto link = eng->linkAddRootless(QStringLiteral("https://fill.example/f/%1").arg(n++).toStdString());
+                if (!link)
+                    return link.error() == ::ed3k::Error::Busy;
+                filler.push_back(*link);
+            }
+            return false;
+        };
+        QVERIFY(fill());
+        const auto a = r.join->addLinks(QStringLiteral("https://fake.example/t/a"));
+        QTRY_COMPARE_WITH_TIMEOUT(r.state(a[0]), S::Complete, 60000);
+        QCOMPARE(r.state(waiting[0]), S::Waiting);   // its turn stays
+        QCOMPARE(r.join->item(waiting[0])->waitUntil, until);
+
+        QVERIFY(fill());
+        const auto b = r.join->addLinks(QStringLiteral("https://fake.example/t/b"));
+        QTRY_COMPARE_WITH_TIMEOUT(r.state(b[0]), S::Waiting, 20000);
+        QCOMPARE(r.join->item(b[0])->reason, R::Busy);
+        QVERIFY(r.join->item(b[0])->waitUntil > QDateTime::currentMSecsSinceEpoch());
+
+        // saved as Failed by an older build: on again at the next start
+        r.join->stop();
+        r.join.reset();
+        eMule::BackgroundFileWriter::instance().flush();
+        int edited = 0;
+        for (QDirIterator it(r.tmp.path(), {QStringLiteral("*.hoster.part.met")}, QDir::Files, QDirIterator::Subdirectories); it.hasNext();) {
+            QFile f(it.next());
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
+            f.close();
+            if (!o.value(QStringLiteral("url")).toString().endsWith(QLatin1StringView("/t/b")))
+                continue;
+            o[QStringLiteral("state")] = int(S::Failed);
+            o[QStringLiteral("reason")] = int(R::LinkRefused);
+            o[QStringLiteral("reasonArg")] = QStringLiteral("busy (-16)");
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            f.write(QJsonDocument(o).toJson());
+            ++edited;
+        }
+        QCOMPARE(edited, 1);
+        for (const std::uint64_t link : filler)
+            (void)eng->linkRemove(link);
+        r.join = std::make_unique<Ed3kHosterJoin>(r.session, r.tmp.filePath(QStringLiteral("cfg")));
+        r.join->setResolver(&r.resolver);
+        r.join->setTickMsForTests(200);
+        r.join->setConfig(r.prefs, r.tmp.filePath(QStringLiteral("temp")), r.tmp.filePath(QStringLiteral("incoming")));
+        r.join->start();
+        QTRY_COMPARE_WITH_TIMEOUT(r.resolver.opened.count(QStringLiteral("https://fake.example/t/b")), 1, 60000);
+    }
+
+    /// the core's table of files with links full: told once, not per item and tick; handed out once
+    /// there is room
+    void shareTableFull_toldOnceThenHandedOut()
+    {
+        static std::atomic<int> s_full{0}, s_refused{0}, s_out{0};
+        s_full = s_refused = s_out = 0;
+        static QtMessageHandler s_previous = nullptr;
+        const bool wasDebug = eMule::lcEmuleHoster().isDebugEnabled();
+        const_cast<QLoggingCategory&>(eMule::lcEmuleHoster()).setEnabled(QtDebugMsg, true);
+        s_previous = qInstallMessageHandler([](QtMsgType type, const QMessageLogContext& ctx, const QString& msg) {
+            s_full += msg.contains(QLatin1StringView("table of files with links is full"));
+            s_refused += msg.contains(QLatin1StringView("links not shared"));
+            s_out += msg.contains(QLatin1StringView("handed out with the file"));
+            if (s_previous)
+                s_previous(type, ctx, msg);
+        });
+        const auto restore = qScopeGuard([wasDebug] {
+            qInstallMessageHandler(s_previous);
+            const_cast<QLoggingCategory&>(eMule::lcEmuleHoster()).setEnabled(QtDebugMsg, wasDebug);
+        });
+
+        Rig r;
+        r.linkFilesMax = 50;
+        QVERIFY(r.start(true));
+        r.join->setShareRoomMsForTests(300);
+        auto* eng = r.session.engine();
+        QVERIFY(eng);
+        const std::vector<std::string> url{"https://fill.example/f/1"};
+        std::vector<::ed3k::Root> filler;
+        bool full = false;
+        for (int i = 0; i < 10000 && !full; ++i) {
+            ::ed3k::Root root{};
+            root.bytes[0] = std::uint8_t(i);
+            root.bytes[1] = std::uint8_t(i >> 8);
+            root.bytes[2] = 1;
+            if (const auto ok = eng->linkShare(root, url); ok) {
+                filler.push_back(root);
+            } else {
+                QCOMPARE(ok.error(), ::ed3k::Error::Busy);
+                full = true;
+            }
+        }
+        QVERIFY(full);
+        QCOMPARE(filler.size(), std::size_t(50));
+
+        QVERIFY(r.completeOne(QStringLiteral("https://fake.example/t/a")));
+        QVERIFY(r.completeOne(QStringLiteral("https://fake.example/t/b")));
+        QTRY_COMPARE_WITH_TIMEOUT(s_full.load(), 1, 10000);
+        QTest::qWait(2000);   // ~10 ticks, ~5 tries
+        QCOMPARE(s_full.load(), 1);
+        QCOMPARE(s_refused.load(), 0);
+        QCOMPARE(s_out.load(), 0);
+
+        for (int i = 0; i < 2; ++i)
+            QVERIFY(eng->linkShare(filler[std::size_t(i)], {}));
+        QTRY_COMPARE_WITH_TIMEOUT(s_out.load(), 2, 10000);
+    }
+
     /// unfinished downloads are looked up again: a dead link goes on in ed3k, one that waits for
     /// its hoster gets the root and keeps its turn. "Find links on ed3k" off: no lookup at all
     void relook_findsLaterRecords()
@@ -2098,6 +2289,112 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(r.state(a[0]), Ed3kHosterJoin::State::Complete, 60000);
     }
 
+    /// a folder link in a package: its links take its place there, with its priority, "Find links on
+    /// ed3k" and passwords; the folder is no removal of the user's
+    void folder_replacedInItsPackage()
+    {
+        Rig r;
+        QVERIFY(r.start(true));
+        const QString folder = QStringLiteral("https://fake.example/users/x/1/Pack");
+        const auto file = [](int i) { return QStringLiteral("https://fake.example/d/%1").arg(i); };
+        QList<ResolverLink> links;
+        for (int i = 0; i < 3; ++i) {
+            links.append({file(i), QStringLiteral("f%1.bin").arg(i), {}, 1});
+            links.last().package = QStringLiteral("Named by the plugin");
+        }
+        links.append({folder, {}, {}, 0});   // itself: skipped
+        r.resolver.folders[folder] = links;
+        const auto ids = r.join->addMirrored({{folder}}, QStringLiteral("Mega"), 0, {QStringLiteral("pw")});
+        QCOMPARE(ids.size(), 1);
+        const quint32 pkg = r.join->item(ids[0])->packageId;
+        r.join->setPriority(ids[0], 2);
+        r.join->setFind(ids[0], -1);
+
+        QTRY_VERIFY_WITH_TIMEOUT(!r.join->item(ids[0]), 20000);
+        QCOMPARE(r.resolver.expanded, QStringList{folder});
+        const auto items = r.join->items();
+        QCOMPARE(items.size(), 3);
+        for (const auto& it : items) {
+            QVERIFY(it.url.startsWith(QStringLiteral("https://fake.example/d/")));
+            QCOMPARE(it.packageId, pkg);
+            QCOMPARE(it.package, QStringLiteral("Mega"));
+            QCOMPARE(it.priority, 2);
+            QCOMPARE(it.find, -1);
+            QCOMPARE(it.passwords, QStringList{QStringLiteral("pw")});
+        }
+        QVERIFY(!r.join->wasRemoved(folder));
+        for (const auto& it : items)
+            QTRY_COMPARE_WITH_TIMEOUT(r.state(it.id), Ed3kHosterJoin::State::Complete, 60000);
+    }
+
+    /// no package: the plugin's names, else the folder's; a folder in a folder opens too, two
+    /// naming each other end
+    void folder_packagesAndNesting()
+    {
+        Rig r;
+        QVERIFY(r.start(true));
+        const QString folder = QStringLiteral("https://fake.example/u/Outer");
+        const QString inner = QStringLiteral("https://fake.example/u/Inner");
+        ResolverLink a{QStringLiteral("https://fake.example/d/a"), QStringLiteral("a"), {}, 1};
+        a.package = QStringLiteral("Title");
+        r.resolver.folders[folder] = {a, {QStringLiteral("https://fake.example/d/b"), QStringLiteral("b"), {}, 1}, {inner, {}, {}, 0}};
+        r.resolver.folders[inner] = {{QStringLiteral("https://fake.example/d/c"), QStringLiteral("c"), {}, 1}};
+        QCOMPARE(r.join->addLinks(folder).size(), 1);
+        const auto packageOf = [&](const QString& url) {
+            for (const auto& it : r.join->items())
+                if (it.url == url)
+                    return it.package;
+            return QString();
+        };
+        QTRY_COMPARE_WITH_TIMEOUT(packageOf(QStringLiteral("https://fake.example/d/c")), QStringLiteral("Outer"), 20000);
+        QCOMPARE(packageOf(QStringLiteral("https://fake.example/d/a")), QStringLiteral("Title"));
+        QCOMPARE(packageOf(QStringLiteral("https://fake.example/d/b")), QStringLiteral("Outer"));
+        QCOMPARE(r.join->items().size(), 3);
+
+        const QString x = QStringLiteral("https://fake.example/u/x");
+        const QString y = QStringLiteral("https://fake.example/u/y");
+        r.resolver.folders[x] = {{y, {}, {}, 0}};
+        r.resolver.folders[y] = {{x, {}, {}, 0}};
+        QCOMPARE(r.join->addLinks(x).size(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(std::ranges::any_of(r.join->items(), [](const auto& it) {
+            return it.state == Ed3kHosterJoin::State::Complete && it.reason == Ed3kHosterJoin::Reason::Folder;
+        }), 30000);
+    }
+
+    /// a full list keeps the folder, Retry (after a restart too) puts its links in; an empty
+    /// folder is gone
+    void folder_keptWhenFullThenRetried()
+    {
+        Rig r;
+        r.prefs.maxItems = 2;
+        QVERIFY(r.start(true));
+        const QString folder = QStringLiteral("https://fake.example/u/Full");
+        r.resolver.folders[folder] = {{QStringLiteral("https://fake.example/d/1"), QStringLiteral("1"), {}, 1},
+                                      {QStringLiteral("https://fake.example/d/2"), QStringLiteral("2"), {}, 1}};
+        const auto ids = r.join->addLinks(folder, QStringLiteral("P"));
+        QTRY_COMPARE_WITH_TIMEOUT(r.state(ids[0]), Ed3kHosterJoin::State::Complete, 20000);
+        QCOMPARE(r.join->item(ids[0])->reason, Ed3kHosterJoin::Reason::Folder);
+        QCOMPARE(r.join->item(ids[0])->reasonArg, QStringLiteral("2"));
+        QCOMPARE(r.join->items().size(), 2);
+        const quint32 pkg = r.join->item(ids[0])->packageId;
+
+        r.prefs.maxItems = 100;
+        QVERIFY(r.restart());
+        QTRY_VERIFY(!r.join->isStarting());
+        QVERIFY(r.join->item(ids[0]));
+        r.join->retry(ids[0]);
+        QTRY_VERIFY_WITH_TIMEOUT(!r.join->item(ids[0]), 20000);
+        const auto items = r.join->items();
+        QCOMPARE(items.size(), 2);
+        for (const auto& it : items)
+            QCOMPARE(it.packageId, pkg);
+
+        const QString empty = QStringLiteral("https://fake.example/u/Empty");
+        r.resolver.folders[empty] = {};
+        const auto gone = r.join->addLinks(empty);
+        QTRY_COMPARE_WITH_TIMEOUT(r.state(gone[0]), Ed3kHosterJoin::State::Gone, 20000);
+    }
+
     /// a package: one id and name for its items, its own folder under incoming, kept over a
     /// restart; joining by id, never nested; the folder goes with its last file
     void packages_groupAndFolder()
@@ -2518,6 +2815,239 @@ private slots:
                  QDir(r.tmp.filePath(QStringLiteral("incoming"))).absolutePath());
     }
 
+    /// a volume given up before its set was whole: extracted once proven to be of it, else failed
+    void extract_failedVolumeOfExtractedSet()
+    {
+        using Reason = Ed3kHosterJoin::Reason;
+        Rig r;
+        const QString zip = r.tmp.filePath(QStringLiteral("src.zip"));
+        QVERIFY(writeZip(zip, {{QStringLiteral("a.txt"), QByteArray("alpha")}, {QStringLiteral("b.bin"), content(300 * 1024)}}));
+        const QByteArray whole = bytesOf(zip);
+        const qsizetype half = whole.size() / 2;
+        r.resolver.data = whole.left(half);
+        r.resolver.fileName = QStringLiteral("set.zip.001");
+        QVERIFY(r.start(true));
+        const auto a = r.join->addLinks(QStringLiteral("https://fake.example/v/1"), QStringLiteral("Vol"));
+        QCOMPARE(a.size(), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(r.join->item(a[0])->reason, Reason::UnpackFailed, 60000);
+        // the other part: its unpack reads both
+        r.resolver.data = whole.mid(half);
+        r.resolver.fileName = QStringLiteral("set.zip.002");
+        const auto b = r.join->addLinks(QStringLiteral("https://fake.example/v/2"), {}, r.join->item(a[0])->packageId);
+        QCOMPARE(b.size(), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(r.join->item(b[0])->reason, Reason::Unpacked, 60000);
+        QCOMPARE(r.join->item(a[0])->reason, Reason::Unpacked);
+
+        // a stale failure of an older build: the listing against the folder decides
+        const auto stale = [&] {
+            return r.restartItems([&](QJsonObject& o) {
+                if (o.value(QStringLiteral("id")).toInteger() == qint64(a[0])) {
+                    o[QStringLiteral("reason")] = int(Reason::UnpackFailed);
+                    o[QStringLiteral("reasonArg")] = QStringLiteral("the archive is gone");
+                }
+            });
+        };
+        QVERIFY(stale());
+        QTRY_COMPARE_WITH_TIMEOUT(r.join->item(a[0])->reason, Reason::Unpacked, 10000);
+        const QString dest = QDir(r.tmp.filePath(QStringLiteral("incoming"))).filePath(QStringLiteral("Vol"));
+        QCOMPARE(r.join->item(a[0])->reasonArg, dest);
+        // something of it is not there: stays failed
+        QVERIFY(QFile::remove(QDir(dest).filePath(QStringLiteral("a.txt"))));
+        QVERIFY(stale());
+        QTest::qWait(1500);
+        QCOMPARE(r.join->item(a[0])->reason, Reason::UnpackFailed);
+    }
+
+    /// Extract from the menu: also with automatic extraction off, again with or without overwriting
+    void extract_onRequest()
+    {
+        using Reason = Ed3kHosterJoin::Reason;
+        Rig r;
+        const QString zip = r.tmp.filePath(QStringLiteral("src.zip"));
+        QVERIFY(writeZip(zip, {{QStringLiteral("a.txt"), QByteArray("alpha")}}));
+        r.resolver.data = bytesOf(zip);
+        r.resolver.fileName = QStringLiteral("release.zip");
+        r.prefs.extract = false;
+        r.prefs.deleteArchives = true;   // greyed out while extract is off: not applied
+        QVERIFY(r.start(true));
+        const auto ids = r.join->addLinks(QStringLiteral("https://fake.example/z/m1"), QStringLiteral("Man"));
+        QCOMPARE(ids.size(), 1);
+        QString why;
+        QCOMPARE(r.join->extract(ids, false, &why), 0);   // not downloaded yet
+        QVERIFY(!why.isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(r.state(ids[0]), Ed3kHosterJoin::State::Complete, 60000);
+        const QString file = r.join->item(ids[0])->file;
+        const QDir dest(QDir(r.tmp.filePath(QStringLiteral("incoming"))).filePath(QStringLiteral("Man")));
+        QCOMPARE(QFileInfo(file).absolutePath(), dest.absolutePath());
+
+        QCOMPARE(r.join->extract(ids, false), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(r.join->item(ids[0])->reason, Reason::Unpacked, 30000);
+        QCOMPARE(bytesOf(dest.filePath(QStringLiteral("a.txt"))), QByteArray("alpha"));
+        QVERIFY(QFileInfo::exists(file));
+        QCOMPARE(dest.entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot).size(), 2);   // no scratch left
+
+        QFile old(dest.filePath(QStringLiteral("a.txt")));
+        QVERIFY(old.open(QIODevice::WriteOnly | QIODevice::Truncate) && old.write("edited") == 6);
+        old.close();
+        QCOMPARE(r.join->extract(ids, false), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(r.join->item(ids[0])->reason, Reason::Unpacked, 30000);
+        QCOMPARE(bytesOf(dest.filePath(QStringLiteral("a.txt"))), QByteArray("edited"));
+        QCOMPARE(bytesOf(dest.filePath(QStringLiteral("a (1).txt"))), QByteArray("alpha"));
+        QCOMPARE(r.join->extract(ids, true), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(r.join->item(ids[0])->reason, Reason::Unpacked, 30000);
+        QCOMPARE(bytesOf(dest.filePath(QStringLiteral("a.txt"))), QByteArray("alpha"));
+        QCOMPARE(dest.entryList(QDir::Files).size(), 3);
+
+        // its archive deleted: refused, still extracted
+        QVERIFY(QFile::remove(file));
+        why.clear();
+        QCOMPARE(r.join->extract(ids, true, &why), 0);
+        QVERIFY(!why.isEmpty());
+        QCOMPARE(r.join->item(ids[0])->reason, Reason::Unpacked);
+    }
+
+    /// several archives in one package: each is extracted as soon as its own parts are there
+    void extract_independentSetsOfAPackage()
+    {
+        using Reason = Ed3kHosterJoin::Reason;
+        Rig r;
+        const QString zip = r.tmp.filePath(QStringLiteral("src.zip"));
+        QVERIFY(writeZip(zip, {{QStringLiteral("one.txt"), QByteArray("1")}}));
+        r.resolver.data = bytesOf(zip);
+        const QString stuck = QStringLiteral("https://fake.example/z/stuck");
+        r.resolver.quotaUrls = {stuck};
+        r.resolver.fileName = QStringLiteral("two.zip");
+        QVERIFY(r.start(true));
+        const auto b = r.join->addLinks(stuck, QStringLiteral("Many"));
+        QCOMPARE(b.size(), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(r.join->item(b[0])->name, QStringLiteral("two.zip"), 20000);
+        r.resolver.fileName = QStringLiteral("one.zip");
+        const auto a = r.join->addLinks(QStringLiteral("https://fake.example/z/one"), {}, r.join->item(b[0])->packageId);
+        QCOMPARE(a.size(), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(r.join->item(a[0])->reason, Reason::Unpacked, 60000);
+        QVERIFY(r.state(b[0]) != Ed3kHosterJoin::State::Complete);
+        QCOMPARE(r.join->extract(a, true), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(r.join->item(a[0])->reason, Reason::Unpacked, 30000);
+        QCOMPARE(r.join->extract(b, true), 0);
+    }
+
+    /// unknown .met files on a cloud mount hold no archive elsewhere (hours); on a local disk they do.
+    /// A set that does not open or has a gap meanwhile is not failed before the scan is through
+    void extract_whileACloudMountIsScanned_data()
+    {
+        QTest::addColumn<bool>("cloud");
+        QTest::addColumn<QString>("kind");
+        QTest::newRow("whole, cloud") << true << QStringLiteral("whole");
+        QTest::newRow("whole, local") << false << QStringLiteral("whole");
+        QTest::newRow("broken, cloud") << true << QStringLiteral("broken");
+        QTest::newRow("gap, cloud") << true << QStringLiteral("gap");
+    }
+    void extract_whileACloudMountIsScanned()
+    {
+        using Reason = Ed3kHosterJoin::Reason;
+        QFETCH(bool, cloud);
+        QFETCH(QString, kind);
+        Rig r;
+        const QString zip = r.tmp.filePath(QStringLiteral("src.zip"));
+        QVERIFY(writeZip(zip, {{QStringLiteral("a.txt"), QByteArray("alpha")}}));
+        r.resolver.data = kind == QLatin1String("whole") ? bytesOf(zip) : content(5000);
+        r.resolver.fileName = kind == QLatin1String("gap") ? QStringLiteral("set.zip.001") : QStringLiteral("set.zip");
+        QVERIFY(r.start(true));
+        const auto ids = r.join->addLinks(QStringLiteral("https://fake.example/z/c1"), QStringLiteral("Cl"));
+        QCOMPARE(ids.size(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(r.state(ids[0]) == Ed3kHosterJoin::State::Complete && r.join->item(ids[0])->reason != Reason::UnpackWaiting
+                                     && r.join->item(ids[0])->reason != Reason::Unpacking, 60000);
+        if (kind == QLatin1String("gap")) {
+            QFile third(QDir(QFileInfo(r.join->item(ids[0])->file).absolutePath()).filePath(QStringLiteral("set.zip.003")));
+            QVERIFY(third.open(QIODevice::WriteOnly) && third.write("x") == 1);
+        }
+        // in no index: any package may own them
+        const QString other = r.tmp.filePath(QStringLiteral("other"));
+        for (int i = 0; i < 160; ++i)
+            QVERIFY(writeHeld(other, QStringLiteral("%1").arg(i, 16, 16, QLatin1Char('0')),
+                              QStringLiteral("https://fake.example/f/o%1").arg(i), content(1000), 0, /*paused*/ true));
+        if (cloud)
+            eMule::setManualFolderMounts({other});
+        const auto unlist = qScopeGuard([] { eMule::setManualFolderMounts({}); });
+
+        QVERIFY(r.restartItems([](QJsonObject& o) { o[QStringLiteral("reason")] = int(Reason::UnpackWaiting); }, [&](Ed3kHosterJoin& j) {
+            j.setBackgroundScans(true);
+            j.setTickMsForTests(50);
+            j.setMetReadDelayForTests(200);   // 8 at once: ~4 s
+            j.setConfig(r.prefs, QStringList{r.tmp.filePath(QStringLiteral("temp")), other}, r.tmp.filePath(QStringLiteral("incoming")));
+        }));
+        QTRY_VERIFY_WITH_TIMEOUT(r.join->metsListed() >= 160, 10000);
+        bool early = false;       // extracted while the scan ran
+        bool gaveUp = false;      // failed while it ran
+        while (r.join->metsLoading()) {
+            early = early || r.join->item(ids[0])->reason == Reason::Unpacked;
+            gaveUp = gaveUp || r.join->item(ids[0])->reason == Reason::UnpackFailed;
+            QTest::qWait(20);
+        }
+        QCOMPARE(early, cloud && kind == QLatin1String("whole"));
+        QVERIFY(!gaveUp);
+        QTRY_COMPARE_WITH_TIMEOUT(r.join->item(ids[0])->reason,
+                                  kind == QLatin1String("whole") ? Reason::Unpacked : Reason::UnpackFailed, 10000);
+    }
+
+    /// a listing that lacks known .met files (a cloud mount at times): they stay in pending.json,
+    /// their package does not wait for them; out of it once missing for 30 days
+    void pendingIndex_keepsWhatAListingLacks()
+    {
+        Rig r;
+        QVERIFY(r.start(true));
+        const auto ids = r.join->addLinks(QStringLiteral("https://fake.example/f/p1\nhttps://fake.example/f/p2"),
+                                          QStringLiteral("Idx"), 0, /*paused*/ true);
+        QCOMPARE(ids.size(), 2);
+        const QString met = r.join->item(ids[0])->file + QStringLiteral(".met");
+        const QString key = QFileInfo(met).fileName().section(u'.', 0, 0);
+        const QString away = r.tmp.filePath(QStringLiteral("away.met"));
+        QString index;
+        const auto read = [&] { return QJsonDocument::fromJson(bytesOf(index)).object(); };
+        const auto stop = [&] {
+            r.join->stop();
+            r.join.reset();
+            eMule::BackgroundFileWriter::instance().flush();
+        };
+        const auto start = [&] {
+            r.join = std::make_unique<Ed3kHosterJoin>(r.session, r.tmp.filePath(QStringLiteral("cfg")));
+            r.join->setBackgroundScans(true);
+            r.join->setResolver(&r.resolver);
+            r.join->setConfig(r.prefs, r.tmp.filePath(QStringLiteral("temp")), r.tmp.filePath(QStringLiteral("incoming")));
+            r.join->start();
+            return QTest::qWaitFor([&] { return r.join->isStarted() && !r.join->metsLoading(); }, 20000);
+        };
+        stop();
+        for (QDirIterator it(r.tmp.path(), {QStringLiteral("pending.json")}, QDir::Files, QDirIterator::Subdirectories); it.hasNext();)
+            index = it.next();
+        QVERIFY(read().value(QStringLiteral("keys")).toObject().contains(key));
+
+        QVERIFY(QFile::rename(met, away));
+        QVERIFY(start());
+        QCOMPARE(r.join->items().size(), qsizetype(1));
+        stop();
+        QCOMPARE(read().value(QStringLiteral("keys")).toObject().value(key).toArray().at(0).toString(), QStringLiteral("Idx"));
+        QVERIFY(read().value(QStringLiteral("unlisted")).toObject().contains(key));
+
+        QVERIFY(QFile::rename(away, met));   // listed again
+        QVERIFY(start());
+        QCOMPARE(r.join->items().size(), qsizetype(2));
+        stop();
+        QVERIFY(read().value(QStringLiteral("keys")).toObject().contains(key));
+        QVERIFY(!read().contains(QStringLiteral("unlisted")));
+
+        QVERIFY(QFile::remove(met));   // for good
+        QJsonObject o = read();
+        o[QStringLiteral("unlisted")] = QJsonObject{{key, QDateTime::currentMSecsSinceEpoch() - 31LL * 24 * 3600 * 1000}};
+        QFile f(index);
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate) && f.write(QJsonDocument(o).toJson()) > 0);
+        f.close();
+        QVERIFY(start());
+        stop();
+        QVERIFY(!read().value(QStringLiteral("keys")).toObject().contains(key));
+        QVERIFY(!read().contains(QStringLiteral("unlisted")));
+    }
+
     /// §4.1: the downloaded link is vouched for, kept with its check time over a restart
     void shared_vouchedLinkSaved()
     {
@@ -2556,6 +3086,37 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(QDateTime::currentMSecsSinceEpoch() - r.join->sharedLinks(id)[0].checkedAt < 60000, 10000);
         QVERIFY(!r.join->sharedLinks(id)[0].offline);
         QCOMPARE(r.join->item(id)->reason, Ed3kHosterJoin::Reason::None);
+    }
+
+    /// what the user adds, retries or checks goes ahead at the resolver; a recheck does not
+    void check_usersFirst()
+    {
+        Rig r;
+        r.prefs.maxItems = 2;   // full: the folder below stays
+        QVERIFY(r.start(true));
+        const QString u = QStringLiteral("https://fake.example/s/first");
+        QVERIFY(r.completeOne(u));
+        QCOMPARE(r.resolver.firsts, QStringList{u});
+        const int checks = r.resolver.checks;
+        QVERIFY(r.restart(stale));
+        QTRY_COMPARE_WITH_TIMEOUT(r.resolver.checks, checks + 1, 20000);
+        QCOMPARE(r.resolver.firsts.size(), 1);
+
+        const QString dead = QStringLiteral("https://fake.example/s/dead");
+        r.resolver.goneUrls << dead;
+        CheckSpy spy(*r.join);
+        QVERIFY(r.join->checkLinks({dead}));
+        QTRY_COMPARE_WITH_TIMEOUT(spy.status(dead), Ed3kHosterJoin::LinkStatus::Offline, 5000);
+        QCOMPARE(r.resolver.firsts, (QStringList{u, dead}));
+
+        const QString folder = QStringLiteral("https://fake.example/u/First");
+        r.resolver.folders[folder] = {{QStringLiteral("https://fake.example/s/in"), QStringLiteral("in"), {}, 1}};
+        const auto ids = r.join->addLinks(folder);
+        QCOMPARE(ids.size(), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(r.state(ids[0]), Ed3kHosterJoin::State::Complete, 20000);
+        r.resolver.firsts.clear();
+        r.join->retry(ids[0]);
+        QTRY_COMPARE_WITH_TIMEOUT(r.resolver.firsts, QStringList{folder}, 20000);
     }
 
     /// a recheck finds the link gone: withdrawn, the item says so, a links dialog sees it offline
@@ -5386,6 +5947,14 @@ private slots:
         QCOMPARE(failed.first().at(1).toString(), QStringLiteral("login"));
         QCOMPARE(failed.first().at(2).toString(), QStringLiteral("wrong password"));
         QCOMPARE(ready.size(), 1);
+
+        // check: "first" only for the user's
+        (void)r.check(QStringLiteral("https://x.example/1"), std::nullopt);
+        QTRY_VERIFY_WITH_TIMEOUT(readReqs(QStringLiteral("check")), 5000);
+        QVERIFY(!reqs.last().contains(QStringLiteral("first")));
+        (void)r.checkFirst(QStringLiteral("https://x.example/2"), std::nullopt);
+        QTRY_VERIFY_WITH_TIMEOUT(readReqs(QStringLiteral("check")) && reqs.last().value(QStringLiteral("url")) == QStringLiteral("https://x.example/2"), 5000);
+        QCOMPARE(reqs.last().value(QStringLiteral("first")), QJsonValue(true));
         sock.disconnectFromHost();
         QTRY_VERIFY_WITH_TIMEOUT(!r.running(), 10000);
 #endif
@@ -5645,6 +6214,55 @@ private slots:
         QCOMPARE(c->fetchedRevision(), 53800);
         QTest::qWait(200);
         QCOMPARE(http.requestCount(), requests);   // a's check counts for c
+    }
+
+    /// a check right after another, update.json still queued: the updater's own lock is no
+    /// other instance's (was: a 30 s wait); others still see it held until the file is written
+    void resolverUpdater_checkWhileStateQueued()
+    {
+        QTemporaryDir tmp;
+        FakeHttpServer http;
+        QVERIFY(http.isListening());
+        http.handler = [](const QByteArray&, const QByteArray&) -> FakeHttpServer::Response {
+            return {200, R"({"latest":"9.9.9"})"};
+        };
+        const QString dir = tmp.filePath(QStringLiteral("update"));
+        // the writer stands still: what is queued stays queued
+        auto& writer = eMule::BackgroundFileWriter::instance();
+        QSemaphore started;
+        QSemaphore gate;
+        const auto open = qScopeGuard([&] {
+            gate.release();
+            writer.flush();   // the lambda uses the semaphores
+        });
+        writer.write(tmp.filePath(QStringLiteral("block.json")), "x", [&](const QString&, const QByteArray&) {
+            started.release();
+            gate.acquire();
+            return true;
+        });
+        QVERIFY(started.tryAcquire(1, 5000));
+
+        const QString bundled = tmp.filePath(QStringLiteral("bundled.zip"));
+        QVERIFY(writeResolverZip(bundled, "53779", "2"));   // none: no scheduled check
+        Ed3kResolverUpdater u(dir);
+        u.setManifestUrl(http.url(QStringLiteral("/emuleqt-version.json")));
+        u.setBundledZip(bundled);
+        QSignalSpy checked(&u, &Ed3kResolverUpdater::checked);
+        u.setSchedule(true, 24);
+        QTRY_COMPARE_WITH_TIMEOUT(checked.size(), 1, 10000);
+        QVERIFY(writer.pending(dir + QStringLiteral("/update.json")).has_value());
+        const int requests = http.requestCount();
+        u.checkNow();
+        QTRY_COMPARE_WITH_TIMEOUT(checked.size(), 2, 5000);
+        QCOMPARE(http.requestCount(), requests + 1);
+
+        QLockFile other(dir + QStringLiteral("/.fetch.lock"));
+        other.setStaleLockTime(0);
+        QVERIFY(!other.tryLock(0));
+        gate.release();
+        writer.flush();
+        QVERIFY(QFileInfo::exists(dir + QStringLiteral("/update.json")));
+        QVERIFY(other.tryLock(1000));
     }
 
     /// #155: switching to a shared folder copies a fetched zip along; the old folder stays

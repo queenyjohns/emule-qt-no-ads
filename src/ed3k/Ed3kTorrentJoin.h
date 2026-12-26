@@ -143,6 +143,7 @@ protected:
     [[nodiscard]] QString downloadName(const ffi::Root& root, const Download& d) const override;
     void onFileBlock(const Download& d, const ::ed3k::event::Block& b) override;
     bool takeLocalBlock(const Download& d, std::uint64_t offset, std::span<const std::byte> data) override;
+    [[nodiscard]] bool writesBehind(const Download& d) const override;
     void onBlobFetched(const QString& owner, int member, const ::ed3k::Root& root, const QByteArray& data) override;
     void onDownloadHashes(const Download& d, const ::ed3k::Bytes& blob) override;
     [[nodiscard]] std::optional<FileRead> sharedRead(const Shared& s, std::uint64_t offset, std::uint32_t len) const override;
@@ -176,6 +177,8 @@ private:
 
     [[nodiscard]] Join* ensureJoin(const QString& id);
     [[nodiscard]] Join* findJoin(const QString& id) const;
+    /// The ed3k roots known of its members.
+    [[nodiscard]] static std::vector<ffi::Root> memberRoots(const Join& j);
     void dropJoin(const QString& id, bool keepBlob);
     /// libtorrent hashed a piece (hopped onto this thread by the Sink).
     void onPieceHashed(const QString& id, int piece, const QByteArray& data, std::function<void(bool)> done);

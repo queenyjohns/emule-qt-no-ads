@@ -255,6 +255,28 @@ private slots:
         QVERIFY(!Preferences::ipcPortReserved(QString(), from));   // in use, not reserved
     }
 
+    // Networks under the global limits: all by default, each switch saved and mirrored alone
+    void globalLimitNetworks_defaultOnAndRoundTrip()
+    {
+        TempDir tmp;
+        const auto file = tmp.filePath(QStringLiteral("prefs.yaml"));
+        Preferences p;
+        p.load(file);
+        QVERIFY(p.globalLimitUsenet() && p.globalLimitBt() && p.globalLimitHoster());
+        p.setBtMaxDownloadKb(700);
+        p.setGlobalLimitBt(false);
+        p.save();
+
+        Preferences p2;
+        p2.load(file);
+        QVERIFY(p2.globalLimitUsenet());
+        QVERIFY(!p2.globalLimitBt());
+        QVERIFY(p2.globalLimitHoster());
+        QCOMPARE(p2.btMaxDownloadKb(), uint32{700});   // its own limit is not touched
+        QCOMPARE(p2.toIpcMap().value(QStringLiteral("globalLimitBt")).toBool(true), false);
+        QCOMPARE(p2.toIpcMap().value(QStringLiteral("globalLimitUsenet")).toBool(false), true);
+    }
+
     // Turtle (alternative speed): its pair replaces the stored limits and a schedule while on,
     // the stored pair stays as it was; saved
     void altSpeed_overridesLimitsAndRoundTrip()
@@ -275,9 +297,9 @@ private slots:
         QCOMPARE(p.maxDownload(), 30u);
         QCOMPARE(p.configuredMaxUpload(), 100u);   // untouched
         QCOMPARE(p.configuredMaxDownload(), 400u);
-        // the UL:DL ratio holds the turtle pair too (3 KiB/s up: at most 9 down)
+        // the UL:DL ratio holds eD2K + ed3k only, never the global limit
         p.setAltSpeedUp(3);
-        QCOMPARE(p.maxDownload(), 9u);
+        QCOMPARE(p.maxDownload(), 30u);
         p.save();
 
         Preferences p2;
@@ -288,7 +310,7 @@ private slots:
         QCOMPARE(p2.toIpcMap().value(QStringLiteral("altSpeed")).toBool(), true);
         // GUIs show the pair in force, not the stored one
         QCOMPARE(p2.toIpcMap().value(QStringLiteral("inForceUpload")).toInteger(), 3);
-        QCOMPARE(p2.toIpcMap().value(QStringLiteral("inForceDownload")).toInteger(), 9);
+        QCOMPARE(p2.toIpcMap().value(QStringLiteral("inForceDownload")).toInteger(), 30);
         QCOMPARE(p2.toIpcMap().value(QStringLiteral("maxUpload")).toInteger(), 100);
         p2.setAltSpeed(false);
         QCOMPARE(p2.maxUpload(), 100u);
@@ -620,6 +642,22 @@ private slots:
         QCOMPARE(loaded.ed3kCandidateAliasPercent(), 0);
     }
 
+    // ed3k.hideFallbackDays: YAML only, 14 by default, 0 = never
+    void ed3kHideFallbackDays_yamlOnly()
+    {
+        QTemporaryDir dir;
+        const QString file = dir.filePath(QStringLiteral("preferences.yml"));
+        Preferences prefs;
+        prefs.load(file);
+        QCOMPARE(prefs.ed3kHideFallbackDays(), 14);
+        prefs.setEd3kHideFallbackDays(-3);
+        QCOMPARE(prefs.ed3kHideFallbackDays(), 0);
+        QVERIFY(prefs.save());
+        Preferences loaded;
+        loaded.load(file);
+        QCOMPARE(loaded.ed3kHideFallbackDays(), 0);
+    }
+
     // ed3k Kad record store RAM: 0 = engine default, clamped; YAML and IPC round trip
     void ed3kKadStore_roundTrips()
     {
@@ -662,6 +700,32 @@ private slots:
         Preferences mirror;
         mirror.updateFromCbor(loaded.toIpcMap());
         QVERIFY(!mirror.ed3kKadFarEvict());
+    }
+
+    // room gateway for phones: default off; YAML and IPC round trip
+    void ed3kRoomGateway_roundTrips()
+    {
+        TempDir tmp;
+        const auto file = tmp.filePath(QStringLiteral("prefs.yaml"));
+
+        Preferences prefs;
+        QVERIFY(!prefs.ed3kRoomGateway());
+        QCOMPARE(prefs.ed3kRoomGatewayPuzzleBits(), 10);
+        prefs.setEd3kRoomGateway(true);
+        prefs.setEd3kRoomGatewayPuzzleBits(99);
+        QCOMPARE(prefs.ed3kRoomGatewayPuzzleBits(), Preferences::kMaxEd3kGatewayPuzzleBits);
+        prefs.setEd3kRoomGatewayPuzzleBits(0);   // off is kept, not the default
+        QVERIFY(prefs.saveTo(file));
+
+        Preferences loaded;
+        loaded.load(file);
+        QVERIFY(loaded.ed3kRoomGateway());
+        QCOMPARE(loaded.ed3kRoomGatewayPuzzleBits(), 0);
+
+        Preferences mirror;
+        mirror.updateFromCbor(loaded.toIpcMap());
+        QVERIFY(mirror.ed3kRoomGateway());
+        QCOMPARE(mirror.ed3kRoomGatewayPuzzleBits(), 0);
     }
 
     // -- BitTorrent -----------------------------------------------------------
@@ -1374,6 +1438,7 @@ private slots:
         QVERIFY(none.sharedPluginDir.isEmpty());   // per instance
         QVERIFY(none.autoUpdate);                   // plugin updates on, daily
         QCOMPARE(none.autoUpdateHours, 24);
+        QCOMPARE(none.maxSharedLinkFiles, 20000);
 
         TempDir tmp;
         const auto file = tmp.filePath(QStringLiteral("hoster.yaml"));
@@ -1389,6 +1454,7 @@ private slots:
         h.sharedPluginDir = QStringLiteral("/srv/emuleqt/resolver");
         h.autoUpdate = false;
         h.autoUpdateHours = 6;
+        h.maxSharedLinkFiles = 12345;
         h.accounts = {{QStringLiteral("rapidgator.net"), QStringLiteral("me"), QStringLiteral("s3cret")}};
         // the upload key (hoster uploads) is kept apart from the password, encrypted like it
         h.accounts[0].uploadKey = QStringLiteral("upk3y");
@@ -1412,6 +1478,7 @@ private slots:
         QVERIFY(yaml.contains("uploadKeyEncrypted"));
         Preferences loaded;
         QVERIFY(loaded.load(file));
+        QCOMPARE(loaded.ed3kHoster().maxSharedLinkFiles, 12345);
         QVERIFY(loaded.ed3kHoster() == h);
 
         // IPC carries no password; an account without one keeps the stored password
@@ -1603,6 +1670,27 @@ private slots:
         QCOMPARE(loaded.btSeedRatioPercent(), Preferences::kMaxBtSeedRatioPercent);
         QCOMPARE(loaded.btSeedTimeLimitMinutes(), 0);
         QCOMPARE(loaded.btMaxDownloadKb(), uint32{0});
+    }
+
+    // display.statusMessageSecs: YAML only, 600 by default, 0 = stays, kept by a save, clamped
+    void statusMessageSecs_yamlOnly()
+    {
+        TempDir tmp;
+        const auto file = tmp.filePath(QStringLiteral("status_msg.yaml"));
+        QCOMPARE(Preferences().statusMessageSecs(), 600);
+        const std::pair<int, int> cases[] = {{30, 30}, {0, 0}, {-5, 0}, {999999, 86400}};
+        for (const auto& [written, expected] : cases) {
+            QFile f(file);
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            f.write("display:\n  statusMessageSecs: " + QByteArray::number(written) + "\n");
+            f.close();
+            Preferences edited;
+            QVERIFY(edited.load(file));
+            QVERIFY(edited.saveTo(file));
+            Preferences again;
+            QVERIFY(again.load(file));
+            QCOMPARE(again.statusMessageSecs(), expected);
+        }
     }
 
     // YAML only keys (#330): defaults, read, kept by a save, clamped

@@ -82,22 +82,8 @@ constexpr int kDeletedDaysMax = 36500;   // was 365: the age limit is a MAY (ali
 /// shares it without reading it again (report 23: every seeding torrent read at each start)
 constexpr quint32 kKeptHashesMagic = 0x454B4831;   // "EKH1"
 
-/// Own threads for hashing: they run at lowered priority, which is never undone (#136).
-QThreadPool* hashPool()
-{
-    // was: 2 threads
-    // ed3k's share list hashes one file per disk (as eD2K, up to 4 disks); the joins too
-    static QThreadPool* const pool = HashReads::makePool(4);
-    return pool;
-}
-
-// resume checkpoints: a download waits on them, so never behind the share list's queue
-// (hours on a slow network mount); one at a time, the reads stay sequential
-QThreadPool* resumePool()
-{
-    static QThreadPool* const pool = HashReads::makePool(1);
-    return pool;
-}
+// Hashing has own threads (HashReads::drivePool): they run at lowered priority, never undone (#136).
+// was: hashPool() with 4 threads, resumePool() with 1, each for all drives: a slow mount took them
 
 /// eD2K file hash: MD4 per 9,728,000 B part; more than one part (or exactly one full part):
 /// MD4 of the part hashes, a size on a part boundary adding the MD4 of an empty part.
@@ -1139,7 +1125,11 @@ bool Ed3kJoinBase::shareMember(const ffi::SharedFile& file, const QString& owner
         return false;
     }
     // hops.md §1: under the key it is held under; a new one as the hiding switch says
-    const ffi::KeyKind key = keyOf(file.root);
+    // was: const ffi::KeyKind key = keyOf(file.root);
+    ffi::KeyKind key = keyOf(file.root);
+    // kept members of other networks, at each start; the share list: Ed3kShared::fallBackKeys
+    if (key == ffi::KeyKind::Anon && file.have.kind == ffi::Have::Kind::Complete && keyFallsBack(file.root))
+        key = ffi::KeyKind::Node;
     if (key == ffi::KeyKind::Anon && !m_session.hide().hiding()) {
         logDebug([&]() -> QString { return QStringLiteral("member %1 of %2 is held under the anonymous key: not shared while hiding is off")
                      .arg(member).arg(owner); });
@@ -1523,11 +1513,10 @@ std::optional<ffi::KeyKind> Ed3kJoinBase::setKeyOf(const QString& owner, std::sp
     return key;
 }
 
-ffi::KeyKind Ed3kJoinBase::blobKeyOf(const QString& owner) const
+std::optional<ffi::KeyKind> Ed3kJoinBase::blobKeyOf(const QString& owner, std::span<const ffi::Root> members) const
 {
-    if (!anonCapable())
-        return ffi::KeyKind::Node;
-    std::vector<ffi::Root> roots;
+    // was: if (!anonCapable()) return ffi::KeyKind::Node; (a manifest naming skipped files too)
+    std::vector<ffi::Root> roots(members.begin(), members.end());
     for (const auto& [root, sh] : m_shared)
         if (sh.member >= 0 && sh.owner == owner)
             roots.push_back(root);
@@ -1537,7 +1526,9 @@ ffi::KeyKind Ed3kJoinBase::blobKeyOf(const QString& owner) const
     for (const auto& m : readKept(owner).members)
         if (std::ranges::find(roots, m.root) == roots.end())
             roots.push_back(m.root);
-    return setKeyOf(owner, roots).value_or(ffi::KeyKind::Node);
+    // was: .value_or(ffi::KeyKind::Node): hiding off, the names of anonymous files went out
+    // under the node key
+    return setKeyOf(owner, roots);
 }
 
 std::expected<std::uint32_t, ffi::Error> Ed3kJoinBase::publishAliasRecords(std::span<const ffi::Bytes> records)
@@ -1625,6 +1616,13 @@ void Ed3kJoinBase::unpublishSet(const ffi::Root& root)
         (void)e->setUnpublish(t, root, ffi::KeyKind::Anon);
 }
 
+bool Ed3kJoinBase::keyFallsBack(const ffi::Root& root) const
+{
+    const Ed3kHide& hide = m_session.hide();
+    return hide.recorded(root) == ffi::KeyKind::Anon && hide.fallbackDue(root)
+        && std::ranges::none_of(turnsOf(m_session).joins, [&](const Ed3kJoinBase* j) { return j->keepsKey(root); });
+}
+
 bool Ed3kJoinBase::moveDownloadKey(const ffi::Root& root, ffi::KeyKind key)
 {
     const auto it = m_downloads.find(root);
@@ -1643,11 +1641,12 @@ bool Ed3kJoinBase::moveDownloadKey(const ffi::Root& root, ffi::KeyKind key)
     return ok;
 }
 
-void Ed3kJoinBase::runHashJob(std::function<std::function<void()>(const std::atomic<bool>& cancel)> work)
+void Ed3kJoinBase::runHashJob(const QString& path, std::function<std::function<void()>(const std::atomic<bool>& cancel)> work,
+                              HashReads::Use use)
 {
     QPointer<Ed3kJoinBase> self(this);
     const auto cancel = m_cancel;
-    hashPool()->start([self, cancel, work = std::move(work)]() mutable {
+    HashReads::drivePool(path, use)->start([self, cancel, work = std::move(work)]() mutable {
         DiskLoadLimiter::lowerThisThread();
         auto then = work(*cancel);
         if (cancel->load() || !then)
@@ -1663,11 +1662,11 @@ void Ed3kJoinBase::runHashJob(std::function<std::function<void()>(const std::ato
 }
 
 void Ed3kJoinBase::hashInBackground(const QString& path, std::function<void(std::optional<FileHash>)> done, bool withEd2k,
-                                    std::shared_ptr<FileStep> step)
+                                    std::shared_ptr<FileStep> step, HashReads::Use use)
 {
     QPointer<Ed3kJoinBase> self(this);
     const auto cancel = m_cancel;
-    hashPool()->start([self, cancel, path, withEd2k, step = std::move(step), done = std::move(done)]() mutable {
+    HashReads::drivePool(path, use)->start([self, cancel, path, withEd2k, step = std::move(step), done = std::move(done)]() mutable {
         DiskLoadLimiter::lowerThisThread();
         QByteArray ed2k;
         auto hashed = hashFile(path, *cancel, withEd2k ? &ed2k : nullptr, step ? &step->permille : nullptr);
@@ -1693,7 +1692,7 @@ void Ed3kJoinBase::checkpointInBackground(const QString& path, std::uint64_t upT
 {
     QPointer<Ed3kJoinBase> self(this);
     const auto cancel = m_cancel;
-    resumePool()->start([self, cancel, path, upTo, done = std::move(done), permille = std::move(permille)]() mutable {
+    HashReads::drivePool(path, HashReads::Use::Resume)->start([self, cancel, path, upTo, done = std::move(done), permille = std::move(permille)]() mutable {
         DiskLoadLimiter::lowerThisThread();
         std::optional<HashCheckpoint> out;
         QFile f(path);
@@ -1866,9 +1865,11 @@ void Ed3kJoinBase::removeBlockFile(const QString& path)
     m_blockWriter->remove(path);
 }
 
-bool Ed3kJoinBase::blockWritesBehind() const
+bool Ed3kJoinBase::blockWritesBehind(const QString& path) const
 {
-    return m_blockWriter && m_blockWriter->queuedBytes() > kWritesMax;
+    // was: all drives together, a stuck mount held up the downloads to the others
+    return m_blockWriter && m_blockWriter->queuedBytes() > kWritesMax
+           && (path.isEmpty() || m_blockWriter->queuedBytesOnDrive(path) > kWritesMax);
 }
 
 bool Ed3kJoinBase::whenBlocksWritten(const QString& path, std::function<void()> then)
@@ -2012,10 +2013,22 @@ bool Ed3kJoinBase::setSearching(const QString& owner) const
     return std::ranges::any_of(m_setSearches, [&](const auto& s) { return s.second.first == owner; });
 }
 
-void Ed3kJoinBase::keepBlob(const QString& owner, const QByteArray& data, const QString& name, std::optional<ffi::Root> expect)
+void Ed3kJoinBase::keepBlob(const QString& owner, const QByteArray& data, const QString& name, std::optional<ffi::Root> expect,
+                            std::span<const ffi::Root> members)
 {
     // was: const auto root = shareBlob(data, name, expect);
-    const auto root = shareBlob(data, name, expect, blobKeyOf(owner));   // hops.md §1: its members' key
+    std::optional<ffi::Root> root;
+    if (const auto key = blobKeyOf(owner, members)) {   // hops.md §1: its members' key
+        root = shareBlob(data, name, expect, *key);
+    } else if (ffi::Hasher h; !data.isEmpty() && h.update(spanOf(data))) {
+        if (const auto hashed = h.finish())
+            root = hashed->root;
+        if (root) {
+            unshareBlob(*root);   // shared before its members were known
+            m_withheldBlobs.insert(owner);
+            logDebug([&]() -> QString { return QStringLiteral("\"%1\" kept, not shared: its files are not under one key it may use").arg(name); });
+        }
+    }
     if (!root)
         return;
     Kept kept = readKept(owner);
@@ -2301,19 +2314,9 @@ void Ed3kJoinBase::shareKeptRead(const QString& owner, const Kept& kept, const s
     // dropped or switched off while the pool read
     if (!sharesKeptOwner(owner))
         return;
-    if (shareKeptBlobs() && blobs.size() == kept.blobs.size()) {
-        // hops.md §1: under the key of its members (blobKeyOf)
-        const ffi::KeyKind blobKey = blobKeyOf(owner);
-        for (std::size_t i = 0; i < kept.blobs.size(); ++i) {
-            const auto& b = kept.blobs[i];
-            const QByteArray& data = blobs[i];
-            if (data.isEmpty())
-                logDebug([&]() -> QString { return QStringLiteral("kept \"%1\" of %2 is gone").arg(b.name, owner); });
-            else
-                // was: (void)shareBlob(data, b.name, b.root);
-                (void)shareBlob(data, b.name, b.root, blobKey);
-        }
-    }
+    // was: the loop of shareBlobsOf here
+    if (shareKeptBlobs())
+        shareBlobsOf(owner, kept, blobs);
     // the records go out once every member had its first hash (publishAlias needs the
     // roots shared)
     m_keptPending[owner] = int(kept.members.size());
@@ -2371,6 +2374,7 @@ void Ed3kJoinBase::closeAll()
     dropTurns(true);
     m_cancel->store(true);
     m_goneChecks.clear();
+    m_withheldBlobs.clear();
     m_reads.clear();   // their results are dropped (the cancel flag)
     m_saveTimer.stop();
     m_researchTimer.stop();
@@ -2520,7 +2524,7 @@ QStringList Ed3kJoinBase::metFilesIn(const QStringList& dirs, QStringView suffix
 
 void Ed3kJoinBase::scanMets(const QStringList& dirs, QStringView suffix, bool subfolders, std::function<void()> before,
                             MetRead read, std::function<void(bool last)> batchDone,
-                            std::function<void(const QStringList& paths, bool last)> listed)
+                            std::function<void(const QString& dir, const QStringList& paths, bool last)> listed)
 {
     const quint32 gen = ++m_metScanGen;
     m_metsLoading = true;
@@ -2558,7 +2562,9 @@ void Ed3kJoinBase::scanMets(const QStringList& dirs, QStringView suffix, bool su
         post({}, -1, 0, false);   // the list goes on: what is there already does not wait for a listing
         // a slow mount last: it held up the items of the local disks
         QStringList order = dirs;
-        std::ranges::stable_partition(order, [](const QString& d) { return !onSlowVolume(d); });
+        // was: an external disk behind a cloud mount when listed after it
+        const auto rank = [](const QString& d) { return !onSlowVolume(d) ? 0 : onNetworkVolume(d) ? 2 : 1; };
+        std::ranges::stable_sort(order, {}, rank);
         if (order.isEmpty())
             order << QString();   // the last batch below still comes
         // rclone/NAS: ~1 s a .met, latency bound; several at once, kept in list order
@@ -2574,9 +2580,9 @@ void Ed3kJoinBase::scanMets(const QStringList& dirs, QStringView suffix, bool su
             if (listed)
                 QMetaObject::invokeMethod(
                     QCoreApplication::instance(),
-                    [self, gen, listed, paths, lastDir] {
+                    [self, gen, listed, dir = order[d], paths, lastDir] {
                         if (self && gen == self->m_metScanGen)
-                            listed(paths, lastDir);
+                            listed(dir, paths, lastDir);
                     },
                     Qt::QueuedConnection);
             post({}, total, done, false);   // the count first: "n of m"
@@ -3483,10 +3489,16 @@ void Ed3kJoinBase::publishKeptRecords(const QString& owner)
     // thread (report 58: 8 s stall on a busy disk); now on the read pool
     const QString dir = keptDir(owner);
     const bool withSet = shareKeptBlobs();
+    // withheld at the start or since: the members may be under one key now
+    const bool withBlobs = withSet && m_withheldBlobs.contains(owner);
     QPointer<Ed3kJoinBase> self(this);
     const auto cancel = m_cancel;
-    m_session.readPool(dir).start([self, cancel, owner, dir, withSet] {
+    m_session.readPool(dir).start([self, cancel, owner, dir, withSet, withBlobs] {
         Kept kept = readKeptIn(dir);
+        std::vector<QByteArray> blobs;
+        if (withBlobs)
+            for (const auto& b : kept.blobs)
+                blobs.push_back(readBlob(QDir(dir).filePath(blobFile(b.root))));
         QByteArray manifest;
         if (kept.set && withSet)
             manifest = readBlob(QDir(dir).filePath(blobFile(kept.set->root)));
@@ -3495,12 +3507,47 @@ void Ed3kJoinBase::publishKeptRecords(const QString& owner)
             return;
         QMetaObject::invokeMethod(
             QCoreApplication::instance(),
-            [self, cancel, owner, kept = std::move(kept), manifest = std::move(manifest), records = std::move(records)] {
-                if (self && !cancel->load())
-                    self->publishKeptRead(owner, kept, manifest, records);
+            [self, cancel, owner, withBlobs, kept = std::move(kept), blobs = std::move(blobs), manifest = std::move(manifest),
+             records = std::move(records)] {
+                if (!self || cancel->load())
+                    return;
+                if (withBlobs && self->shareKeptBlobs())
+                    self->shareBlobsOf(owner, kept, blobs);
+                self->publishKeptRead(owner, kept, manifest, records);
             },
             Qt::QueuedConnection);
     });
+}
+
+void Ed3kJoinBase::shareBlobsOf(const QString& owner, const Kept& kept, const std::vector<QByteArray>& blobs)
+{
+    if (kept.blobs.empty() || blobs.size() != kept.blobs.size())
+        return;
+    // hops.md §1: under the key of its members (blobKeyOf)
+    const auto key = blobKeyOf(owner);
+    if (!key) {
+        m_withheldBlobs.insert(owner);
+        logDebug([&]() -> QString { return QStringLiteral("kept manifest of %1 not shared: its files are not under one key it may use").arg(owner); });
+        return;
+    }
+    m_withheldBlobs.erase(owner);
+    for (std::size_t i = 0; i < kept.blobs.size(); ++i) {
+        const auto& b = kept.blobs[i];
+        if (blobs[i].isEmpty())
+            logDebug([&]() -> QString { return QStringLiteral("kept \"%1\" of %2 is gone").arg(b.name, owner); });
+        else
+            // was: (void)shareBlob(data, b.name, b.root);
+            (void)shareBlob(blobs[i], b.name, b.root, *key);
+    }
+}
+
+void Ed3kJoinBase::unshareBlob(const ffi::Root& root)
+{
+    const auto it = m_shared.find(root);
+    if (it == m_shared.end() || it->second.blob.isEmpty())
+        return;
+    unpublishShared(root, ffi::Publish::Source);
+    unshare(root);
 }
 
 void Ed3kJoinBase::publishKeptRead(const QString& owner, const Kept& kept, const QByteArray& manifest,
@@ -4183,7 +4230,13 @@ void Ed3kJoinBase::withdrawSet(const QString& owner)
     auto* e = m_session.engine();
     if (!e || !keepsOwner(owner))
         return;
-    if (const Kept kept = readKept(owner); kept.set)
+    const Kept kept = readKept(owner);
+    // was: the set only; its manifest names the anonymous file too
+    for (const auto& b : kept.blobs)
+        unshareBlob(b.root);
+    if (!kept.blobs.empty())
+        m_withheldBlobs.insert(owner);
+    if (kept.set)
         if (auto ok = e->setUnpublish(m_session.now(), kept.set->root); ok)
             // was: logInfo(... "set of %1 withdrawn: a member went to the anonymous key (hops.md §1)")
             // skipRoot told the user already

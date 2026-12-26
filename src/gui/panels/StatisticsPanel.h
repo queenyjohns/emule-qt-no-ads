@@ -27,6 +27,7 @@ namespace eMule {
 class IpcClient;
 class PanelPoller;
 class StatsGraph;
+class TreeBranchFilter;
 
 /// Statistics panel matching the MFC eMule Statistics tab.
 class StatisticsPanel : public QWidget {
@@ -109,6 +110,7 @@ private:
     /// Deletes itself when it closes; the caller pops it up.
     class QMenu* buildStatsMenu();
     void copyBranch();
+    void copyBranchExpanded();
     void copyAllVisible();
     void copyAllStats();
     void resetStats();
@@ -139,6 +141,7 @@ private:
     class QToolButton* m_menuButton = nullptr;
     class QLabel* m_labelLastReset = nullptr;
     QTreeWidget* m_tree = nullptr;
+    TreeBranchFilter* m_treeFilter = nullptr;
     StatsGraph* m_graphDown = nullptr;
     StatsGraph* m_graphUp = nullptr;
     StatsGraph* m_graphConn = nullptr;

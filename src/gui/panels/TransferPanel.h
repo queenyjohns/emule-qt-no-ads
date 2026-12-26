@@ -29,6 +29,7 @@
 #include "utils/Ed3kKeyText.h"
 
 class QAction;
+class QCheckBox;
 class QLabel;
 class QMenu;
 class QSortFilterProxyModel;
@@ -106,6 +107,9 @@ public:
     /// Set the stream token for preview streaming (received from daemon GetStats).
     void setStreamToken(const QString& token);
 
+    /// Shows or hides "Show all downloads" (hasOtherNetworks): networks or modes were switched.
+    void updateAllNetworksCheck();
+
 signals:
     /// Emitted when user requests to search for files related to a download.
     void searchRequested(const QString& expression);
@@ -113,11 +117,16 @@ signals:
     void relatedSearchRequested(const QStringList& hashes, const QStringList& names);
     /// "Send Message" on a client: open a chat session with it.
     void chatRequested(const QString& userHash, const QString& userName);
+    /// Details / Preview of a torrent, Usenet or hoster row: @p network ("torrent", "usenet",
+    /// "hoster") does it, @p id is the row's id there.
+    void networkDetailsRequested(const QString& network, const QString& id);
+    void networkPreviewRequested(const QString& network, const QString& id);
 
 private slots:
     void onRefreshTimer();
     void onDownloadContextMenu(const QPoint& pos);
     void updateActionStates();
+    void updateOpenFileAction();
 
 private:
     /// The client lists, in toolbar button order — the order of both toolbars
@@ -157,6 +166,13 @@ private:
     /// The ed3k downloads (GetEd3kDownloads), merged into the list after the eD2K ones.
     void requestEd3kDownloads();
     void takeEd3kDownloads(const QCborMap& changes);
+    /// "Show all downloads in Transfers" can show something: a network that is on and keeps a
+    /// window of its own. Those in single transfer mode are always listed.
+    [[nodiscard]] static bool hasOtherNetworks();
+    /// "Why Is This Slow?" of row @p hash.
+    void showInsight(const QString& hash);
+    /// The magnets and URLs of the torrent and hoster rows in @p hashes.
+    [[nodiscard]] QStringList networkLinks(const QStringList& hashes) const;
     /// m_ed2kRows + m_ed3kRows into the model.
     void applyDownloadRows();
     /// Splits the ed3k rows' hashes (roots) out of @p hashes.
@@ -187,6 +203,8 @@ private:
     /// HTTP via the web server (media in the configured player, otherwise the
     /// system default handler / browser).
     void openDownload(const QString& hash);
+    /// Open File of the menu and the toolbar: a folder, or a complete file within reach
+    [[nodiscard]] bool canOpenDownload(const DownloadRow* dl) const;
     void sendOpenFile(const QString& hash);
     void sendOpenFolder(const QString& hash);
     /// the download's file name; empty when not listed
@@ -218,6 +236,8 @@ private:
     void searchRelated(const QStringList& hashes, const QStringList& names);
     [[nodiscard]] QString saveDownloadSelection() const;
     [[nodiscard]] QStringList saveDownloadSelectionMulti() const;
+    /// the one selected download; empty with none or several
+    [[nodiscard]] QString singleSelectedDownload() const;
     /// Selected rows of a client list; the row under @p clicked when it isn't selected.
     [[nodiscard]] std::vector<const ClientRow*> selectedClients(QTreeView* view, ClientListModel* model,
                                                                 const QModelIndex& clicked) const;
@@ -401,6 +421,7 @@ private:
     QAction* m_actStop = nullptr;
     QAction* m_actResume = nullptr;
     QAction* m_actCancel = nullptr;
+    QAction* m_actOpenFile = nullptr;
 
     // Toolbar "Clear Completed" action (greyed when no completed downloads)
     QAction* m_clearCompletedAction = nullptr;
@@ -410,6 +431,7 @@ private:
     /// the last lists of both networks (DownloadRow::network)
     DownloadRowStore m_ed2kRows;
     DownloadRowStore m_ed3kRows;
+    QCheckBox* m_allNetworksCheck = nullptr;   ///< rows of the networks with their own window too
     ClientRowStore m_knownRows;   ///< Known Clients
 
     // Stream token for preview HTTP streaming (from daemon web server)

@@ -70,16 +70,18 @@ Ed3kHidingGroup::Ed3kHidingGroup(IpcClient* ipc, QWidget* parent)
     shareRow->addStretch();
     layout->addLayout(shareRow);
 
-    // subscription.md §5.3: share reports of the anonymous key only through a proxy of their own
+    // subscription.md §5.3: pass-sharing reports of the anonymous key only through a proxy of
+    // their own; the ws= sources below use it too
     auto* reportRow = new QHBoxLayout;
-    reportRow->addWidget(new QLabel(tr("Proxy for anonymous share reports:"), this));
+    reportRow->addWidget(new QLabel(tr("Proxy for anonymous web requests:"), this));
     m_reportProxyType = new QComboBox(this);
     m_reportProxyType->addItem(tr("None (no reports)"), PROXYTYPE_NOPROXY);
     m_reportProxyType->addItem(QStringLiteral("HTTP"), PROXYTYPE_HTTP11);
     m_reportProxyType->addItem(QStringLiteral("SOCKS5"), PROXYTYPE_SOCKS5);
-    m_reportProxyType->setToolTip(tr("Paid sets ask holders for share reports. Under the anonymous key they are sent "
-                                     "only through this proxy, never directly nor through the normal proxy. "
-                                     "None: no reports under the anonymous key."));
+    m_reportProxyType->setToolTip(tr("Web requests under the anonymous key go only through this proxy, never directly "
+                                     "nor through the normal proxy. Used for two things: telling the publisher of a set "
+                                     "that an access pass is used on multiple devices, and the HTTP sources below. "
+                                     "None: neither is done under the anonymous key."));
     reportRow->addWidget(m_reportProxyType);
     reportRow->addStretch();
     layout->addLayout(reportRow);
@@ -218,9 +220,15 @@ void Ed3kHidingGroup::applyStatus(const QCborMap& h)
 {
     if (h.isEmpty() || !h.value(QStringLiteral("running")).toBool()) {
         const qint64 files = h.value(QStringLiteral("anonFiles")).toInteger(0);
-        m_statusLabel->setText(files > 0 ? tr("Not hiding. %n file(s) under the anonymous key wait until hiding is on.",
-                                              nullptr, int(files))
-                                         : tr("Not hiding."));
+        const qint64 days = h.value(QStringLiteral("fallbackDays")).toInteger(0);
+        if (files <= 0)
+            m_statusLabel->setText(tr("Not hiding."));
+        else if (days <= 0)   // ed3k.hideFallbackDays: 0
+            m_statusLabel->setText(tr("Not hiding. %n file(s) under the anonymous key wait until hiding is on.", nullptr, int(files)));
+        else   // + up to 7 random days (Ed3kHide::fallbackDue)
+            m_statusLabel->setText(tr("Not hiding. %n file(s) under the anonymous key wait until hiding is on. Complete shared "
+                                      "files move to your node key %1 to %2 days after hiding was turned off.",
+                                      nullptr, int(files)).arg(days).arg(days + 7));
         return;
     }
     const qint64 built = h.value(QStringLiteral("built")).toInteger();
@@ -250,8 +258,7 @@ int Ed3kHidingGroup::hops() const
 QString Ed3kHidingGroup::notesText()
 {
     // hops.md §6: what it does and does not give
-    return tr("<small>Hiding is a draft: its cryptography has not been reviewed yet. "
-              "With 1 hop that one node sees everything: it is a relay, not anonymity. "
+    return tr("<small>With 1 hop that one node sees everything: it is a relay, not anonymity. "
               "Each hop uploads every byte again: hiding is slower. "
               "Only nodes that hide make up the crowd: a small network hides little. "
               "eD2K, HTTP, hoster and LAN transfers never go through hops.</small>");

@@ -270,7 +270,8 @@ public:
     /// GetStats' sessionTotals: per-network {down, up} bytes this session (#223)
     void setSessionTotals(const QCborMap& totals);
 
-    /// Replace the free-text message on the left of the status bar.
+    /// Replace the free-text message on the left of the status bar; it goes after
+    /// Preferences::statusMessageSecs, each call starts that time anew.
     void setStatusMessage(const QString& text);
 
     /// Show a system tray notification popup (with optional sound).
@@ -325,6 +326,10 @@ public:
     /// IPC connected handler can call it again on every reconnect.
     void startVersionChecks();
 
+    /// The core was updated and left this GUI behind (remote, other folder): say so,
+    /// once per core version. No request to anyone.
+    void checkCoreVersion();
+
     /// newerPeersNotice: no request to anyone, reads the core's ed3k routing table.
     void checkPeerVersions();
 
@@ -336,6 +341,8 @@ signals:
     /// Dropped on the window: a link (or lines of eD2K links) / an .emulecollection file.
     /// For ExternalLinkHandler, as a clicked link or a double-clicked file.
     void linkDropped(const QString& link);
+    /// Clicked in the Network Information window
+    void linkActivated(const QString& link);
     void fileDropped(const QString& path);
 
 protected:
@@ -403,6 +410,9 @@ private:
     /// Tab of a switched-off feature (Usenet without usenetEnabled, Torrents without btEnabled,
     /// Hoster without hosterDownloadsOn), or of a network in single transfer mode
     [[nodiscard]] static bool isTabHidden(int tab);
+    /// Details / Preview of a torrent, Usenet or hoster row in Transfers: its panel does it.
+    void showNetworkDetails(const QString& network, const QString& id);
+    void previewNetworkJob(const QString& network, const QString& id);
     /// requireUsenet/BitTorrent/Hoster: true when @p on, else an info box offering Options @p page
     [[nodiscard]] bool requireFeature(bool on, const QString& title, const QString& text, int page);
     /// Tab hidden by single transfer mode (ed3k only): its jobs joined with ed3k are in Transfers.
@@ -434,9 +444,9 @@ private:
     void setupStatusBar();
     /// A status bar pane: 16 px icon and @p label (made here)
     QWidget* addStatusPane(const QString& icon, QLabel*& label);
-    /// Info pane text: clipped first when the status bar is short of width
+    /// Info pane text: clipped once the network panes are down to their short names
     static void shrinkableStatusLabel(QLabel* label);
-    /// eD2K/Kad/ed3k panes: full state when the status bar has room, else the network name
+    /// eD2K/Kad/ed3k panes: full state while the info panes fit unclipped, else the network name
     void updateNetworkPaneTexts();
     /// m_statusFreeSpace for the current page: torrent, Usenet, hoster or incoming folder
     void updateFreeSpaceLabel();
@@ -500,7 +510,7 @@ private:
 
     /// Version, connection state and both rates, as MFC's tray tooltip carries.
     void updateTrayToolTip();
-    /// "Show transfer rates on title".
+    /// "Show transfer rates on title"; "[Core vX]" while the core runs another version.
     void updateWindowTitle();
     void updateTransferStateIcon(bool uploading, bool downloading);
     /// Skin profile [Icons] changed: redraw what holds a copy of an icon.
@@ -550,6 +560,7 @@ private:
 
     // Status bar labels
     QLabel* m_statusMsg = nullptr;
+    QTimer* m_statusMsgExpiry = nullptr;      ///< hides m_statusMsg, frees its width
     QWidget* m_statusUsersWidget = nullptr;   // container for user icon + label
     QLabel* m_statusUsersLabel = nullptr;
     quint32 m_ed2kUsers = 0, m_ed2kFiles = 0, m_kadUsers = 0, m_kadFiles = 0;
@@ -575,6 +586,7 @@ private:
     QLabel* m_statusEd3k = nullptr;   ///< ed3k node, hidden while off
     Ed3kStatusIcon* m_statusEd3kIcon = nullptr;   ///< globe + arrow in front of m_statusEd3k
     QString m_ed2kPaneText, m_kadPaneText, m_ed3kPaneText;   ///< full states, see updateNetworkPaneTexts
+    bool m_networkPanesFull = true;   ///< full states shown now
     QLabel* m_statusSpeed = nullptr;  ///< speed limits; double-click opens m_speedPopup
     SpeedLimitPopup* m_speedPopup = nullptr;
     QLabel* m_statusChat = nullptr;   ///< unread-message icon, MFC SBarChatMsg
@@ -593,6 +605,7 @@ private:
     VersionChecker* m_versionChecker = nullptr;
     QTimer* m_peerNoticeTimer = nullptr;       ///< checkPeerVersions() every 10 min
     QPointer<QMessageBox> m_peerNoticeBox;
+    QPointer<QMessageBox> m_coreNewerBox;
     // Manifest skins: install/auto-update, Browse Skins window
     SkinInstaller* m_skinInstaller = nullptr;
     QPointer<SkinBrowserDialog> m_skinBrowser;

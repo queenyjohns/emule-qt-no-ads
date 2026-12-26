@@ -130,7 +130,7 @@ public:
         ResolverError,       ///< arg: the resolver's code or text
         WriteFailed,         ///< arg: the file system's error
         MoveFailed,          ///< arg: the incoming folder
-        Folder,              ///< arg: the number of links found
+        Folder,              ///< Complete: a folder link not replaced by its links (list full, none usable); arg: their number
         PeerLink,            ///< downloading from a link a peer named; arg: its host
         LinkOffline,         ///< Complete: its link's recheck found it gone, no longer published
         HosterStep,          ///< Downloading, no bytes yet; arg: the resolver's status ("hoster", "puzzle", ...)
@@ -289,6 +289,7 @@ public:
         QString name;
         std::uint64_t size = 0;      ///< 0 = unknown
         qint64 at = 0;               ///< ms since the epoch
+        bool folder = false;         ///< it names several links: expand it
     };
 
     /// @p configDir: items go to <configDir>/ed3k/hoster.
@@ -319,6 +320,7 @@ public:
     static constexpr qint64 kLookupMs = 45 * 1000;   ///< a record's lookup is given up after this
     void setLookupMsForTests(qint64 ms) { m_lookupMs = ms; }
     void setTickMsForTests(int ms) { m_tick.setInterval(ms); }
+    void setShareRoomMsForTests(qint64 ms) { m_shareRoomMs = ms; }
     void setTrafficTtlForTests(qint64 ms) { m_trafficTtlMs = ms; }
     void setStorageCheckMsForTests(qint64 ms) { m_storage.setIntervalForTests(ms); }
 
@@ -416,6 +418,10 @@ public:
     [[nodiscard]] QString moveTo(quint32 id, const QString& dir, QString* folder = nullptr, const QString& dest = {});
     /// Starts @p id over from its first link; puzzles of its hosters are asked again.
     void retry(quint32 id);
+    /// Extracts the archive sets of @p ids now, also with automatic extraction off or a scan
+    /// running; done ones again. @p overwrite: files of the same name are replaced, else " (n)".
+    /// Every item of a set must be complete. Returns the sets queued, @p why of the first refused.
+    int extract(const QList<quint32>& ids, bool overwrite, QString* why = nullptr);
     static constexpr int kMinPriority = -3;   ///< JD's Priority.LOWEST
     static constexpr int kMaxPriority = 3;    ///< JD's Priority.HIGHEST
     /// JD's link priority of @p id (clamped); started or running items keep going.
@@ -587,8 +593,6 @@ signals:
                      const QString& explain, int timeoutS, const QString& page, const QString& user);
     /// @p puzzle needs no answer any more: its window closes.
     void puzzleEnded(quint64 puzzle);
-    /// The link of @p id names a folder: these are its links (the GUI asks which to add).
-    void linksExpanded(quint32 id, const QList<eMule::ed3k::ResolverLink>& links);
     void accountChecked(const QString& host, const QString& user, const eMule::ed3k::ResolverEvent& result);
     /// A stored login's plugin session changed (a browser login, a new token): for preferences.
     void sessionSaved(const QString& host, const QString& user, const QByteArray& session);
@@ -648,6 +652,14 @@ private:
     [[nodiscard]] static QString ownerOf(quint32 id);
     [[nodiscard]] static quint32 idOf(const QString& owner);
     void setState(Entry& e, State s, Reason why = Reason::None, const QString& arg = {});
+    /// The link of @p e names a folder: asks the resolver for its links.
+    void expandFolder(Entry& e);
+    /// expandFolder() gave no links.
+    void expandFailed(Entry& e, const ResolverEvent& ev);
+    /// The links of folder item @p id become items in its place (its package, else one of their own).
+    void replaceFolder(quint32 id, const QList<ResolverLink>& links);
+    /// Takes @p e out of the list, with what it has on disk (a complete one's file only with @p deleteFile).
+    void dropEntry(Entry& e, bool deleteFile);
     void changed(const Entry& e);
     [[nodiscard]] std::optional<ResolverAccount> accountFor(const QString& host) const;
     [[nodiscard]] const Ed3kHosterAccount* accountEntry(const QString& host) const;
@@ -725,7 +737,7 @@ private:
     void pumpDirectChecks();
     /// A direct check's answer (or its timeout, @p ev null): its result goes out.
     void directCheckDone(Ed3kResolver::TaskId task, const ResolverEvent* ev);
-    void probeDone(std::uint64_t link, LinkStatus status, const QString& name = {}, std::uint64_t size = 0);
+    void probeDone(std::uint64_t link, LinkStatus status, const QString& name = {}, std::uint64_t size = 0, bool folder = false);
     /// Stores @p c for @p url; a final one goes out with linkChecked().
     void setCheck(const QString& url, const LinkCheck& c);
     /// What the item of @p url (its current link) tells; none: no item on it.
@@ -824,6 +836,11 @@ private:
     /// @p e waits. nullptr: @p e takes it.
     Entry* streamTakenBy(const Entry& e);
     [[nodiscard]] int activeStreams() const;
+    /// The core's link table is full: the item that waits longest for another hoster's quota lets
+    /// go of its link (its wait stays, begin() adds it again). false: none.
+    bool freeQuotaLink(const Entry& e);
+    /// ... and nothing to let go: @p e waits for room, no failure
+    void waitForLinkRoom(Entry& e);
 
     /// The core asks the resolver.
     void onResolve(const ::ed3k::event::LinkResolve& r);
@@ -1007,6 +1024,15 @@ private:
     };
     void queueUnpacks(const ListedSets* listed = nullptr);
     void listSets(const QString& dir, const QList<quint32>& ids, const QStringList& needs);
+    /// A resume file not read yet, in no index, may be a volume of any set.
+    [[nodiscard]] bool scanUnsure() const { return m_scanRunning && (!m_scanListed || !m_scanUnknown.isEmpty()); }
+    /// Sets put off until the scan ends are tried again.
+    void dropScanHolds();
+    /// Volumes marked failed although their set was extracted (older builds, a disk gone for a
+    /// moment): proven on a worker by names and the archive's listing, once per start.
+    void confirmFailed();
+    /// What ed3k says the link of @p e delivers is a volume of another set than @p key.
+    [[nodiscard]] static bool aliasDisagrees(const Entry& e, const QString& key);
     /// Retired items whose file left incoming: links withdrawn, item dropped.
     void dropGoneRetired();
     void dropRetired(const QList<quint32>& gone);
@@ -1144,7 +1170,7 @@ private:
     /// After a scan batch; the start's first one calls finishStart(), the rest start as taken up.
     void scanBatchDone(bool last);
     /// A folder of the scan listed; @p last: all of them.
-    void scanListed(const QStringList& paths, bool last);
+    void scanListed(const QString& dir, const QStringList& paths, bool last);
     /// The .met of @p key is read: no longer waited for.
     void scanRead(const QString& key);
     /// pending.json: key → package and folder of the unfinished items, so a start's scan knows
@@ -1219,6 +1245,13 @@ private:
     bool m_hadIndex = false;            ///< pending.json was there, or a scan finished
     QSet<QString> m_scanSeen;           ///< keys listed by the scan
     QSet<QString> m_scanUnknown;        ///< listed, not read yet, in no index
+    QSet<QString> m_scanUnknownLocal;   ///< of them, not on a network or cloud mount
+    QSet<QString> m_scanLocalDirs;      ///< such temp dirs not listed yet
+    /// key → since when (ms) a listing lacks it. A cloud mount lists only a part at times: kept in
+    /// the index kUnlistedKeepMs, its package does not wait meanwhile; in pending.json
+    QHash<QString, qint64> m_unlisted;
+    static constexpr qint64 kUnlistedKeepMs = 30LL * 24 * 3600 * 1000;
+    bool m_unpackUnsure = false;        ///< the running unpack began while scanUnsure()
     bool m_scanListed = false;          ///< every folder of the scan
     QHash<QString, QString> m_landing;  ///< key → target of a move into incoming; in pending.json
     QSet<QString> m_moveTargets;        ///< names moveDone() gives, not all there yet
@@ -1253,12 +1286,13 @@ private:
     std::map<Ed3kResolver::TaskId, CodeAsk> m_codeAsks;
     /// checkLinks(): match tasks → url, links waiting, links checking, results by url
     std::map<Ed3kResolver::TaskId, QString> m_probeMatches;
-    QList<QueuedProbe> m_probeQueue;
+    QList<QueuedProbe> m_probeQueue;   ///< the user's (item 0) before rechecks
     std::vector<quint32> m_streamWaiters;   ///< listStreamWaiters(), per tick
     std::map<std::uint64_t, Probe> m_probes;
     std::map<Ed3kResolver::TaskId, DirectCheck> m_directChecks;
     /// items whose ALIAS waits for the root to be shared (publishAlias State) → since
     std::map<quint32, qint64> m_aliasPending;
+    std::set<quint32> m_sharePending;   ///< items whose links wait for room in the core (linkShare Busy)
     /// rootless links downloaded whole → item, for their Vouched (the link is let go first)
     std::map<std::uint64_t, quint32> m_rootlessDone;
     std::map<QString, LinkCheck> m_checks;
@@ -1266,6 +1300,9 @@ private:
     std::map<QString, AccountStatus> m_accountStatus;
     /// "host|user|site" (a multi-hoster for one hoster) or "host|user|*" (all of it) → skipped until, ms
     std::map<QString, qint64> m_debridBlocks;
+    qint64 m_sharesFullUntil = 0;       ///< the core's table of files with links was full: no new one before
+    qint64 m_shareRoomMs = 60 * 1000;   ///< ... for this long
+    qint64 m_linksFullUntil = 0;        ///< the core's link table was full: not tried again before
     qint64 m_accountsRefreshedAt = 0;   ///< onTick's last refreshAccounts()
     qint64 m_retiredCheckedAt = 0;      ///< onTick's last dropGoneRetired()
     StorageWatch m_storage{this, [this](const StorageAnswer& a) { storageChecked(a); }};

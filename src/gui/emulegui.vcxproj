@@ -195,8 +195,8 @@
     <ClCompile Include="utils\Ed3kFolderFile.cpp" />
     <ClCompile Include="utils\TorrentLinks.cpp" />
     <ClCompile Include="utils\TorrentAdd.cpp" Condition="'$(EmuleBitTorrent)'=='true'" />
-    <ClCompile Include="controls\TorrentListModel.cpp" Condition="'$(EmuleBitTorrent)'=='true'" />
-    <ClCompile Include="controls\TorrentProgressDelegate.cpp" Condition="'$(EmuleBitTorrent)'=='true'" />
+    <ClCompile Include="controls\TorrentListModel.cpp" />
+    <ClCompile Include="controls\TorrentProgressDelegate.cpp" />
     <ClCompile Include="controls\TorrentFilterProxy.cpp" Condition="'$(EmuleBitTorrent)'=='true'" />
     <ClCompile Include="controls\TorrentListsPane.cpp" Condition="'$(EmuleBitTorrent)'=='true'" />
     <ClCompile Include="controls\TorrentPieceGrid.cpp" Condition="'$(EmuleBitTorrent)'=='true'" />
@@ -315,6 +315,9 @@
     <ClCompile Include="dialogs\Ed3kOwnSetDialog.cpp" />
     <ClCompile Include="dialogs\AddEd3kFolderDialog.cpp" />
     <ClCompile Include="dialogs\Ed3kFolderDetailDialog.cpp" />
+    <ClCompile Include="controls\DownloadInfoRows.cpp" />
+    <ClCompile Include="utils\SlowReasonText.cpp" />
+    <ClCompile Include="dialogs\DownloadInsightDialog.cpp" />
     <ClCompile Include="dialogs\Ed3kSetAuthorDialogs.cpp" />
     <ClCompile Include="dialogs\Ed3kSellDialogs.cpp" />
     <ClCompile Include="dialogs\Ed3kSellPage.cpp" />
@@ -518,6 +521,8 @@
     <ClInclude Include="utils\ArchivePreviewFile.h" />
     <ClInclude Include="utils\TextLinks.h" />
     <ClInclude Include="utils\SearchMethods.h" />
+    <ClInclude Include="controls\DownloadInfoRows.h" />
+    <ClInclude Include="utils\SlowReasonText.h" />
     <ClInclude Include="utils\StatusBarNotifier.h" />
     <ClInclude Include="utils\WebServices.h" />
     <ClInclude Include="app\SkinEngine.h" />
@@ -623,6 +628,7 @@
     <QtMoc Include="dialogs\Ed3kOwnSetDialog.h" />
     <QtMoc Include="dialogs\AddEd3kFolderDialog.h" />
     <QtMoc Include="dialogs\Ed3kFolderDetailDialog.h" />
+    <QtMoc Include="dialogs\DownloadInsightDialog.h" />
     <QtMoc Include="controls\Ed3kFolderFiles.h" />
     <QtMoc Include="dialogs\Ed3kSetAuthorDialogs.h" />
     <QtMoc Include="dialogs\Ed3kSellDialogs.h" />
@@ -640,8 +646,8 @@
     <QtMoc Include="dialogs\FolderPickerDialog.h" />
     <QtMoc Include="dialogs\PasteTextDialog.h" />
     <QtMoc Include="dialogs\SimpleCleanupDialog.h" />
-    <QtMoc Include="controls\TorrentListModel.h" Condition="'$(EmuleBitTorrent)'=='true'" />
-    <QtMoc Include="controls\TorrentProgressDelegate.h" Condition="'$(EmuleBitTorrent)'=='true'" />
+    <QtMoc Include="controls\TorrentListModel.h" />
+    <QtMoc Include="controls\TorrentProgressDelegate.h" />
     <QtMoc Include="controls\TorrentFilterProxy.h" Condition="'$(EmuleBitTorrent)'=='true'" />
     <QtMoc Include="controls\TorrentListsPane.h" Condition="'$(EmuleBitTorrent)'=='true'" />
     <QtMoc Include="controls\TorrentPieceGrid.h" Condition="'$(EmuleBitTorrent)'=='true'" />

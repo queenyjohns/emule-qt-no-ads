@@ -1363,6 +1363,9 @@ int main(int argc, char* argv[])
         // handed to us by the OS or the command line.
         const auto onLink = [&linkHandler](const QString& link) { linkHandler.open(link); };
         QObject::connect(logWidget, &eMule::LogWidget::linkActivated, &mainWindow, onLink);
+        QObject::connect(mainWindow.serverPanel(), &eMule::ServerPanel::linkActivated,
+                         &mainWindow, onLink);
+        QObject::connect(&mainWindow, &eMule::MainWindow::linkActivated, &mainWindow, onLink);
         // dropped on the window: same door
         QObject::connect(&mainWindow, &eMule::MainWindow::linkDropped, &mainWindow, onLink);
         QObject::connect(&mainWindow, &eMule::MainWindow::fileDropped, &mainWindow,
@@ -1448,7 +1451,7 @@ int main(int argc, char* argv[])
         });
 
         QObject::connect(&ipcClient, &eMule::IpcClient::connected,
-                         &mainWindow, [&ipcClient, &mainWindow, prefsPath]() {
+                         &mainWindow, [&ipcClient, &mainWindow, prefsPath, notices = !cli.screenshotMode()]() {
             eMule::logInfo(QStringLiteral("Connected to daemon via IPC."));
 
             // Reload preferences from disk so every reconnect starts from a clean
@@ -1503,7 +1506,7 @@ int main(int argc, char* argv[])
             // GetPreferences response inside the dialog arrives.
             eMule::Ipc::IpcMessage reqPrefs(eMule::Ipc::IpcMsgType::GetPreferences);
             ipcClient.sendRequest(std::move(reqPrefs),
-                                  [&mainWindow, &ipcClient](const eMule::Ipc::IpcMessage& resp) {
+                                  [&mainWindow, &ipcClient, notices](const eMule::Ipc::IpcMessage& resp) {
                 // A failed reply (the connection dropped first) has no map, and
                 // applying one would zero every daemon-owned setting.
                 if (!resp.fieldBool(0))
@@ -1539,7 +1542,9 @@ int main(int argc, char* argv[])
                 // Automatic version check: one now if the interval has elapsed, then
                 // hourly. Only once the daemon's prefs are here: versionCheckEnabled off
                 // must send nothing. Idempotent, connected() fires on every reconnect.
-                QTimer::singleShot(2000, &mainWindow, [&mainWindow]() {
+                QTimer::singleShot(2000, &mainWindow, [&mainWindow, notices]() {
+                    if (notices)
+                        mainWindow.checkCoreVersion();
                     mainWindow.startVersionChecks();
                 });
             });

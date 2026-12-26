@@ -96,6 +96,18 @@ public:
     /// per folder; one for a whole selection, #143); the core keeps it with the package,
     /// tries it first and extracts again. Opens by itself when an extraction ends wanting one.
     void promptArchivePassword(const QList<qint64>& ids);
+    /// An archive set the Extract entry can take.
+    struct ExtractSet {
+        qint64 id = 0;       ///< one of its items
+        QString extracted;   ///< the folder it was extracted to; empty: not yet
+    };
+    /// Sets of @p ids whose parts are all complete: of a complete package, or of one with several
+    /// archives; without a package only an archive in one part.
+    [[nodiscard]] QList<ExtractSet> extractable(const QList<qint64>& ids) const;
+    /// Asks before files extracted earlier are overwritten.
+    void extractArchives(const QList<ExtractSet>& sets);
+    /// Where a premium account at @p host is renewed; empty: no domain name.
+    [[nodiscard]] static QUrl renewUrl(const QString& host);
     /// Re-read the Display options this panel acts on: the status filter row.
     void applyDisplayOptions();
     /// Hoster downloads on (ed3kHosterEnabled), as the core last reported.
@@ -116,6 +128,10 @@ public:
     void switchToSubTab(int index);
     /// The daemon's stream token, for Preview (MainWindow::setStreamToken).
     void setStreamToken(const QString& token) { m_streamToken = token; }
+    /// Selects item @p id in the Downloads tab (Details of its row in Transfers).
+    void showItem(qint64 id);
+    /// Plays the video or audio item through the daemon's stream (seeking: Options).
+    void previewItem(qint64 id);
 
 signals:
     /// hostersEnabled() changed
@@ -157,6 +173,10 @@ private:
     /// PushHosterAccount: error "code" opens the login's confirmation code window, a result closes it
     void onAccountChecked(const Ipc::IpcMessage& msg);
     void askAccountCode(const QString& host, const QString& user, const QString& title, const QString& text);
+    /// The premium of @p user at @p host ran out at @p expiredAt (s, the core's clock; 0: it did
+    /// not): asks once to renew it, unless switched off or asked about that hoster in the 30 days before
+    void noteExpired(const QString& host, const QString& user, qint64 expiredAt);
+    void askRenew(const QString& host, const QString& user);
     void onLinks(const Ipc::IpcMessage& msg);
     /// An OpenHosterContainer result (PushHosterLinks with item 0): which links to add, or why none.
     void onContainer(const QCborMap& container, const QCborArray& links);
@@ -180,8 +200,6 @@ private:
     /// The core runs here: its paths can be checked on this disk
     [[nodiscard]] bool localCore() const;
     void copyLinks();
-    /// Plays the selected video or audio item through the daemon's stream (seeking: Options).
-    void previewItem(qint64 id);
     /// The item a package's Preview plays: its main video (the largest, samples and trailers
     /// last) among @p ids; 0: none.
     [[nodiscard]] qint64 mainVideoOf(const QList<qint64>& ids) const;

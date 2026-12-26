@@ -1457,7 +1457,7 @@ bool DaemonApp::start()
         }
         connect(m_hosterJoin.get(), &ed3k::Ed3kHosterJoin::linkChecked, m_linkGrabber.get(),
                 [g = m_linkGrabber.get()](const QString& url, const ed3k::Ed3kHosterJoin::LinkCheck& c) {
-                    g->onLinkChecked(url, int(c.status), c.host, c.name, c.size);
+                    g->onLinkChecked(url, int(c.status), c.host, c.name, c.size, c.folder);
                 });
         Ed3kHosterBridge::setGrabber(m_linkGrabber.get());
         Ed3kHosterBridge::connectGrabberPushes(*m_linkGrabber, [this](const IpcMessage& msg) {
@@ -2512,9 +2512,12 @@ void DaemonApp::applyEd3kConfig()
     // hops.md §1: anonymous downloads' HTTP sources only through that proxy
     hide.anonHttp = thePrefs.ed3kAnonHttp();
     hide.forward = thePrefs.ed3kForward();
+    hide.fallbackDays = thePrefs.ed3kHideFallbackDays();
     m_ed3kSession->setHideSettings(hide);
     // a server's index node: on is live; off keeps a connection made (no restart)
     m_ed3kSession->setAutoIndexNodes(thePrefs.ed3kAutoIndexNode());
+    // room gateway for phones (gateway.md): live both ways
+    m_ed3kSession->setRoomGateway(thePrefs.ed3kRoomGateway(), std::uint32_t(thePrefs.ed3kRoomGatewayPuzzleBits()));
     // ed3kEnabled = the feature; connectWanted = autoConnect at start, then the Connect button
     const bool enabled = thePrefs.ed3kEnabled() && Ed3kBridge::connectWanted() && !m_enginesHeld;
     const uint16 port = thePrefs.ed3kUdpPort();
@@ -2585,6 +2588,7 @@ void DaemonApp::applyEd3kConfig()
         }
         settings.storeMiB = static_cast<std::uint32_t>(thePrefs.ed3kKadStoreMiB());
         settings.farEvict = thePrefs.ed3kKadFarEvict();
+        settings.linkFilesMax = static_cast<std::uint32_t>(thePrefs.ed3kHoster().maxSharedLinkFiles);
         settings.queueMax = thePrefs.queueSize();   // same limit as the eD2K upload queue
         if (bind) {
             settings.bindAddress = *bind;

@@ -151,6 +151,10 @@ private:
 
     /// General › Core button: CoreScriptDialog for the core in use
     void createConnectScript();
+    /// General › Core button: the code the qDonkey phone app scans (PhonePairDialog)
+    void pairPhone();
+    /// The token of the core in use; empty: not known here
+    [[nodiscard]] QString coreToken() const;
     /// General › Core › Paired phones from the core (GetTunnelPeers)
     void loadTunnelPeers();
     void editFilenameCleanups();
@@ -251,9 +255,8 @@ private:
     [[nodiscard]] quint32 slotRateValue() const;
     /// Slider max: 1024 from a 500 Mbit/s line (limit, else capacity), else 384.
     void updateSlotRateRange();
-    /// MFC CheckUp/CheckDown: the limit sliders held to the UL:DL ratio while moved
-    void linkDownToUp();
-    void linkUpToDown();
+    /// Holds the limit sliders to the UL:DL ratio while moved; only with both limits on
+    void linkLimitSliders(bool downMoved);
     void applyWizardResult(const QCborMap& applied);
     void loadSchedulerData();
     void saveSchedulerData();
@@ -486,6 +489,9 @@ private:
     QLabel*    m_uploadLimitLabel = nullptr;
     QSlider*   m_downloadLimitSlider = nullptr;
     QSlider*   m_uploadLimitSlider = nullptr;
+    QCheckBox* m_limitUsenetCheck = nullptr;   // the limits hold these networks too
+    QCheckBox* m_limitBtCheck = nullptr;
+    QCheckBox* m_limitHosterCheck = nullptr;
     QCheckBox* m_slotRateCheck = nullptr;
     QLabel*    m_slotRateLabel = nullptr;
     QSlider*   m_slotRateSlider = nullptr;
@@ -666,6 +672,7 @@ private:
     QCheckBox*    m_usenetSingleCheck = nullptr;   ///< usenetSingleTransfer
     QSpinBox*     m_usenetRetrySpin = nullptr;
     QSpinBox*     m_usenetShareSpin = nullptr;
+    QSpinBox*     m_usenetMaxDownSpin = nullptr;
     QCheckBox*    m_usenetPar2Check = nullptr;
     QCheckBox*    m_usenetRenameCheck = nullptr;
     QCheckBox*    m_usenetUnpackCheck = nullptr;

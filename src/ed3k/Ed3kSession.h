@@ -77,6 +77,7 @@ struct Ed3kSettings {
     std::uint32_t idleS = 0;       ///< tests: a silent connection ends after this; 0 = default (30 s)
     std::uint32_t storeMiB = 0;  ///< RAM for Kad records of others (pref ed3k.kadStoreMiB); 0 = default (128 MiB)
     std::uint32_t queueMax = 0;  ///< upload queue entries at most, then BUSY (pref queueSize, shared with eD2K); 0 = default (4096)
+    std::uint32_t linkFilesMax = 0;   ///< files with hoster links handed out at most (pref ed3k.hoster.maxSharedLinkFiles); 0 = default (20000)
     bool farEvict = true;        ///< full Kad store: a Store evicts far out-of-zone records first (pref ed3k.kadFarEvict)
     /// The first start's kadStoreMiB for a machine with @p totalRam bytes (0 = unknown).
     [[nodiscard]] static constexpr int storeMiBFor(std::uint64_t totalRam)
@@ -250,6 +251,12 @@ public:
     /// (default off: only kept). Off again keeps a connection already made.
     void setAutoIndexNodes(bool on);
     [[nodiscard]] bool autoIndexNodes() const { return m_autoIndex; }
+    /// pref ed3kRoomGateway: serve as a room gateway (gateway.md), phones' rooms are held here.
+    /// Live, kept across restarts of the node; off drops the accounts and gateway.dat.
+    /// @p puzzleBits: what a new account solves once (§1.1), 0 = nothing; a change keeps the accounts.
+    void setRoomGateway(bool on, std::uint32_t puzzleBits);
+    /// The engine serves as a gateway now (off when rooms are switched off in ed3k.extOff).
+    [[nodiscard]] bool servesRooms() const { return m_engine && m_gwServing; }
     /// The policy's slots, holders and waiting entries; nullopt while not running.
     [[nodiscard]] std::optional<::ed3k::QueueStats> uploadQueueStats();
 
@@ -373,6 +380,10 @@ private:
     void applyUploadSlots();
     /// addIndexLink's links to the engine (at start)
     void applyIndexLinks();
+    /// m_roomGateway to the engine (at start after loadState, and on a change)
+    void applyRoomGateway();
+    /// The accounts and the rooms held for them, with the rooms' posts.
+    void saveGateway();
     /// @p link to the engine, which dials it when no other is dialled or held
     void dialIndexLink(const QString& link);
     /// @p link off the engine's list, its connection closed; the next one only with @p dialNext
@@ -451,6 +462,11 @@ private:
     QStringList m_indexLinks;
     QString m_userIndexLink;      ///< connectIndexLink, empty = none
     bool m_autoIndex = false;     ///< setAutoIndexNodes
+    bool m_roomGateway = false;   ///< setRoomGateway
+    std::uint32_t m_gwPuzzleBits = 0;   ///< its puzzle, 0 = none
+    bool m_gwServing = false;     ///< the engine took it
+    std::uint32_t m_gwServedBits = 0;   ///< the puzzle it took
+    QTimer m_gatewaySaveTimer;    ///< saveGateway while serving
     bool m_pumping = false;
     bool m_pumpQueued = false;   ///< a pump after offered datagrams is on its way
     bool m_pumpAgain = false;

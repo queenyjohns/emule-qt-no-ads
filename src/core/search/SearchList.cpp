@@ -262,6 +262,7 @@ void SearchList::addKadKeywordResult(uint32 searchID, const uint8* fileHash,
     auto* file = new SearchFile();
     // Before the counts: Kad takes the max of them, eD2K the sum
     file->setKadResult(true);
+    file->addOrigins(SearchFile::OriginKad);
     file->setFileHash(fileHash);
     if (!name.isEmpty())
         file->setFileName(name, true);
@@ -356,6 +357,7 @@ SearchList::TcpSearchAnswer SearchList::processSearchAnswer(const uint8* packet,
     const uint32 filesBefore = foundFiles(m_currentEd2kSearchID);
     for (auto& file : files) {
         file->setSearchID(m_currentEd2kSearchID);
+        file->addOrigins(SearchFile::OriginServer);
         noteCatalogueSender(m_currentEd2kSearchID, *file, server.address());
         addToList(file.release(), false, 0);
     }
@@ -416,6 +418,7 @@ uint32 SearchList::processClientSharedFiles(UpDownClient& sender, const uint8* p
             const ED2KFileType type = getED2KFileTypeID(file->fileName());
             file->setPreviewPossible(sender.supportsPreview()
                                      && (type == ED2KFileType::Video || type == ED2KFileType::Image));
+            file->addOrigins(SearchFile::OriginClient);
             file->setSearchID(searchID);
             addToList(file, true);
         }
@@ -465,6 +468,7 @@ void SearchList::processUDPSearchAnswer(const uint8* packet, uint32 size,
         file->setSearchID(m_currentEd2kSearchID);
         // Nobody set this: the UDP-server spam criteria never saw a UDP answer
         file->markServersUdpAnswer();
+        file->addOrigins(SearchFile::OriginGlobal);
         noteCatalogueSender(m_currentEd2kSearchID, *file, server.address());
 
         auto& record = m_udpServerRecords[serverIP];
@@ -502,6 +506,8 @@ void SearchList::addMetaSearchResult(uint32 searchID, SearchFile* file)
         return;
     }
     file->setSearchID(searchID);
+    if (!file->isEd3kResult())
+        file->addOrigins(SearchFile::OriginServer);
     const QString filter = std::exchange(m_resultFileType, {});
     addToList(file, false, 0);
     m_resultFileType = filter;
@@ -571,6 +577,8 @@ void SearchList::addToList(SearchFile* rawFile, bool clientResponse,
     if (parent) {
         // --- Found existing parent with same hash ---
 
+        parent->addOrigins(fileOwner->origins());
+
         // Kad badge once any answer says the server found it on Kad (or a web page),
         // in either arrival order: legacy clients re-share Kad finds to their servers
         adoptKadOrigin(parent, *fileOwner);
@@ -611,6 +619,9 @@ void SearchList::addToList(SearchFile* rawFile, bool clientResponse,
         // The parent knows every server that has the file (MFC SearchList.cpp:529-538)
         for (const auto& server : fileOwner->servers())
             parent->addServer(server);
+        // found by a server and an indexer: either can give the file
+        if (parent->meta().indexerResult.isEmpty() && !fileOwner->meta().indexerResult.isEmpty())
+            parent->setIndexerResult(fileOwner->meta().indexerResult);
 
         // ed3k: one publisher's record may lack the eD2K hash another's has (§14.4 join);
         // a wrong one is caught by the join's pair check

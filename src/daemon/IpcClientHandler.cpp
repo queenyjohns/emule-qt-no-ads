@@ -2,10 +2,12 @@
 /// @brief Per-connection IPC request handler — implementation.
 
 #include "IpcClientHandler.h"
+#include "AutoUpdater.h"
 #include "KnownClientRows.h"
 #include "utils/RowSerial.h"
 #include "BandwidthCoordinator.h"
 #include "BtBridge.h"
+#include "DownloadInsight.h"
 #include "DownloadProgress.h"
 #include "Ed3kBridge.h"
 #include "Ed3kDownloadsBridge.h"
@@ -581,6 +583,11 @@ void IpcClientHandler::onMessageReceived(const IpcMessage& msg)
         if (self)
             self->sendMessage(r);
     };
+    if (msg.type() == IpcMsgType::SetBtConnected) {
+        setBtConnected(msg.fieldBool(0));
+        sendMessage(IpcMessage::makeResult(msg.seqId(), true));
+        return;
+    }
     if (BtBridge::handleRequest(msg, reply))
         return;
     // ed3k (1000-1049, 1100-1149): Ed3kBridge. The credit key (a secret) only to a GUI on this machine
@@ -604,13 +611,15 @@ void IpcClientHandler::onMessageReceived(const IpcMessage& msg)
             return;
         }
         Ed3kBridge::setConnectWanted(msg.fieldBool(0));
+        if (msg.fieldBool(0))
+            setBtConnected(true);
         emit ed3kConfigChanged();
         sendMessage(IpcMessage::makeResult(msg.seqId(), true));
         return;
     }
     if (msg.type() == IpcMsgType::GetEd3kDownloads && msg.fieldCount() > 0) {
         sendMessage(IpcMessage::makeResult(msg.seqId(), true, QCborValue(
-            Ed3kDownloadsBridge::changesToCbor(m_ed3kDownloadsDelta, sinceOf(msg, 0), monotonicMs()))));
+            Ed3kDownloadsBridge::changesToCbor(m_ed3kDownloadsDelta, sinceOf(msg, 0), monotonicMs(), msg.fieldBool(1)))));
         return;
     }
     if (Ed3kBridge::handleRequest(msg, reply))
@@ -647,6 +656,7 @@ void IpcClientHandler::onMessageReceived(const IpcMessage& msg)
     case IpcMsgType::RenameFiles:          handleRenameFiles(msg); break;
     case IpcMsgType::MoveDownloads:        handleMoveDownloads(msg); break;
     case IpcMsgType::GetDownloadSources:   handleGetDownloadSources(msg); break;
+    case IpcMsgType::GetDownloadInsight:   handleGetDownloadInsight(msg); break;
     case IpcMsgType::GetServers:           handleGetServers(msg); break;
     case IpcMsgType::RemoveServer:         handleRemoveServer(msg); break;
     case IpcMsgType::RemoveAllServers:     handleRemoveAllServers(msg); break;
@@ -687,6 +697,7 @@ void IpcClientHandler::onMessageReceived(const IpcMessage& msg)
     case IpcMsgType::RemoveFriend:         handleRemoveFriend(msg); break;
     case IpcMsgType::SendChatMessage:      handleSendChatMessage(msg); break;
     case IpcMsgType::SetFriendSlot:        handleSetFriendSlot(msg); break;
+    case IpcMsgType::RenameFriend:         handleRenameFriend(msg); break;
     case IpcMsgType::EndChatSession:       handleEndChatSession(msg); break;
     case IpcMsgType::UnbanClient:          handleUnbanClient(msg); break;
     case IpcMsgType::AddDownloadSource:    handleAddDownloadSource(msg); break;
@@ -833,6 +844,12 @@ void IpcClientHandler::onMessageReceived(const IpcMessage& msg)
     }
 }
 
+bool IpcClientHandler::isReopenableGui() const
+{
+    return isLocalGui()
+        && AutoUpdater::isOwnGui(QCoreApplication::applicationDirPath(), m_guiPid, m_guiRelaunch);
+}
+
 void IpcClientHandler::onConnectionLost()
 {
     m_handshaked = false;  // Prevent broadcast() from writing to this dying connection
@@ -964,10 +981,12 @@ void IpcClientHandler::handleHandshake(const IpcMessage& msg)
     // Field 5: our pid. A restart on Windows is a new process, and the GUI that
     // launched us watches the pid to tell a crash from a slow start.
     reply.append(QCoreApplication::applicationPid());
-    // Field 6: --autoupdate is on; the GUI then skips its "new version" box
+    // Field 6: --autoupdate is on
     reply.append(DaemonApp::autoUpdateEnabled());
     // Field 7: app version (field 0 is the IPC protocol); bug reports name it
     reply.append(QCoreApplication::applicationVersion());
+    // Field 8: that update replaces this GUI too; it then skips its "new version" box
+    reply.append(DaemonApp::autoUpdateEnabled() && isReopenableGui());
     sendMessage(reply);
     emit handshakeCompleted();
 }
@@ -1123,51 +1142,26 @@ void IpcClientHandler::handleGetDownloadClients(const IpcMessage& msg)
 
 void IpcClientHandler::handleGetDownloadSources(const IpcMessage& msg)
 {
-    const QString hash = msg.fieldString(0);
-    // an ed3k download (its root, 64 hex): its ed3k sources
-    if (hash.size() == 64) {
-        const QByteArray root = QByteArray::fromHex(hash.toLatin1());
-        if (root.size() != 32) {
-            sendMessage(IpcMessage::makeError(msg.seqId(), 400, QStringLiteral("Invalid hash")));
-            return;
-        }
-        QCborArray rows = Ed3kUploadsBridge::downloadSources(root);
-        // its HTTP (ws=) source, as eD2K's URL sources
-        qint64 peerRate = 0;
-        for (const auto& row : rows)
-            peerRate += row.toMap().value(QStringLiteral("datarate")).toInteger();
-        if (auto web = Ed3kDownloadsBridge::webSourceRow(root, peerRate))
-            rows.append(*web);
-        for (const auto& row : Ed3kBridge::candidateSources(root))   // #320
-            rows.append(row);
-        sendMessage(IpcMessage::makeResult(msg.seqId(), true, QCborValue(rows)));
+    const QString key = msg.fieldString(0);
+    int code = 0;
+    const auto rows = DownloadInsight::sourcesOf(key, code);
+    if (!rows) {
+        sendMessage(IpcMessage::makeError(msg.seqId(), code,
+                                          code == 503   ? QStringLiteral("Download queue unavailable")
+                                          : code == 404 ? QStringLiteral("Download not found")
+                                                        : QStringLiteral("Invalid hash")));
         return;
     }
-    if (!theApp.downloadQueue) {
-        sendMessage(IpcMessage::makeError(msg.seqId(), 503, QStringLiteral("Download queue unavailable")));
-        return;
-    }
+    sendMessage(IpcMessage::makeResult(msg.seqId(), true,
+                                       QCborValue(msg.fieldBool(1) ? DownloadInsight::withInfo(key, *rows) : *rows)));
+}
 
-    uint8 hashBuf[16]{};
-    if (!hexToHash(hash, hashBuf)) {
-        sendMessage(IpcMessage::makeError(msg.seqId(), 400, QStringLiteral("Invalid hash")));
-        return;
-    }
-    const auto* pf = theApp.downloadQueue->fileByID(hashBuf);
-    if (!pf) {
+void IpcClientHandler::handleGetDownloadInsight(const IpcMessage& msg)
+{
+    if (const auto insight = DownloadInsight::insightOf(msg.fieldString(0)))
+        sendMessage(IpcMessage::makeResult(msg.seqId(), true, *insight));
+    else
         sendMessage(IpcMessage::makeError(msg.seqId(), 404, QStringLiteral("Download not found")));
-        return;
-    }
-
-    QCborArray clients = downloadSourcesToCbor(*pf);
-    // a joint download (ed3kJointDownloads): its ed3k sources too
-    if (const QByteArray root = Ed3kBridge::jointRoot(QByteArray(reinterpret_cast<const char*>(hashBuf), 16)); !root.isEmpty())
-        for (const auto& row : Ed3kUploadsBridge::downloadSources(root))
-            clients.append(row);
-    // #320: its candidate files
-    for (const auto& row : Ed3kBridge::candidateSources(QByteArray(reinterpret_cast<const char*>(hashBuf), 16)))
-        clients.append(row);
-    sendMessage(IpcMessage::makeResult(msg.seqId(), true, QCborValue(clients)));
 }
 
 void IpcClientHandler::handleGetKnownClients(const IpcMessage& msg)
@@ -1620,6 +1614,7 @@ void IpcClientHandler::handleConnectToServer(const IpcMessage& msg)
         }
     }
     // No fields — connect to any server
+    setBtConnected(true);
     sendStatus(msg, ops::connectToServer(srv));
 }
 
@@ -2747,6 +2742,20 @@ void IpcClientHandler::handleSetFriendSlot(const IpcMessage& msg)
     sendMessage(IpcMessage::makeResult(msg.seqId(), true));
 }
 
+void IpcClientHandler::handleRenameFriend(const IpcMessage& msg)
+{
+    bool bad = false;
+    Friend* target = friendOf(msg.fieldString(0), msg.fieldString(2), int(msg.fieldInt(3)), &bad);
+    if (bad || !target) {
+        sendMessage(IpcMessage::makeError(msg.seqId(), bad ? 400 : 404,
+                                          bad ? QStringLiteral("Invalid hash") : QStringLiteral("No such friend")));
+        return;
+    }
+    target->setAlias(msg.fieldString(1).simplified().left(kFriendNameMax));
+    theApp.friendList->save(thePrefs.configDir());
+    sendMessage(IpcMessage::makeResult(msg.seqId(), true));
+}
+
 namespace {
 
 /// Payload bytes this session per network, {down, up}: status bar totals (#223)
@@ -2919,10 +2928,6 @@ void IpcClientHandler::handleSetPreferences(const IpcMessage& msg)
 
     QCborMap result;
     insertPortResult(result, outcome);
-    if (outcome.speedRatioHeld) {   // the limits in force, for the sender to show
-        result.insert(QStringLiteral("maxUpload"), static_cast<qint64>(thePrefs.configuredMaxUpload()));
-        result.insert(QStringLiteral("maxDownload"), static_cast<qint64>(thePrefs.configuredMaxDownload()));
-    }
     sendMessage(IpcMessage::makeResult(msg.seqId(), true, result));
 }
 
@@ -3239,18 +3244,6 @@ IpcClientHandler::PrefApplyOutcome IpcClientHandler::applyPreferenceChanges(cons
     if (before.value(QStringLiteral("usenetDownloadDir")).toString() != thePrefs.usenetDownloadDir())
         sharedDirsChanged = true;
 
-    // MFC's UL:DL ratio holds whoever sets the limits (GUI, web, REST, MCP)
-    const auto hasKey = [&](QLatin1StringView name) {
-        return std::ranges::any_of(changes, [&](const auto& c) { return c.first == name; });
-    };
-    const bool upMoved = hasKey(QLatin1StringView("maxUpload"));
-    const bool downMoved = hasKey(QLatin1StringView("maxDownload"));
-    if ((upMoved || downMoved) && thePrefs.enforceSpeedRatio(downMoved && !upMoved)) {
-        outcome.speedRatioHeld = true;
-        logInfo(QStringLiteral("Speed limits held to the UL:DL ratio: upload %1 KB/s, download %2 KB/s")
-                    .arg(thePrefs.configuredMaxUpload()).arg(thePrefs.configuredMaxDownload()));
-    }
-
     const QCborMap after = thePrefs.toIpcMap();
     for (const auto& [key, val] : changes) {
         if (key.startsWith(QLatin1StringView("usenet")) && before.value(key) != after.value(key))
@@ -3373,8 +3366,15 @@ void IpcClientHandler::handleGetClientStats(const IpcMessage& msg)
     sendMessage(IpcMessage::makeResult(msg.seqId(), true, QCborValue(ops::clientStats())));
 }
 
+void IpcClientHandler::setBtConnected(bool on)
+{
+    if (BtBridge::setConnected(on))
+        emit btConfigChanged();
+}
+
 void IpcClientHandler::handleBootstrapKad(const IpcMessage& msg)
 {
+    setBtConnected(true);
     sendStatus(msg, ops::startKad(msg.fieldString(0), static_cast<uint16>(msg.fieldInt(1))));
 }
 
@@ -5380,6 +5380,12 @@ bool IpcClientHandler::applyPreferenceA(const QString& key, const QCborValue& va
         thePrefs.setAltSpeedUp(static_cast<uint32>(val.toInteger()));
     else if (key == QStringLiteral("altSpeedDown"))
         thePrefs.setAltSpeedDown(static_cast<uint32>(val.toInteger()));
+    else if (key == QStringLiteral("globalLimitUsenet"))
+        thePrefs.setGlobalLimitUsenet(val.toBool());
+    else if (key == QStringLiteral("globalLimitBt"))
+        thePrefs.setGlobalLimitBt(val.toBool());
+    else if (key == QStringLiteral("globalLimitHoster"))
+        thePrefs.setGlobalLimitHoster(val.toBool());
     else if (key == QStringLiteral("maxGraphDownloadRate"))
         thePrefs.setMaxGraphDownloadRate(static_cast<uint32>(val.toInteger()));
     else if (key == QStringLiteral("maxGraphUploadRate"))
@@ -5667,6 +5673,8 @@ bool IpcClientHandler::applyPreferenceNotify(const QString& key, const QCborValu
         thePrefs.setUsenetRetryIntervalSeconds(int(val.toInteger()));
     else if (key == QStringLiteral("usenetDownloadSharePercent"))
         thePrefs.setUsenetDownloadSharePercent(int(val.toInteger()));
+    else if (key == QStringLiteral("usenetMaxDownloadKb"))
+        thePrefs.setUsenetMaxDownloadKb(static_cast<uint32>(std::max<qint64>(0, val.toInteger())));
     else if (key == QStringLiteral("usenetPar2Repair"))
         thePrefs.setUsenetPar2Repair(val.toBool());
     else if (key == QStringLiteral("usenetPar2RenameFiles"))
@@ -6352,6 +6360,10 @@ bool IpcClientHandler::applyPreferenceEd3k(const QString& key, const QCborValue&
     // was: not handled here (the Extended tree's switches never reached the core)
     else if (key == QStringLiteral("ed3kLanUnlimited"))
         thePrefs.setEd3kLanUnlimited(val.toBool());
+    else if (key == QStringLiteral("ed3kRoomGateway"))
+        thePrefs.setEd3kRoomGateway(val.toBool());
+    else if (key == QStringLiteral("ed3kRoomGatewayPuzzleBits"))
+        thePrefs.setEd3kRoomGatewayPuzzleBits(static_cast<int>(val.toInteger()));
     // hops.md §1: a network's ed3k join under the anonymous key while hiding
     else if (key == QStringLiteral("ed3kAnonEd2k"))
         thePrefs.setEd3kAnonEd2k(val.toBool());
@@ -6463,10 +6475,10 @@ void IpcClientHandler::handleGetCollectionInfo(const IpcMessage& msg)
     }
 
     if (hash.size() == 64) {
-        // ed3k root: whole file from the upload lists, read off the main thread (NAS)
+        // ed3k root: a download or a whole file from the upload lists, read off the main thread (NAS)
         QString path;
         QString name;
-        if (!Ed3kUploadsBridge::fileOf(hash, path, name)) {
+        if (!Ed3kDownloadsBridge::fileOf(hash, path, name) && !Ed3kUploadsBridge::fileOf(hash, path, name)) {
             sendMessage(IpcMessage::makeError(msg.seqId(), 404, QStringLiteral("No collection for this file")));
             return;
         }

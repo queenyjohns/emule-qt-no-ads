@@ -7,6 +7,7 @@
 /// layout data in memory.  Reads/writes its own file so the daemon
 /// cannot clobber GUI-only state when it saves preferences.yml.
 
+#include <functional>
 #include <QByteArray>
 #include <QColor>
 #include <QHeaderView>
@@ -78,7 +79,8 @@ public:
 
     /// Restore stats tree expansion state, connect to auto-capture on expand/collapse.
     /// Tracks root and first-level sub-items only.
-    void bindStatsTree(QTreeWidget* tree);
+    /// While @p paused returns true, expanding and collapsing is not remembered.
+    void bindStatsTree(QTreeWidget* tree, std::function<bool()> paused = {});
 
     /// Restore a header view's column widths/sort order, connect it to auto-update.
     /// Also installs a selection guard on the owning view (see guardSelectionOnReset).
@@ -142,6 +144,16 @@ public:
     [[nodiscard]] static std::optional<QRect> reachableWindowRect(
         const QRect& saved, const QList<QRect>& screens, int titleBarHeight);
 
+    /// Same screens as when the rect was saved and any part of it visible: unchanged, the
+    /// user left it there (#339). Otherwise reachableWindowRect(). Layouts are screenLayout().
+    [[nodiscard]] static std::optional<QRect> restoredWindowRect(
+        const QRect& saved, const QList<int>& savedLayout, const QList<int>& layout,
+        const QList<QRect>& screens, int titleBarHeight);
+
+    /// x, y, width, height of every connected screen, sorted. Full size, so a moved
+    /// taskbar is no change.
+    [[nodiscard]] static QList<int> screenLayout();
+
     /// True if the window should be restored maximized.
     [[nodiscard]] bool isWindowMaximized() const { return m_windowMaximized; }
 
@@ -173,6 +185,14 @@ public:
     void setLastPeerNotice(int64_t secs)
     {
         m_lastPeerNotice = secs;
+        scheduleSave();
+    }
+
+    /// Core version the "core is newer than this GUI" notice was last shown for.
+    [[nodiscard]] QString coreNewerNotice() const { return m_coreNewerNotice; }
+    void setCoreNewerNotice(const QString& version)
+    {
+        m_coreNewerNotice = version;
         scheduleSave();
     }
 
@@ -210,6 +230,20 @@ public:
     void setClickNLoad(bool on)
     {
         m_clickNLoad = on;
+        scheduleSave();
+    }
+    /// Ask whether to renew a hoster login whose premium ran out
+    [[nodiscard]] bool hosterRenewAsk() const { return m_hosterRenewAsk; }
+    void setHosterRenewAsk(bool on)
+    {
+        m_hosterRenewAsk = on;
+        scheduleSave();
+    }
+    /// The expiry (s) last asked about per hoster; 0: none
+    [[nodiscard]] qint64 hosterRenewAsked(const QString& host) const { return m_hosterRenewAsked.value(host); }
+    void setHosterRenewAsked(const QString& host, qint64 expiredAt)
+    {
+        m_hosterRenewAsked[host] = expiredAt;
         scheduleSave();
     }
     /// Click'n'Load port, uistate.yml only (no GUI); 9666 is what pages post to
@@ -667,6 +701,31 @@ public:
         m_searchCompleteOnly = on;
         scheduleSave();
     }
+    /// Search list: rows of one file on several networks are one row.
+    [[nodiscard]] bool searchMergeNetworks() const { return m_searchMergeNetworks; }
+    void setSearchMergeNetworks(bool on)
+    {
+        if (m_searchMergeNetworks == on)
+            return;
+        m_searchMergeNetworks = on;
+        scheduleSave();
+    }
+    /// The Networks column of the search list was shown once (it used to be hidden by default).
+    [[nodiscard]] bool searchNetworksShown() const { return m_searchNetworksShown; }
+    void setSearchNetworksShown()
+    {
+        m_searchNetworksShown = true;
+        scheduleSave();
+    }
+    /// Transfers: rows of the networks with a window of their own (torrents, Usenet, hoster) too.
+    [[nodiscard]] bool transfersAllNetworks() const { return m_transfersAllNetworks; }
+    void setTransfersAllNetworks(bool on)
+    {
+        if (m_transfersAllNetworks == on)
+            return;
+        m_transfersAllNetworks = on;
+        scheduleSave();
+    }
     void setSearchShowNetworks(bool usenet, bool kad, bool torrent, bool web)
     {
         m_searchShowUsenet = usenet;
@@ -782,15 +841,19 @@ private:
     int  m_windowWidth     = 0;
     int  m_windowHeight    = 0;
     std::optional<QPoint> m_windowPos;   // client area, unset = never saved
+    QList<int> m_windowScreens;          // screenLayout() m_windowPos belongs to
     bool m_windowMaximized = false;
     int  m_optionsLastPage = 0;
     int64_t m_lastVersionCheck = 0;
     int64_t m_lastPeerNotice = 0;
+    QString m_coreNewerNotice;
     bool m_associateNzbFiles = true;
     bool m_associateTorrentFiles = true;
     bool m_associateDlcFiles = false;
     bool m_clickNLoad = true;
     quint16 m_clickNLoadPort = 9666;
+    bool m_hosterRenewAsk = true;
+    QMap<QString, qint64> m_hosterRenewAsked;   ///< hoster → expiry (s)
     std::optional<bool> m_associateEd2kLinks;
     std::optional<int> m_appliedFileTypes;
     std::optional<bool> m_menuEntry;
@@ -838,6 +901,9 @@ private:
     bool m_searchShowWeb = true;
     bool m_searchHideRelatedContent = true;
     bool m_searchCompleteOnly = false;
+    bool m_searchMergeNetworks = true;
+    bool m_searchNetworksShown = false;
+    bool m_transfersAllNetworks = false;
     int  m_searchLastMethod = -1;     ///< -1 = never saved
     QList<int> m_hiddenSearchMethods;
     QStringList m_searchHistory;

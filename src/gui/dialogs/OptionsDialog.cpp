@@ -28,6 +28,7 @@
 #include "app/AutoStart.h"
 #include "app/CoreAttachment.h"
 #include "dialogs/CoreScriptDialog.h"
+#include "dialogs/PhonePairDialog.h"
 #include "app/UiState.h"
 #include "app/Ed2kSchemeHandler.h"
 #include "app/IpcClient.h"
@@ -335,6 +336,8 @@ OptionsDialog::OptionsDialog(IpcClient* ipc, StatisticsPanel* statsPanel,
             connect(edit, &QLineEdit::textEdited, this, &OptionsDialog::markDirty);
     connect(m_downloadLimitCheck, &QCheckBox::toggled, this, &OptionsDialog::markDirty);
     connect(m_uploadLimitCheck, &QCheckBox::toggled, this, &OptionsDialog::markDirty);
+    for (QCheckBox* box : {m_limitUsenetCheck, m_limitBtCheck, m_limitHosterCheck})
+        connect(box, &QCheckBox::toggled, this, &OptionsDialog::markDirty);
     connect(m_downloadLimitSlider, &QSlider::valueChanged, this, &OptionsDialog::markDirty);
     connect(m_uploadLimitSlider, &QSlider::valueChanged, this, &OptionsDialog::markDirty);
     connect(m_tcpPortSpin, &QSpinBox::valueChanged, this, &OptionsDialog::markDirty);
@@ -1298,6 +1301,10 @@ QWidget* OptionsDialog::createGeneralPage()
     auto* shutdownBtnLayout = new QHBoxLayout;
     shutdownBtnLayout->addWidget(m_shutdownCoreBtn);
     shutdownBtnLayout->addWidget(connectScriptBtn);
+    auto* pairPhoneBtn = new QPushButton(tr("Pair Phone..."), coreGroup);
+    pairPhoneBtn->setToolTip(tr("Show a QR code the qDonkey phone app scans to reach this core"));
+    connect(pairPhoneBtn, &QPushButton::clicked, this, &OptionsDialog::pairPhone);
+    shutdownBtnLayout->addWidget(pairPhoneBtn);
     shutdownBtnLayout->addStretch();
     coreLayout->addRow(shutdownBtnLayout);
 
@@ -1671,6 +1678,10 @@ QWidget* OptionsDialog::createConnectionPage()
     auto* limLayout = new QGridLayout(limGroup);
 
     m_downloadLimitCheck = new QCheckBox(tr("Download limit"), limGroup);
+    m_downloadLimitCheck->setToolTip(
+        tr("For eD2K, ed3k and the networks ticked below, together. eD2K and ed3k are also held to a multiple of the "
+           "upload: 3x below 4 KB/s, 4x up to 12 KB/s, 5x below 20 KB/s, 10x from there. "
+           "Usenet, BitTorrent and hoster downloads are not."));
     limLayout->addWidget(m_downloadLimitCheck, 0, 0);
     m_downloadLimitLabel = new QLabel(QStringLiteral("0 KB/s"), limGroup);
     m_downloadLimitLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
@@ -1690,33 +1701,55 @@ QWidget* OptionsDialog::createConnectionPage()
     m_uploadLimitSlider->setRange(1, 250);
     limLayout->addWidget(m_uploadLimitSlider, 3, 0, 1, 2);
 
+    // Which networks the two limits hold besides eD2K + ed3k, as in the status bar pop-up
+    limLayout->addWidget(new QLabel(tr("Also limit:"), limGroup), 4, 0, 1, 2);
+    auto* limitNetworksRow = new QHBoxLayout;
+    const auto addLimitNetwork = [&](const QString& text) {
+        auto* box = new QCheckBox(text, limGroup);
+        box->setChecked(true);
+        box->setToolTip(tr("Off: these limits leave it out, only its own limits in the Options apply."));
+        limitNetworksRow->addWidget(box);
+        return box;
+    };
+    m_limitUsenetCheck = addLimitNetwork(tr("Usenet"));
+    m_limitBtCheck = addLimitNetwork(tr("BitTorrent"));
+    m_limitHosterCheck = addLimitNetwork(tr("Hoster"));
+#ifndef EMULE_HAVE_BITTORRENT
+    m_limitBtCheck->hide();
+#endif
+#ifndef EMULE_HAVE_HOSTER_JD
+    m_limitHosterCheck->hide();
+#endif
+    limitNetworksRow->addStretch();
+    limLayout->addLayout(limitNetworksRow, 5, 0, 1, 2);
+
     // Target rate per upload slot: unchecked = automatic
     m_slotRateCheck = new QCheckBox(tr("Target rate per upload slot"), limGroup);
     m_slotRateCheck->setToolTip(
         tr("A higher rate opens fewer upload slots: the upload limit divided by this "
            "rate, never fewer than two. Unchecked, the rate grows with the number of slots."));
-    limLayout->addWidget(m_slotRateCheck, 4, 0);
+    limLayout->addWidget(m_slotRateCheck, 6, 0);
     m_slotRateLabel = new QLabel(limGroup);
     m_slotRateLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     m_slotRateLabel->setMinimumWidth(60);
-    limLayout->addWidget(m_slotRateLabel, 4, 1);
+    limLayout->addWidget(m_slotRateLabel, 6, 1);
     m_slotRateSlider = new QSlider(Qt::Horizontal, limGroup);
     // KiB/s, the core's range
     m_slotRateSlider->setRange(static_cast<int>(Preferences::kMinUploadSlotTargetRate),
                               static_cast<int>(Preferences::kMaxUploadSlotTargetRateGui));
     m_slotRateSlider->setValue(20);
     m_slotRateSlider->setEnabled(false);
-    limLayout->addWidget(m_slotRateSlider, 5, 0, 1, 2);
+    limLayout->addWidget(m_slotRateSlider, 7, 0, 1, 2);
     // Own row: beside the checkbox it would widen the group past the page
     m_slotCountLabel = new QLabel(limGroup);
     m_slotCountLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     m_slotCountLabel->setEnabled(false);
-    limLayout->addWidget(m_slotCountLabel, 6, 0, 1, 2);
+    limLayout->addWidget(m_slotCountLabel, 8, 0, 1, 2);
     m_underfillSlotsCheck = new QCheckBox(tr("More slots while below the upload limit"), limGroup);
     m_underfillSlotsCheck->setToolTip(
         tr("When the upload limit is not reached because the peers take too little, "
            "open extra slots, up to twice the normal number."));
-    limLayout->addWidget(m_underfillSlotsCheck, 7, 0, 1, 2);
+    limLayout->addWidget(m_underfillSlotsCheck, 9, 0, 1, 2);
 
     row1->addWidget(limGroup);
     layout->addLayout(row1);
@@ -1960,10 +1993,10 @@ QWidget* OptionsDialog::createConnectionPage()
     updateSlotRateLabel();
 
     // UL:DL ratio, live while sliding (MFC CPPgConnection::OnHScroll)
-    connect(m_uploadLimitSlider, &QSlider::valueChanged, this, &OptionsDialog::linkDownToUp);
-    connect(m_uploadLimitCheck, &QCheckBox::toggled, this, &OptionsDialog::linkDownToUp);
-    connect(m_downloadLimitCheck, &QCheckBox::toggled, this, &OptionsDialog::linkDownToUp);
-    connect(m_downloadLimitSlider, &QSlider::valueChanged, this, &OptionsDialog::linkUpToDown);
+    connect(m_downloadLimitSlider, &QSlider::valueChanged, this, [this] { linkLimitSliders(true); });
+    connect(m_uploadLimitSlider, &QSlider::valueChanged, this, [this] { linkLimitSliders(false); });
+    for (QCheckBox* box : {m_downloadLimitCheck, m_uploadLimitCheck})
+        connect(box, &QCheckBox::toggled, this, [this] { linkLimitSliders(false); });
 
     return page;
 }
@@ -4306,6 +4339,19 @@ QWidget* OptionsDialog::createUsenetPage()
     shareRow->addStretch();
     limitsLayout->addLayout(shareRow);
 
+    auto* maxRow = new QHBoxLayout;
+    maxRow->addWidget(new QLabel(tr("Max. download:"), limitsGroup));
+    m_usenetMaxDownSpin = new QSpinBox(limitsGroup);
+    m_usenetMaxDownSpin->setRange(0, 1000000);
+    m_usenetMaxDownSpin->setSuffix(tr(" KB/s"));
+    m_usenetMaxDownSpin->setSpecialValueText(tr("No limit"));
+    m_usenetMaxDownSpin->setToolTip(
+        tr("Usenet never goes above this, even with bandwidth to spare. "
+           "At most the global limit."));
+    maxRow->addWidget(m_usenetMaxDownSpin);
+    maxRow->addStretch();
+    limitsLayout->addLayout(maxRow);
+
     // same switch as Hoster › Downloading
     m_usenetDirectCheck = new QCheckBox(tr("Skip the bound network interface (VPN)"), limitsGroup);
     m_usenetDirectCheck->setToolTip(
@@ -4631,6 +4677,7 @@ QWidget* OptionsDialog::createUsenetPage()
     connect(m_usenetSingleCheck, &QCheckBox::toggled, this, &OptionsDialog::markDirty);
     connect(m_usenetRetrySpin, &QSpinBox::valueChanged, this, &OptionsDialog::markDirty);
     connect(m_usenetShareSpin, &QSpinBox::valueChanged, this, &OptionsDialog::markDirty);
+    connect(m_usenetMaxDownSpin, &QSpinBox::valueChanged, this, &OptionsDialog::markDirty);
 
     for (QCheckBox* box : {m_usenetPar2Check, m_usenetRenameCheck, m_usenetUnpackCheck,
                            m_usenetDirectUnpackCheck, m_usenetEncryptedPreviewCheck,
@@ -6796,7 +6843,7 @@ QWidget* OptionsDialog::createBtConnectionPage()
     // Live from the eD2K Connection page, built before this one
     for (QSlider* slider : {m_downloadLimitSlider, m_uploadLimitSlider})
         connect(slider, &QSlider::valueChanged, this, &OptionsDialog::updateBtGlobalLimits);
-    for (QCheckBox* box : {m_downloadLimitCheck, m_uploadLimitCheck})
+    for (QCheckBox* box : {m_downloadLimitCheck, m_uploadLimitCheck, m_limitBtCheck})
         connect(box, &QCheckBox::toggled, this, &OptionsDialog::updateBtGlobalLimits);
     updateBtGlobalLimits();
     connect(m_btEncryptionGroup, &QButtonGroup::idToggled, this, &OptionsDialog::markDirty);
@@ -8359,6 +8406,12 @@ void OptionsDialog::saveSettings()
         req.append(static_cast<qint64>(m_downloadLimitCheck->isChecked() ? m_downloadLimitSlider->value() : 0));
         req.append(QStringLiteral("maxUpload"));
         req.append(static_cast<qint64>(m_uploadLimitCheck->isChecked() ? m_uploadLimitSlider->value() : 0));
+        req.append(QStringLiteral("globalLimitUsenet"));
+        req.append(m_limitUsenetCheck->isChecked());
+        req.append(QStringLiteral("globalLimitBt"));
+        req.append(m_limitBtCheck->isChecked());
+        req.append(QStringLiteral("globalLimitHoster"));
+        req.append(m_limitHosterCheck->isChecked());
         req.append(QStringLiteral("port"));
         req.append(static_cast<qint64>(m_tcpPortSpin->value()));
         req.append(QStringLiteral("udpPort"));
@@ -8607,6 +8660,8 @@ void OptionsDialog::saveSettings()
         req.append(static_cast<qint64>(m_usenetRetrySpin->value()));
         req.append(QStringLiteral("usenetDownloadSharePercent"));
         req.append(static_cast<qint64>(m_usenetShareSpin->value()));
+        req.append(QStringLiteral("usenetMaxDownloadKb"));
+        req.append(static_cast<qint64>(m_usenetMaxDownSpin->value()));
         req.append(QStringLiteral("usenetPar2Repair"));
         req.append(m_usenetPar2Check->isChecked());
         req.append(QStringLiteral("usenetPar2RenameFiles"));
@@ -9123,6 +9178,9 @@ void OptionsDialog::saveSettings()
         thePrefs.setMaxGraphUploadRate(static_cast<uint32>(m_capacityUploadSpin->value()));
         thePrefs.setMaxDownload(m_downloadLimitCheck->isChecked() ? static_cast<uint32>(m_downloadLimitSlider->value()) : 0);
         thePrefs.setMaxUpload(m_uploadLimitCheck->isChecked() ? static_cast<uint32>(m_uploadLimitSlider->value()) : 0);
+        thePrefs.setGlobalLimitUsenet(m_limitUsenetCheck->isChecked());
+        thePrefs.setGlobalLimitBt(m_limitBtCheck->isChecked());
+        thePrefs.setGlobalLimitHoster(m_limitHosterCheck->isChecked());
         thePrefs.setPort(static_cast<uint16>(m_tcpPortSpin->value()));
         thePrefs.setUdpPort(static_cast<uint16>(udpPortValue()));
         if (m_ed3kPages->portJoined())
@@ -9340,6 +9398,8 @@ void OptionsDialog::saveSettings()
     // and it is this executable's path that gets registered.
     if (QCheckBox* cnl = m_ed3kPages->clickNLoadCheck(); cnl && cnl->isChecked() != theUiState.clickNLoad())
         theUiState.setClickNLoad(cnl->isChecked());
+    if (QCheckBox* renew = m_ed3kPages->hosterRenewCheck(); renew && renew->isChecked() != theUiState.hosterRenewAsk())
+        theUiState.setHosterRenewAsk(renew->isChecked());
 #ifdef Q_OS_MACOS
     // macOS: the system keeps the choice, so only a change from what was shown is applied
     {
@@ -9426,6 +9486,9 @@ void OptionsDialog::fillDaemonSettings(const QCborMap& prefs)
     m_uploadLimitSlider->setEnabled(maxUp > 0);
     m_uploadLimitLabel->setEnabled(maxUp > 0);
     m_uploadLimitSlider->setValue(maxUp > 0 ? maxUp : capUp);
+    m_limitUsenetCheck->setChecked(prefs.value(QStringLiteral("globalLimitUsenet")).toBool(true));
+    m_limitBtCheck->setChecked(prefs.value(QStringLiteral("globalLimitBt")).toBool(true));
+    m_limitHosterCheck->setChecked(prefs.value(QStringLiteral("globalLimitHoster")).toBool(true));
     // valueChanged stays quiet when the value didn't move, so set the labels here too.
     m_downloadLimitLabel->setText(limitText(m_downloadLimitSlider->value()));
     m_uploadLimitLabel->setText(limitText(m_uploadLimitSlider->value()));
@@ -9656,6 +9719,7 @@ void OptionsDialog::fillDaemonSettings(const QCborMap& prefs)
         static_cast<int>(prefs.value(QStringLiteral("usenetRetryIntervalSeconds")).toInteger(60)));
     m_usenetShareSpin->setValue(
         static_cast<int>(prefs.value(QStringLiteral("usenetDownloadSharePercent")).toInteger(50)));
+    m_usenetMaxDownSpin->setValue(int(prefs.value(QStringLiteral("usenetMaxDownloadKb")).toInteger(0)));
     m_usenetPar2Check->setChecked(
         prefs.value(QStringLiteral("usenetPar2Repair")).toBool(true));
     m_usenetRenameCheck->setChecked(
@@ -9738,6 +9802,10 @@ void OptionsDialog::fillDaemonSettings(const QCborMap& prefs)
     if (QCheckBox* cnl = m_ed3kPages->clickNLoadCheck()) {
         const QSignalBlocker block(cnl);
         cnl->setChecked(theUiState.clickNLoad());
+    }
+    if (QCheckBox* renew = m_ed3kPages->hosterRenewCheck()) {
+        const QSignalBlocker block(renew);
+        renew->setChecked(theUiState.hosterRenewAsk());
     }
     m_usenetHealthMinSpin->setEnabled(m_usenetHealthCombo->currentIndex() > 0);
     m_usenetCleanupCheck->setEnabled(m_usenetUnpackCheck->isChecked());
@@ -10744,8 +10812,9 @@ void OptionsDialog::setPortsJoined(bool joined)
 void OptionsDialog::updateBtGlobalLimits()
 {
     constexpr int kNoCap = 1000000;
-    const int down = m_downloadLimitCheck->isChecked() ? m_downloadLimitSlider->value() : 0;
-    const int up = m_uploadLimitCheck->isChecked() ? m_uploadLimitSlider->value() : 0;
+    const bool limited = m_limitBtCheck->isChecked();
+    const int down = limited && m_downloadLimitCheck->isChecked() ? m_downloadLimitSlider->value() : 0;
+    const int up = limited && m_uploadLimitCheck->isChecked() ? m_uploadLimitSlider->value() : 0;
     // A cap above the global limit would never bite
     m_btMaxDownSpin->setMaximum(down > 0 ? down : kNoCap);
     m_btMaxUpSpin->setMaximum(up > 0 ? up : kNoCap);
@@ -10972,39 +11041,18 @@ void OptionsDialog::reloadPreferencesFile()
     });
 }
 
-void OptionsDialog::linkDownToUp()
-{
-    // Unlimited upload: no ratio
-    if (m_loading || m_linkingLimits || !m_uploadLimitCheck->isChecked())
-        return;
-    const auto up = static_cast<uint32>(m_uploadLimitSlider->value());
-    const bool downLimited = m_downloadLimitCheck->isChecked();
-    const auto down = downLimited ? static_cast<uint32>(m_downloadLimitSlider->value()) : 0u;
-    const uint32 held = SpeedRules::clampDownForUp(up, down);
-    if (held == down)
-        return;
-    m_linkingLimits = true;
-    if (!downLimited)   // an unlimited download is capped all the same: show it
-        m_downloadLimitCheck->setChecked(true);
-    m_downloadLimitSlider->setValue(static_cast<int>(held));
-    m_linkingLimits = false;
-}
-
-void OptionsDialog::linkUpToDown()
+void OptionsDialog::linkLimitSliders(bool downMoved)
 {
     if (m_loading || m_linkingLimits || !m_uploadLimitCheck->isChecked()
         || !m_downloadLimitCheck->isChecked())
         return;
-    const auto up = static_cast<uint32>(m_uploadLimitSlider->value());
-    const auto down = static_cast<uint32>(m_downloadLimitSlider->value());
-    const uint32 raised = SpeedRules::raiseUpForDown(up, down,
-                                                     static_cast<uint32>(m_uploadLimitSlider->maximum()));
+    const SpeedRules::Limits held = SpeedRules::linkLimits(
+        {static_cast<uint32>(m_uploadLimitSlider->value()),
+         static_cast<uint32>(m_downloadLimitSlider->value())},
+        downMoved, static_cast<uint32>(m_uploadLimitSlider->maximum()));
     m_linkingLimits = true;
-    if (raised != up)
-        m_uploadLimitSlider->setValue(static_cast<int>(raised));
-    // The capacity held the upload below what the download needs
-    if (const uint32 held = SpeedRules::clampDownForUp(raised, down); held != down)
-        m_downloadLimitSlider->setValue(static_cast<int>(held));
+    m_uploadLimitSlider->setValue(static_cast<int>(held.up));
+    m_downloadLimitSlider->setValue(static_cast<int>(held.down));
     m_linkingLimits = false;
 }
 
@@ -11102,21 +11150,31 @@ void OptionsDialog::updateSingleTransferChecks()
     }
 }
 
-void OptionsDialog::createConnectScript()
+QString OptionsDialog::coreToken() const
 {
-    const auto& attach = CoreAttachment::instance();
-    const bool local = !attach.isRemote();
     QString token = m_ipc ? m_ipc->authToken() : QString{};
     if (token.isEmpty() && !thePrefs.ipcTokens().isEmpty())
         token = thePrefs.ipcTokens().first();
-    if (token.isEmpty() && local && !thePrefs.filePath().isEmpty()) {
+    if (token.isEmpty() && !CoreAttachment::instance().isRemote() && !thePrefs.filePath().isEmpty()) {
         // First run: the core made the token after this GUI read preferences.yml
         Preferences fromFile;
         if (fromFile.peek(thePrefs.filePath()) && !fromFile.ipcTokens().isEmpty())
             token = fromFile.ipcTokens().first();
     }
+    return token;
+}
+
+void OptionsDialog::pairPhone()
+{
+    PhonePairDialog::request(m_ipc, coreToken(), this);
+}
+
+void OptionsDialog::createConnectScript()
+{
+    const auto& attach = CoreAttachment::instance();
+    const bool local = !attach.isRemote();
     const uint16_t port = attach.port() != 0 ? attach.port() : thePrefs.ipcPort();
-    CoreScriptDialog dlg(local, attach.host(), port, token, thePrefs.ipcListenAddress(), m_ipc, this);
+    CoreScriptDialog dlg(local, attach.host(), port, coreToken(), thePrefs.ipcListenAddress(), m_ipc, this);
     dlg.exec();
     // The core moved already: keep Apply from moving it back
     if (const QString listen = dlg.changedListenAddress(); !listen.isEmpty()) {

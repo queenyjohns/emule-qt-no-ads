@@ -79,11 +79,9 @@ public:
 
     /// A local GUI that named itself in the handshake (fields 2-4).
     [[nodiscard]] bool isLocalGui() const { return m_handshaked && m_isLocal && m_isGui; }
-    /// A local GUI the auto-updater can wait for and start again.
-    [[nodiscard]] bool isReopenableGui() const
-    {
-        return isLocalGui() && m_guiPid > 0 && !m_guiRelaunch.isEmpty();
-    }
+    /// A local GUI of this install: the auto-updater replaces it, waits for it and starts
+    /// it again. Not one through `ssh -L` or from another folder.
+    [[nodiscard]] bool isReopenableGui() const;
     /// The GUI's pid, 0 when not sent.
     [[nodiscard]] qint64 guiPid() const { return m_guiPid; }
     /// How to start the GUI again: [exe, args...]; empty when not sent.
@@ -104,7 +102,6 @@ public:
         bool usenetChanged = false;   ///< a usenet* value moved: the session re-reads them
         bool btChanged = false;       ///< a bt* value moved: the BitTorrent engine re-reads them
         bool ed3kChanged = false;     ///< an ed3k* value moved: the ed3k node restarts or stops
-        bool speedRatioHeld = false;  ///< maxUpload/maxDownload changed to fit the UL:DL ratio
     };
     static PrefApplyOutcome applyPreferenceChanges(const PrefChanges& changes);
     /// {ports, network, tcpPort, udpPort}: what became of a port change (PortChangeNotice)
@@ -169,6 +166,7 @@ private:
     void handleRenameFiles(const Ipc::IpcMessage& msg);
     void handleMoveDownloads(const Ipc::IpcMessage& msg);
     void handleGetDownloadSources(const Ipc::IpcMessage& msg);
+    void handleGetDownloadInsight(const Ipc::IpcMessage& msg);
     void handleGetServers(const Ipc::IpcMessage& msg);
     void handleRemoveServer(const Ipc::IpcMessage& msg);
     void handleRemoveAllServers(const Ipc::IpcMessage& msg);
@@ -204,6 +202,7 @@ private:
     void handleRemoveFriend(const Ipc::IpcMessage& msg);
     void handleSendChatMessage(const Ipc::IpcMessage& msg);
     void handleSetFriendSlot(const Ipc::IpcMessage& msg);
+    void handleRenameFriend(const Ipc::IpcMessage& msg);
     void handleEndChatSession(const Ipc::IpcMessage& msg);
     void handleUnbanClient(const Ipc::IpcMessage& msg);
     void handleAddDownloadSource(const Ipc::IpcMessage& msg);
@@ -234,6 +233,8 @@ private:
     void handleGetKadStats(const Ipc::IpcMessage& msg);
     void handleGetClientStats(const Ipc::IpcMessage& msg);
     void handleBootstrapKad(const Ipc::IpcMessage& msg);
+    /// BtBridge::setConnected(), applied to the engine
+    void setBtConnected(bool on);
     void handleImportKadNodes(const Ipc::IpcMessage& msg);
     void handleDisconnectKad(const Ipc::IpcMessage& msg);
     void handleGetKadSearches(const Ipc::IpcMessage& msg);

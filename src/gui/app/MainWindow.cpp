@@ -380,11 +380,16 @@ MainWindow::MainWindow(QWidget* parent)
     m_kadPanel->ed3kPanel()->setVersionChecker(m_versionChecker);
     connect(m_versionChecker, &VersionChecker::newVersionAvailable,
             this, [this](const VersionChecker::Manifest& info, bool manual) {
-        // A core with --autoupdate installs it by itself: only the menu item asks
-        if (!manual && m_ipc && m_ipc->coreAutoUpdates()) {
+        // A core with --autoupdate installs it for this GUI too: only the menu item asks.
+        // A remote core updates itself alone, so there we ask
+        if (!manual && m_ipc && m_ipc->isConnected() && m_ipc->coreUpdatesThisGui()) {
             logInfo(QStringLiteral("eMule Qt %1 is out, the core auto-updates to it").arg(info.latest));
             return;
         }
+        // The "core is newer" box is up and says the same
+        if (!manual && m_coreNewerBox && m_ipc && info.latest == m_ipc->coreVersion()
+            && !info.isBelowMinimum(QCoreApplication::applicationVersion()))
+            return;
         // Announced for both the menu item and the interval check — a new release is
         // worth interrupting for either way.
         if (thePrefs.notifyOnNewVersion())
@@ -528,6 +533,9 @@ void MainWindow::applyFeatureTabs()
     // the hoster proxy's store node follows the hoster switch
     if (m_sharedFilesPanel)
         m_sharedFilesPanel->setProxyCacheVisible(thePrefs.hosterDownloadsOn());
+    // "Show all downloads" only while a network has a window of its own
+    if (m_transferPanel)
+        m_transferPanel->updateAllNetworksCheck();
 
     m_torrentsShown = !isTabHidden(TabTorrents);
     m_hosterShown = !isTabHidden(TabHoster);
@@ -582,7 +590,17 @@ void MainWindow::onConnectToggle()
             req.append(false);
             m_ipc->sendRequest(std::move(req));
         }
+        // torrents go on, without DHT and trackers
+        if (thePrefs.btEnabled()) {
+            Ipc::IpcMessage req(Ipc::IpcMsgType::SetBtConnected);
+            req.append(false);
+            m_ipc->sendRequest(std::move(req));
+        }
     } else {
+        Ipc::IpcMessage reqBt(Ipc::IpcMsgType::SetBtConnected);
+        reqBt.append(true);
+        m_ipc->sendRequest(std::move(reqBt));
+
         // The toolbar Connect brings up the networks the user has enabled (its
         // "auto" set). If both are disabled there is nothing to connect — surface
         // a popup instead of a silent no-op. (Explicit per-server connects go
@@ -647,6 +665,12 @@ void MainWindow::setIpcClient(IpcClient* ipc)
     if (ipc)
         connect(ipc, &IpcClient::preferencesMirrored, this, &MainWindow::applyFeatureSwitches,
                 Qt::UniqueConnection);
+
+    // Title names a core of another version
+    if (ipc) {
+        connect(ipc, &IpcClient::connected, this, &MainWindow::updateWindowTitle, Qt::UniqueConnection);
+        connect(ipc, &IpcClient::disconnected, this, &MainWindow::updateWindowTitle, Qt::UniqueConnection);
+    }
 
     // ed3k node label: asked once per connection, then pushed
     if (ipc) {
@@ -1083,8 +1107,14 @@ void MainWindow::setNetworkStats(quint32 ed2kUsers, quint32 ed2kFiles,
 
 void MainWindow::setStatusMessage(const QString& text)
 {
-    if (m_statusMsg)
-        m_statusMsg->setText(text);
+    if (!m_statusMsg)
+        return;
+    m_statusMsg->setText(text);
+    m_statusMsg->show();
+    if (const int secs = thePrefs.statusMessageSecs(); secs > 0)
+        m_statusMsgExpiry->start(std::chrono::seconds(secs));
+    else
+        m_statusMsgExpiry->stop();
 }
 
 void MainWindow::setStreamToken(const QString& token)
@@ -1097,7 +1127,9 @@ void MainWindow::setStreamToken(const QString& token)
     if (m_searchPanel)      m_searchPanel->setStreamToken(token);
     if (m_sharedFilesPanel) m_sharedFilesPanel->setStreamToken(token);
     if (m_usenetPanel)      m_usenetPanel->setStreamToken(token);
+#ifdef EMULE_HAVE_BITTORRENT
     if (m_torrentPanel)     m_torrentPanel->setStreamToken(token);
+#endif
 #ifdef EMULE_HAVE_HOSTER_JD
     if (m_hosterPanel)      m_hosterPanel->setStreamToken(token);
 #endif
@@ -1145,7 +1177,12 @@ void MainWindow::updateWindowTitle()
 {
     // MFC ShowTransferRate (srchybrid/EmuleDlg.cpp:1147-1151). Unlike MFC the plain
     // title comes back when the option is switched off.
-    const QString plainTitle = tr("eMule Qt v%1").arg(QApplication::applicationVersion());
+    const QString guiVersion = QApplication::applicationVersion();
+    QString plainTitle = tr("eMule Qt v%1").arg(guiVersion);
+    // Core of another version, e.g. a remote one; empty from a core before 0.7.21
+    const QString coreVersion = m_ipc && m_ipc->isConnected() ? m_ipc->coreVersion() : QString();
+    if (!coreVersion.isEmpty() && coreVersion != guiVersion)
+        plainTitle += QStringLiteral(" [%1]").arg(tr("Core v%1").arg(coreVersion));
     if (thePrefs.showRatesInTitle()) {
         if (isVisible())
             setWindowTitle(QStringLiteral("(U:%1 D:%2) %3")
@@ -1625,11 +1662,41 @@ void MainWindow::startVersionChecks()
     }
 }
 
+void MainWindow::checkCoreVersion()
+{
+    if (!m_ipc || !m_ipc->isConnected() || m_ipc->coreUpdatesThisGui())
+        return;
+    const QString core = m_ipc->coreVersion();
+    const QString current = QCoreApplication::applicationVersion();
+    if (!VersionChecker::isNewer(core, current) || theUiState.coreNewerNotice() == core)
+        return;
+    logWarning(QStringLiteral("The core runs eMule Qt %1, this GUI is older (%2): update it").arg(core, current));
+    // The container's GUI comes with its image, there is nothing to install
+    if (qEnvironmentVariableIntValue("EMULEQT_DOCKER_GUI") == 1)
+        return;
+    theUiState.setCoreNewerNotice(core);   // once per version, the title keeps saying it
+
+    delete m_coreNewerBox;   // the core moved on while the last one was open
+    auto* box = new QMessageBox(QMessageBox::Information, tr("Core Is Newer"),
+                                tr("The core at %1 runs eMule Qt %2, but this GUI is still %3. "
+                                   "Update the GUI to the same version.")
+                                    .arg(argStr(m_ipc->daemonHost()), core, current),
+                                QMessageBox::NoButton, this);
+    box->setAttribute(Qt::WA_DeleteOnClose);
+    box->setModal(false);
+    box->setInformativeText(tr("Open the eMule Qt website?"));
+    auto* open = box->addButton(QMessageBox::Yes);
+    box->setEscapeButton(box->addButton(tr("Later"), QMessageBox::RejectRole));
+    connect(open, &QAbstractButton::clicked, this, [] { QDesktopServices::openUrl(QUrl(QString(kWebsiteUrl))); });
+    m_coreNewerBox = box;
+    ModalHost::show(box);
+}
+
 void MainWindow::checkPeerVersions()
 {
     const auto due = [this] {
         return thePrefs.newerPeersNotice() && thePrefs.ed3kEnabled() && m_ipc && m_ipc->isConnected()
-            && !m_ipc->coreAutoUpdates() && !m_peerNoticeBox
+            && !m_ipc->coreUpdatesThisGui() && !m_peerNoticeBox
             && VersionChecker::isPeerNoticeDue(VersionManifest::buildDate(), theUiState.lastVersionCheck(),
                                                theUiState.lastPeerNotice(), QDateTime::currentSecsSinceEpoch());
     };
@@ -2817,12 +2884,16 @@ void MainWindow::updateTrayIcon(bool force)
 void MainWindow::showNetworkInfo()
 {
     NetworkInfoDialog dlg(m_ipc, this);
+    // queued: an in-app link closes the dialog first
+    connect(&dlg, &NetworkInfoDialog::linkActivated, this, &MainWindow::linkActivated, Qt::QueuedConnection);
     dlg.exec();
 }
 
 void MainWindow::showEd3kNetworkInfo()
 {
     NetworkInfoDialog dlg(m_ipc, this, QString::fromLatin1(NetworkInfoDialog::kEd3kAnchor));
+    // queued: an in-app link closes the dialog first
+    connect(&dlg, &NetworkInfoDialog::linkActivated, this, &MainWindow::linkActivated, Qt::QueuedConnection);
     dlg.exec();
 }
 
@@ -2830,13 +2901,18 @@ void MainWindow::setupStatusBar()
 {
     auto* sb = statusBar();
 
-    m_statusMsg = new QLabel(tr("Ready"), this);
+    m_statusMsg = new QLabel(this);
     m_statusMsg->installEventFilter(this);
     // Clipped, as MFC's pane: sized to its text, a long log line widened the window
     m_statusMsg->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     // ...but never squeezed to nothing by the panes on the right: ~25 chars always show
     m_statusMsg->setMinimumWidth(m_statusMsg->fontMetrics().averageCharWidth() * 25);
     sb->addWidget(m_statusMsg, 1);
+    // hidden, not just emptied: the panes get its minimum width too
+    m_statusMsgExpiry = new QTimer(this);
+    m_statusMsgExpiry->setSingleShot(true);
+    connect(m_statusMsgExpiry, &QTimer::timeout, m_statusMsg, &QWidget::hide);
+    setStatusMessage(tr("Ready"));
 
     // Free space of the current window's save folder (#165, as qBittorrent's)
     m_statusFreeSpaceWidget = addStatusPane(QStringLiteral(":/icons/HardDisk.ico"), m_statusFreeSpace);
@@ -3073,6 +3149,9 @@ void MainWindow::setupPages()
         m_searchPanel->startRelatedSearch(hashes, names);
         switchToTab(TabSearch);
     });
+
+    connect(m_transferPanel, &TransferPanel::networkDetailsRequested, this, &MainWindow::showNetworkDetails);
+    connect(m_transferPanel, &TransferPanel::networkPreviewRequested, this, &MainWindow::previewNetworkJob);
 
     // Tab 4: Shared Files
     m_sharedFilesPanel = new SharedFilesPanel(this);
@@ -3867,6 +3946,29 @@ bool MainWindow::isTabHidden(int tab)
     return false;
 }
 
+void MainWindow::showNetworkDetails(const QString& network, const QString& id)
+{
+    if (network == QLatin1String("torrent") && m_torrentPanel) {
+        m_torrentPanel->showDetails(id);
+    } else if (network == QLatin1String("usenet") && m_usenetPanel) {
+        m_usenetPanel->showDetails(id);
+    } else if (network == QLatin1String("hoster") && m_hosterPanel) {
+        // no dialog of its own: its row there ("h<id>")
+        switchToTab(TabHoster);
+        m_hosterPanel->showItem(id.mid(1).toLongLong());
+    }
+}
+
+void MainWindow::previewNetworkJob(const QString& network, const QString& id)
+{
+    if (network == QLatin1String("torrent") && m_torrentPanel)
+        m_torrentPanel->previewTorrent(id);
+    else if (network == QLatin1String("usenet") && m_usenetPanel)
+        m_usenetPanel->previewRelease(id);
+    else if (network == QLatin1String("hoster") && m_hosterPanel)
+        m_hosterPanel->previewItem(id.mid(1).toLongLong());
+}
+
 bool MainWindow::singleTransferHides(int tab)
 {
 #ifdef EMULE_HAVE_ED3K
@@ -4264,7 +4366,7 @@ void MainWindow::updateNetworkPaneTexts()
     QStatusBar* sb = statusBar();
     const std::pair<QLabel*, const QString*> panes[] = {
         {m_statusEd2k, &m_ed2kPaneText}, {m_statusKad, &m_kadPaneText}, {m_statusEd3k, &m_ed3kPaneText}};
-    // full states fit when every other pane keeps its minimum (info panes clip first)
+    // full states only while every info pane shows its whole text, else short names first (#350)
     int need = 0;
     for (QWidget* w : sb->findChildren<QWidget*>(Qt::FindDirectChildrenOnly)) {
         if (!w->isVisibleTo(sb))
@@ -4277,13 +4379,15 @@ void MainWindow::updateNetworkPaneTexts()
             need += fm.horizontalAdvance(*it->second) + frame;
             continue;
         }
-        const auto policy = w->sizePolicy().horizontalPolicy();
-        need += w->minimumWidth() > 0 ? w->minimumWidth()
-              : policy == QSizePolicy::Ignored ? 0
-              : (policy & QSizePolicy::ShrinkFlag) ? w->minimumSizeHint().width()
-              : w->sizeHint().width();
+        // the message clips by design: only its minimum counts, whatever its length
+        need += w == m_statusMsg ? w->minimumWidth()
+                                 : std::max(w->minimumWidth(), std::min(w->sizeHint().width(), w->maximumWidth()));
     }
+    // some slack before going back to full: the rates change width every second
+    if (!m_networkPanesFull)
+        need += sb->fontMetrics().averageCharWidth() * 6;
     const bool full = need <= sb->width();
+    m_networkPanesFull = full;
     const QString names[] = {QStringLiteral("eD2K"), QStringLiteral("Kad"), QStringLiteral("ed3k")};
     for (std::size_t i = 0; i < std::size(panes); ++i) {
         const QString& text = full && !panes[i].second->isEmpty() ? *panes[i].second : names[i];

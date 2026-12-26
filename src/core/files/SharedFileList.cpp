@@ -424,7 +424,7 @@ void SharedFileList::republishFile(KnownFile* file, const Server* srv)
 // safeAddKFile — add a file to the shared list
 // ---------------------------------------------------------------------------
 
-bool SharedFileList::safeAddKFile(KnownFile* file, bool onlyAdd)
+bool SharedFileList::safeAddKFile(KnownFile* file)
 {
     // EntityMap::addEntity takes the lock and runs keyFor -> isDuplicate -> insert
     // -> onEntityAdded under it, then releases. Everything below runs unlocked,
@@ -437,10 +437,9 @@ bool SharedFileList::safeAddKFile(KnownFile* file, bool onlyAdd)
     addKeywords(file);
     file->setLastSeen(std::time(nullptr));
 
-    // MFC SafeAddKFile:662-668 — bOnlyAdd suppresses the republish, not the last-seen
-    // stamp, which AddFile:723 sets unconditionally.
-    if (!onlyAdd)
-        m_republishED2K = true;
+    // Every new entry wakes the server publisher, as aMule's AddFile. MFC's bOnlyAdd did
+    // not: a known file shared again waited for some other file to arm it.
+    m_republishED2K = true;
 
     // What we share ourselves is a file we have seen, under the name we give it.
     if (SeenFileIndex* seen = theApp.seenFileIndex; seen && !file->isPartFile()) {
@@ -1615,7 +1614,7 @@ void SharedFileList::addStattedSingleFile(const QString& filePath, const DiskEnt
             adoptDiskDate(existing, entry.mtime);
             existing->setPath(entry.directory);
             existing->setFilePath(entry.directory + u'/' + entry.filename);
-            safeAddKFile(existing, /*onlyAdd=*/true);
+            safeAddKFile(existing);
             if (!needsEd2kHash(existing))
                 return;   // else: shared on, hashed for eD2K below
         }
@@ -1951,8 +1950,7 @@ void SharedFileList::onHashingFinished(KnownFile* file, uint64 generation)
         return;
     }
 
-    // Add to shared list. Not onlyAdd — a file that has just finished hashing is new
-    // to the share and has to be offered, which is what arming the republish does
+    // Add to shared list, which also has it offered to the server
     // (MFC FileHashingFinished, srchybrid/SharedFileList.cpp:751).
     safeAddKFile(file);
 
@@ -2580,9 +2578,6 @@ void SharedFileList::rescan(const QStringList& onlyDirs, RescanFollowUps follow)
         considerUnknown(key, entry);
     orderForHashing(toHash, coldStart);
 
-    if (joined > 0)
-        m_republishED2K = true;   // once for the batch
-
     // 5. The hash queue: what is no longer wanted leaves it, what is new joins it.
     // The file on the worker is left to finish.
     {
@@ -2637,8 +2632,7 @@ bool SharedFileList::joinKnownFile(KnownFile* file, const DiskEntry& entry)
     // Through the front door: writing m_map here would skip the duplicate
     // check, the collection detection and addKeywords() — which is why a
     // re-scanned known file used to be invisible to Kad keyword publishing.
-    // onlyAdd, because a bulk scan must not schedule one republish per file.
-    return safeAddKFile(file, /*onlyAdd=*/true);
+    return safeAddKFile(file);
 }
 
 void SharedFileList::joinKnownEarly(const DirListings& listings)
@@ -2660,7 +2654,6 @@ void SharedFileList::joinKnownEarly(const DirListings& listings)
     }
     if (joined == 0)
         return;
-    m_republishED2K = true;
     logInfo(QStringLiteral("Shared files: %1 joined from %2 folder(s) before slower drives answered")
                 .arg(argStr(joined), argStr(listings.size())));
 }
@@ -3392,13 +3385,14 @@ bool SharedFileList::canPublishToKad()
 // Not MFC, which starts one store per KADEMLIAPUBLISHTIME into 3 slots whatever the
 // share size. A store search holds its slot some 25 s, so that keeps under 3,000
 // files inside the KADEMLIAREPUBLISHTIMES window; the rest of a large share is
-// published late or expired. The pace follows the share instead, up to 2 starts/s.
+// published late or expired. The pace follows the share instead, one start/s per
+// 18,000 files, up to 3 (54,000 files in 5 h) in 90 slots.
 // Other nodes see no more of us per file: a search sends one PUBLISH_SOURCE_REQ to
-// the ~10 nodes nearest that hash (their limit: 2-3/min per sender), and at 2
-// lookups/s a routing-table contact gets about 1 KADEMLIA2_REQ/min against 10/min.
+// the ~10 nodes nearest that hash (their limit: 2-3/min per sender). First hops go
+// to our own contacts; kad::OutboundGuard keeps each under its KADEMLIA2_REQ limit.
 SharedFileList::PublishBudget SharedFileList::sourcePublishBudget(int sharedFiles)
 {
-    return publishBudget(sharedFiles, KADEMLIAREPUBLISHTIMES, 30, KADEMLIATOTALSTORESRC);
+    return publishBudget(sharedFiles, KADEMLIAREPUBLISHTIMES, 30, KADEMLIATOTALSTORESRC, 3, 90);
 }
 
 // Not MFC, which looks at one keyword per KADEMLIAPUBLISHTIME, due or not, into 3
@@ -3409,7 +3403,7 @@ SharedFileList::PublishBudget SharedFileList::sourcePublishBudget(int sharedFile
 // PUBLISH_KEY_REQ per node against their limit of 4/min per sender.
 SharedFileList::PublishBudget SharedFileList::keywordPublishBudget(int units)
 {
-    return publishBudget(units, KADEMLIAREPUBLISHTIMEK, 60, KADEMLIATOTALSTOREKEY);
+    return publishBudget(units, KADEMLIAREPUBLISHTIMEK, 60, KADEMLIATOTALSTOREKEY, 2, 60);
 }
 
 // MFC SharedFileList.cpp:1314-1329, paced by sourcePublishBudget().
@@ -3576,9 +3570,9 @@ QString SharedFileList::pseudoDirName(const ShareRules& rules, const QString& di
 }
 
 SharedFileList::PublishBudget SharedFileList::publishBudget(int units, time_t republishSecs,
-                                                            time_t slotHoldSecs, uint32 minSearches)
+                                                            time_t slotHoldSecs, uint32 minSearches,
+                                                            int maxStarts, uint32 maxSlots)
 {
-    constexpr uint32 kMaxSlots = 60;
     const int work = std::max(units, 0);
     const int perSlot = static_cast<int>(republishSecs / slotHoldSecs);
     // What one start per KADEMLIAPUBLISHTIME keeps current
@@ -3587,10 +3581,12 @@ SharedFileList::PublishBudget SharedFileList::publishBudget(int units, time_t re
     PublishBudget budget{1, KADEMLIAPUBLISHTIME, minSearches};
     if (work > mfcPace) {
         budget.spacingSecs = 1;
-        budget.startsPerProbe = work > 2 * mfcPace ? 2 : 1;
+        // One start/s keeps republishSecs publishes current
+        const int perStart = static_cast<int>(republishSecs);
+        budget.startsPerProbe = std::min((work + perStart - 1) / perStart, maxStarts);
     }
     budget.maxSearches = std::clamp(static_cast<uint32>((work + perSlot - 1) / perSlot),
-                                    minSearches, kMaxSlots);
+                                    minSearches, maxSlots);
     return budget;
 }
 

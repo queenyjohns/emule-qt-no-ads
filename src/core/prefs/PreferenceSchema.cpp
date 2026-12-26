@@ -109,8 +109,12 @@ using Kind = PrefSpec::Kind;
               "download limits and any schedule while on.");
     t << number("altSpeedUp", 0, kMaxU32, "KiB/s", "Turtle upload limit. 0 = unlimited.");
     t << number("altSpeedDown", 0, kMaxU32, "KiB/s", "Turtle download limit. 0 = unlimited.");
+    t << flag("globalLimitUsenet", "The global download limit holds Usenet too. Off: only usenetMaxDownloadKb does.");
+    t << flag("globalLimitBt", "The global limits hold BitTorrent too. Off: only btMaxDownloadKb and btMaxUploadKb do.");
+    t << flag("globalLimitHoster", "The global limits hold hoster downloads and uploads too. Off: only their own "
+              "limits do.");
     t << readOnly(number("inForceUpload", 0, kMaxU32, "KiB/s", "Upload limit in force now (turtle, "
-                         "schedule and ratio rule applied). 0 = unlimited."));
+                         "schedule applied). 0 = unlimited."));
     t << readOnly(number("inForceDownload", 0, kMaxU32, "KiB/s", "Download limit in force now. 0 = unlimited."));
     t << number("maxConnections", 1, 65535, "", "Maximum simultaneous connections.");
     t << number("maxSourcesPerFile", 1, 5000, "", "Hard limit of sources kept per download.");
@@ -259,6 +263,7 @@ using Kind = PrefSpec::Kind;
     t << flag("usenetShareFiles", "Share finished Usenet downloads on eD2K/Kad (and ed3k). Off keeps them out, also ones already done.");
     t << number("usenetDownloadSharePercent", 1, 99, "%", "Share of the download limit Usenet may "
                 "use while eD2K is downloading too.");
+    t << number("usenetMaxDownloadKb", 0, kMaxU32, "KiB/s", "Usenet download limit. 0 = unlimited.");
     t << flag("usenetDeobfuscateNames", "Rename an obfuscated release (random file names, no PAR2 "
               "names) to its job name.");
     t << number("usenetPropagationDelayMinutes", 0, 1440, "min", "Wait this long after a release "
@@ -374,6 +379,11 @@ using Kind = PrefSpec::Kind;
     t << flag("ed3kArchiveContents", "Publish what archives unpacked here hold, so others can see and pick their files "
                                      "before downloading (hoster.md §6.1).");
     t << advanced(flag("ed3kLanUnlimited", "ed3k peers on the LAN are not held to the upload and download limits."));
+    t << advanced(flag("ed3kRoomGateway", "Hold ed3k chat rooms for phones that use this node as their room gateway "
+                                          "(needs a node others can reach). Default off."));
+    t << advanced(number("ed3kRoomGatewayPuzzleBits", 0, Preferences::kMaxEd3kGatewayPuzzleBits, "bits",
+                         "Puzzle a new account solves once at this room gateway, against spam. 10 = about half a minute "
+                         "on a fast computer, each bit more doubles it. 0 = none."));
     t << flag("ed3kOwnSetsWatch", "Watch the folders of own ed3k sets: a change publishes a new version of the set.");
     t << advanced(flag("ed3kAnonEd2k", "While hiding: eD2K joint downloads go under the anonymous key. eD2K peers still see this address."));
     t << advanced(flag("ed3kAnonTorrent", "While hiding: torrent files on ed3k go under the anonymous key. The swarm still sees this address."));

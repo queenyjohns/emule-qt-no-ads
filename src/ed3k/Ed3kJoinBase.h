@@ -14,6 +14,8 @@
 #include "Ed3kFfi.h"
 #include "utils/Log.h"
 
+#include "utils/HashReads.h"
+
 #include <QByteArray>
 #include <QCoreApplication>
 #include <QMetaObject>
@@ -258,9 +260,10 @@ protected:
     /// Never waits for the write queue: what is queued counts as listed (running downloads keep
     /// it filled, a scan again waited for good). metsListed() is -1 while a folder is listed.
     /// @p listed gets each folder's paths before their batches, @p last with the last ones.
+    /// Order: the local disk, external ones, then network and cloud mounts.
     void scanMets(const QStringList& dirs, QStringView suffix, bool subfolders, std::function<void()> before,
                   MetRead read, std::function<void(bool last)> batchDone,
-                  std::function<void(const QStringList& paths, bool last)> listed = {});
+                  std::function<void(const QString& dir, const QStringList& paths, bool last)> listed = {});
     /// The scan in flight is dropped (stop()): no batch of it is taken up any more.
     void dropMetScan();
     static constexpr std::size_t kMetBatch = 256;
@@ -589,8 +592,9 @@ protected:
     /// keys, a member left out, or the anonymous key while hiding is off).
     [[nodiscard]] std::optional<ffi::KeyKind> setKeyOf(const QString& owner, std::span<const ffi::Root> members) const;
     /// The key blobs of @p owner (manifest, info dictionary, article list) are shared under:
-    /// setKeyOf of its members held and kept; withheld: the node key.
-    [[nodiscard]] ffi::KeyKind blobKeyOf(const QString& owner) const;
+    /// setKeyOf of its members held and kept, and of @p members. nullopt: withheld, not shared
+    /// (was: the node key, which showed the names of anonymous files under this node).
+    [[nodiscard]] std::optional<ffi::KeyKind> blobKeyOf(const QString& owner, std::span<const ffi::Root> members = {}) const;
     /// ALIAS records one by one, each under its file's key (hops.md §1: an anonymous file's
     /// only through a path): the node key; State (held under the anonymous key) on the
     /// anonymous node when anonCapable() and hiding. The count published; none: the last error.
@@ -610,6 +614,11 @@ protected:
     {
         return m_shared.contains(root) || m_downloads.contains(root);
     }
+    /// Hiding is off for long enough (Ed3kHide::fallbackDue) that the complete file @p root of
+    /// the anonymous key goes to the node key; false while a join of the session keeps it.
+    [[nodiscard]] bool keyFallsBack(const ffi::Root& root) const;
+    /// This join holds @p root to its key whatever the fallback says: default, a download.
+    [[nodiscard]] virtual bool keepsKey(const ffi::Root& root) const { return m_downloads.contains(root); }
     /// Moves an open download to @p key (hops.md §1: the user was asked): closed under its key,
     /// opened again under the other. false: no such download, or the key is the same.
     bool moveDownloadKey(const ffi::Root& root, ffi::KeyKind key);
@@ -629,11 +638,13 @@ protected:
     };
     /// Hashes @p path on a worker; @p done on this thread (nullopt: unreadable), not at
     /// all once stopped or destroyed. @p withEd2k: its eD2K hash too. @p step: its progress.
+    /// One at a time per drive and @p use.
     void hashInBackground(const QString& path, std::function<void(std::optional<FileHash>)> done, bool withEd2k = false,
-                          std::shared_ptr<FileStep> step = {});
-    /// Runs @p work on the hash pool (disk load lowered); the step it returns runs on this
-    /// thread, not at all once stopped or destroyed.
-    void runHashJob(std::function<std::function<void()>(const std::atomic<bool>& cancel)> work);
+                          std::shared_ptr<FileStep> step = {}, HashReads::Use use = HashReads::Use::Share);
+    /// Runs @p work on the hash thread of the drive of @p path (disk load lowered); the step it
+    /// returns runs on this thread, not at all once stopped or destroyed.
+    void runHashJob(const QString& path, std::function<std::function<void()>(const std::atomic<bool>& cancel)> work,
+                    HashReads::Use use = HashReads::Use::Share);
     /// The same on this thread (files about to be deleted).
     [[nodiscard]] static std::optional<FileHash> hashNow(const QString& path);
     /// Hash state of the whole 256 KiB blocks of @p path below @p upTo (Hasher::checkpoint),
@@ -646,7 +657,7 @@ protected:
     };
     /// On a worker; @p done on this thread (nullopt: unreadable or no whole block), not at
     /// all once stopped or destroyed. @p permille: the bytes hashed so far, 0-1000.
-    /// Own one-thread lane: never waits behind whole-file hashes (a download waits on it).
+    /// Own thread per drive: never waits behind whole-file hashes (a download waits on it).
     void checkpointInBackground(const QString& path, std::uint64_t upTo,
                                 std::function<void(std::optional<HashCheckpoint>)> done,
                                 std::shared_ptr<std::atomic<int>> permille = {});
@@ -702,7 +713,7 @@ protected:
     // -- block writes --------------------------------------------------------
 
     /// @p data into @p path at @p offset; @p done(error) on this thread, empty: written.
-    /// Inline unless setBackgroundWrites(): then on the join's writer thread in call order,
+    /// Inline unless setBackgroundWrites(): then on the join's writer thread of the drive in call order,
     /// @p done later (not at all once destroyed). @p makeFolder: the folder made if missing.
     void writeBlockData(const QString& path, std::uint64_t offset, std::span<const std::byte> data, bool makeFolder,
                         std::function<void(const QString& error)> done);
@@ -711,8 +722,8 @@ protected:
     /// Drops the writes queued for @p path and removes the file; with background writes on the
     /// writer thread, no wait for a stalled disk.
     void removeBlockFile(const QString& path);
-    /// More than kWritesMax queued for the disk.
-    [[nodiscard]] bool blockWritesBehind() const;
+    /// More than kWritesMax queued for the drive of @p path; empty: for all together.
+    [[nodiscard]] bool blockWritesBehind(const QString& path = {}) const;
     /// @p then once what is queued for @p path now landed; false: nothing queued, no call.
     bool whenBlocksWritten(const QString& path, std::function<void()> then);
 
@@ -737,8 +748,10 @@ protected:
 
     // -- kept for a restart (Config/ed3k/<tag>/<owner>/) -----------------
 
-    /// Shares @p data (shareBlob) and keeps it, to share it again after a restart.
-    void keepBlob(const QString& owner, const QByteArray& data, const QString& name, std::optional<ffi::Root> expect);
+    /// Shares @p data (shareBlob) and keeps it, to share it again after a restart. @p members:
+    /// the files it names (blobKeyOf); withheld: kept only, shared once they are under one key.
+    void keepBlob(const QString& owner, const QByteArray& data, const QString& name, std::optional<ffi::Root> expect,
+                  std::span<const ffi::Root> members = {});
     /// A verified member to share again after a restart; hashed again first.
     void keepMember(const QString& owner, int member, const ffi::Root& root, std::uint64_t size, const QString& name);
     /// What completion published, to publish again after a restart: the set (its manifest
@@ -928,6 +941,11 @@ private:
     /// A kept member's first hash is done; the last one publishes the kept records.
     void keptMemberDone(const QString& owner);
     void publishKeptRecords(const QString& owner);
+    /// The kept blobs (@p blobs: their data) shared under blobKeyOf; withheld: noted, and tried
+    /// again by publishKeptRecords (members moved to the node key meanwhile).
+    void shareBlobsOf(const QString& owner, const Kept& kept, const std::vector<QByteArray>& blobs);
+    /// Closes a shared blob, its SOURCE record taken back.
+    void unshareBlob(const ffi::Root& root);
     [[nodiscard]] std::vector<DeletedFile>& deletedRows() const;
     void saveDeleted() const;
     [[nodiscard]] QString deletedPath() const;
@@ -962,7 +980,8 @@ private:
     [[nodiscard]] bool heldByNodeJoinsOnly(const ffi::Root& root) const;
     /// Drops the skipped roots of @p owner (job gone, withdrawn).
     void dropSkipped(const QString& owner);
-    /// A member of @p owner yielded to the anonymous key: its kept set taken back (withholdSet).
+    /// A member of @p owner yielded to the anonymous key: its kept set and blobs taken back
+    /// (withholdSet).
     void withdrawSet(const QString& owner);
 
     /// The registries by session; turnsOf: the one of @p session (every join of it shares one).
@@ -1042,6 +1061,7 @@ private:
     std::size_t m_sourceSearches = 0;
     /// kept members of an owner whose first hash after start is still running
     std::map<QString, int> m_keptPending;
+    std::set<QString> m_withheldBlobs;   ///< owners whose kept blobs are not shared (blobKeyOf)
     std::map<QString, ReadQueue> m_reads;
     std::set<ffi::Root> m_goneChecks;   ///< running
     std::shared_ptr<std::atomic<bool>> m_cancel;

@@ -60,6 +60,9 @@ Priority eD2K > Usenet > BitTorrent. The daemon's `BandwidthCoordinator` recompu
 - eD2K's upload slice is `Preferences::setEd2kUploadBudget()` (runtime only). **Both** upload
   gates read it: `uploadCapKB()` (slot count) and `UploadBandwidthThrottler`. Reading only
   the throttler would keep opening slots for bandwidth eD2K no longer has.
+- `globalLimitUsenet` / `globalLimitBt` / `globalLimitHoster` (default on; Options › Connection and
+  the status bar speed pop-up): off takes the network out of the global limits and the split; only
+  its own caps hold it, and the per-torrent clamp below is off. The caps' stored values never change.
 - Per torrent: every peer is in the session's class and its torrent's, so a per-torrent limit
   never exceeds the session cap. The daemon also clamps it to the global limit (IPC and
   REST); the Options tab of the inspector caps its spin boxes the same way.
@@ -84,6 +87,11 @@ Priority eD2K > Usenet > BitTorrent. The daemon's `BandwidthCoordinator` recompu
   slot after a minute and 20 pieces), 1 = fastest upload (default), 2 = anti-leech;
   `bittorrent.mixedModeAlgorithm` 0 = prefer TCP (default), 1 = peer proportional (TCP
   throttled while uTP peers are active).
+- Toolbar Disconnect (`SetBtConnected` false): DHT off, no tracker is asked
+  (`active_tracker_limit` 0, held in libtorrent by `fix-hold-trackers.patch`). Torrents, their
+  peers, PEX and LSD go on; a torrent paused, removed or at quit still tells its trackers
+  "stopped". Ends with Connect or any eD2K, Kad or ed3k connect by the user, and with a restart
+  of the core. Trackers due meanwhile are asked within 10 s.
 - Stop: trackers are told "stopped" and waited for at most `bittorrent.stopTrackerTimeoutSecs`
   (YAML only, default 2, 0–30; libtorrent's own default is 5). 0 = not told, no wait: they list
   us as a peer until they time us out.

@@ -517,6 +517,17 @@ void UsenetPanel::refresh()
         if (!resp.fieldBool(0))
             return;
         applyQueue(resp.fieldMap(1));
+        const QString id = std::exchange(m_pendingPreview, {});
+        if (id.isEmpty())
+            return;
+        // the same order as onPreview(): something to play, else what the archive holds
+        if (const auto [itemId, fileIndex] = previewTargetOf(id); !itemId.isEmpty())
+            previewFile(itemId, fileIndex);
+        else if (const UsenetItemRow* row = m_model->findById(id);
+                 row && std::ranges::any_of(row->files, &UsenetFileRow::archive))
+            previewArchive(id, -1);
+        else
+            StatusBarNotifier::post(tr("Nothing here can be previewed yet."));
     });
 }
 
@@ -687,6 +698,8 @@ void UsenetPanel::onContextMenu(const QPoint& pos)
 
         menu.addSeparator();
         menu.addAction(m_checkAction);
+        // Kept next to Open File for complete media: a local core opens the file in the system
+        // app, Preview streams to the player of Options and picks among several videos
         menu.addAction(m_previewAction);
         if (!archiveTarget().first.isEmpty())
             menu.addAction(m_archiveAction);
@@ -740,7 +753,9 @@ void UsenetPanel::onContextMenu(const QPoint& pos)
         });
         // One selection only: "open" names one file, and doing it for four rows
         // at once would spawn four windows nobody asked for.
-        openAct->setEnabled(openable && ids.size() == 1);
+        // Remote core: only its web server reaches the file.
+        const bool reachable = m_ipc && (m_ipc->isLocalConnection() || !m_streamToken.isEmpty());
+        openAct->setEnabled(openable && reachable && ids.size() == 1);
 
         // #187: unfinished jobs to another folder (out of disk space, mostly); complete ones
         // move their files, the history follows
@@ -1131,10 +1146,12 @@ QPair<QString, int> UsenetPanel::previewTarget() const
     // carries a sample and sometimes a trailer, and neither is what was asked
     // for.
     const QStringList ids = selectedItemIds();
-    if (ids.isEmpty())
-        return {QString(), -1};
+    return ids.isEmpty() ? QPair<QString, int>{QString(), -1} : previewTargetOf(ids.first());
+}
 
-    const UsenetItemRow* row = m_model->findById(ids.first());
+QPair<QString, int> UsenetPanel::previewTargetOf(const QString& itemId) const
+{
+    const UsenetItemRow* row = m_model->findById(itemId);
     if (!row)
         return {QString(), -1};
 
@@ -1168,6 +1185,11 @@ QPair<QString, int> UsenetPanel::archiveTarget() const
 void UsenetPanel::onArchivePreview()
 {
     const auto [itemId, fileIndex] = archiveTarget();
+    previewArchive(itemId, fileIndex);
+}
+
+void UsenetPanel::previewArchive(const QString& itemId, int fileIndex)
+{
     if (itemId.isEmpty() || !m_ipc || !m_ipc->isConnected())
         return;
     // any volume: the core says which one opens the set
@@ -1233,6 +1255,17 @@ void UsenetPanel::onPreview()
         return;
     }
 
+    previewFile(itemId, fileIndex);
+}
+
+void UsenetPanel::previewRelease(const QString& itemId)
+{
+    m_pendingPreview = itemId;
+    refresh();
+}
+
+void UsenetPanel::previewFile(const QString& itemId, int fileIndex)
+{
     // A release may hold several playable files. Asking which is a round trip,
     // so the dialog is constructed hidden and shows itself only if the answer
     // turns out to be "more than one" — an ordinary single-video release plays
@@ -1373,8 +1406,12 @@ void UsenetPanel::updateSummary()
     // Only with a limit set and something to download: otherwise there is no
     // split, and a cap on an idle queue answers a question nobody asked.
     QString splitTip;
+    const qint64 ownCapKb = thePrefs.usenetMaxDownloadKb();
+    const bool ownCapHolds = ownCapKb > 0 && m_usenetLimitKb == ownCapKb;
+    if (active > 0 && ownCapHolds)   // Usenet's own maximum, not another network
+        text += tr(" — limited to %1 KB/s").arg(m_usenetLimitKb);
     if (active > 0 && m_maxDownloadKb > 0) {
-        if (m_usenetLimitKb < m_maxDownloadKb) {
+        if (m_usenetLimitKb < m_maxDownloadKb && !ownCapHolds) {
             text += tr(" — limited to %1 KB/s while eD2K downloads").arg(m_usenetLimitKb);
         }
         splitTip = tr("Download limit %1 KB/s: Usenet up to %2 KB/s, eD2K up to %3 KB/s.\n"

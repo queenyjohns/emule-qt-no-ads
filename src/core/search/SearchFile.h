@@ -76,6 +76,7 @@ public:
         QString filePath;
         QString indexer;
         QString magnet;
+        QString indexerResult;      ///< a configured indexer's row (IndexerResult::id); empty: a server's
 
         [[nodiscard]] bool isTorrent() const
         {
@@ -223,6 +224,11 @@ public:
     /// Hash parsed as an eNode meta hash (and its tags agreed).
     [[nodiscard]] bool isMetaResult() const { return m_meta.kind != enodemeta::Kind::Unspecified; }
     [[nodiscard]] const MetaInfo& meta() const { return m_meta; }
+    /// Found by a configured indexer (IndexerBlend); set here, never read from a packet.
+    void setIndexerResult(const QString& id) { m_meta.indexerResult = id; }
+    /// No server named it: its file comes from the indexer alone. Never a candidate file, the
+    /// indexer may be a private tracker.
+    [[nodiscard]] bool isIndexerOnly() const { return !m_meta.indexerResult.isEmpty() && m_servers.empty(); }
     /// Meta row whose tags contradict its hash, or of an unknown scheme version —
     /// the search list drops these (enodemeta plan §8.1).
     [[nodiscard]] bool isInvalidMetaResult() const { return m_metaInvalid; }
@@ -265,6 +271,16 @@ public:
     /// A Kad-origin row a web page offered (FT_META_NETWORK 5): web badge, not Kad's.
     [[nodiscard]] bool isWebOrigin() const { return m_webOrigin; }
     void setWebOrigin(bool val) { m_webOrigin = val && m_kadOrigin; }
+
+    /// Who answered with this eD2K file, for the Networks column. Kad: isKadResult().
+    enum Origin : uint8 {
+        OriginServer = 0x01,   ///< the connected server, or a server's Meta API
+        OriginGlobal = 0x02,   ///< other servers, asked over UDP
+        OriginClient = 0x04,   ///< a peer's shared file list
+        OriginKad    = 0x08,   ///< our own Kad search
+    };
+    [[nodiscard]] uint8 origins() const { return m_origins; }
+    void addOrigins(uint8 bits) { m_origins |= bits; }
 
     /// Every answer reports the same network-wide count (Kad search, torrent swarm,
     /// Kad-origin row, ed3k row with the counts of all publishers): answers are maxed, never summed.
@@ -334,6 +350,7 @@ private:
     bool m_metaInvalid = false;
     bool m_kadOrigin = false;
     bool m_webOrigin = false;
+    uint8 m_origins = 0;
     QByteArray m_ed3kRoot;   ///< ed3k row: 32 B root; empty otherwise
     QByteArray m_ed3kEd2k;
     QByteArray m_ed3kPublisher;

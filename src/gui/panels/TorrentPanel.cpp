@@ -550,6 +550,8 @@ void TorrentPanel::setupUi()
 
     connect(m_model, &TorrentListModel::filesWanted, this, &TorrentPanel::fetchFiles);
     connect(m_view, &QTreeView::expanded, this, [this](const QModelIndex& index) {
+        if (index.parent().isValid())
+            return;   // a folder in a torrent
         const QString id = m_model->idOf(m_proxy->mapToSource(index));
         if (id.isEmpty())
             return;
@@ -558,7 +560,8 @@ void TorrentPanel::setupUi()
             fetchFiles(id);   // was loaded before: refresh now, not on the next tick
     });
     connect(m_view, &QTreeView::collapsed, this, [this](const QModelIndex& index) {
-        m_expanded.remove(m_model->idOf(m_proxy->mapToSource(index)));
+        if (!index.parent().isValid())
+            m_expanded.remove(m_model->idOf(m_proxy->mapToSource(index)));
     });
     connect(m_view, &QWidget::customContextMenuRequested, this, &TorrentPanel::onContextMenu);
     connect(m_view->selectionModel(), &QItemSelectionModel::selectionChanged, this,
@@ -570,8 +573,8 @@ void TorrentPanel::setupUi()
     auto details = [this](const QModelIndex& index) {
         if (!index.isValid())
             return;
-        if (m_model->fileAt(m_proxy->mapToSource(index)))
-            return;   // a file row: expand/collapse only
+        if (index.parent().isValid())
+            return;   // a folder or file row: expand/collapse only
         const QString id = m_model->idOf(m_proxy->mapToSource(index));
         if (!id.isEmpty())
             showDetails(id);
@@ -696,7 +699,7 @@ void TorrentPanel::onContextMenu(const QPoint& pos)
     QMenu menu(this);
     bool fileRows = false;
     for (const QModelIndex& index : m_view->selectionModel()->selectedRows())
-        fileRows = fileRows || m_model->fileAt(m_proxy->mapToSource(index));
+        fileRows = fileRows || index.parent().isValid();   // a folder: every file in it
     if (fileRows) {
         // Same levels as the Files tab
         QMenu* prio = menu.addMenu(tr("Priority"));
@@ -844,14 +847,19 @@ void TorrentPanel::onPreview()
             return;
         }
     }
-    // the torrent: the core picks the file
+    previewTorrent(ids.first());
+}
+
+void TorrentPanel::previewTorrent(const QString& id)
+{
+    // the core picks the file
     if (!m_ipc || !m_ipc->isConnected())
         return;
     IpcMessage req(IpcMsgType::GetTorrentFilePreview);
-    req.append(ids.first());
+    req.append(id);
     req.append(qint64(-1));
     req.append(false);
-    m_ipc->sendRequest(std::move(req), [self = QPointer(this), id = ids.first()](const IpcMessage& resp) {
+    m_ipc->sendRequest(std::move(req), [self = QPointer(this), id](const IpcMessage& resp) {
         if (!self || !IpcFeedback::checkOrWarn(resp, self, tr("Preview")))
             return;
         const QCborMap file = resp.fieldMap(1);
@@ -1106,6 +1114,15 @@ void TorrentPanel::showDetails(const QString& id)
     auto* dialog = new TorrentDetailsDialog(m_ipc, m_model, id, this);
     dialog->setWalker(makeWalker(id));
     m_detailsDialog = dialog;
+    // opened from Transfers: the list this dialog reads is polled only while the panel shows
+    if (!isVisible())
+        refresh();
+    auto* timer = new QTimer(dialog);
+    connect(timer, &QTimer::timeout, this, [this] {
+        if (!isVisible())
+            refresh();
+    });
+    timer->start(2000);
     dialog->show();
     dialog->raise();
     dialog->activateWindow();
@@ -1216,7 +1233,11 @@ void TorrentPanel::updateActions()
     m_locateAction->setEnabled(running && any);
     m_openFolderAction->setEnabled(any);
     const TorrentRow* one = ids.size() == 1 ? m_model->findById(ids.first()) : nullptr;
-    m_previewAction->setEnabled(running && one && one->hasMetadata);
+    // a folder has nothing of its own to play
+    const bool folder = std::ranges::any_of(m_view->selectionModel()->selectedRows(), [this](const QModelIndex& index) {
+        return index.parent().isValid() && !m_model->fileAt(m_proxy->mapToSource(index));
+    });
+    m_previewAction->setEnabled(running && one && one->hasMetadata && !folder);
     m_copyMagnetAction->setEnabled(hasMagnet);
     m_saveTorrentAction->setEnabled(running && hasMetadata);
     m_detailsAction->setEnabled(running && any);
@@ -1263,14 +1284,17 @@ void TorrentPanel::updateSummary()
                   .arg(argStr(m_status.value(QStringLiteral("dhtNodesV4")).toInteger()),
                        argStr(m_status.value(QStringLiteral("dhtNodesV6")).toInteger()))
             : QString::number(m_status.value(QStringLiteral("dhtNodes")).toInteger());
-        m_summary->setText(
+        QString summary =
             tr("%n torrent(s), %1 active — Down: %2, Up: %3 — DHT: %4 nodes — Port %5 %6", nullptr,
                m_model->count())
                 .arg(active)
                 .arg(formatByteRate(down), formatByteRate(up))
                 .arg(dht)
                 .arg(port)
-                .arg(listening ? tr("(listening)") : tr("(not listening)")));
+                .arg(listening ? tr("(listening)") : tr("(not listening)"));
+        if (!m_status.value(QStringLiteral("connected")).toBool(true))
+            summary += QStringLiteral(" — ") + tr("Disconnected: DHT and trackers paused");
+        m_summary->setText(summary);
         if (m_model->count() == 0)
             notice = tr("No torrents. Use \"Add Torrent…\" or \"Add Magnet Link…\" to start one.");
         else if (m_proxy->rowCount() == 0)
@@ -1304,15 +1328,16 @@ void TorrentPanel::setFilePriority(int priority)
     QHash<QString, QList<int>> changed;
     for (const QModelIndex& index : m_view->selectionModel()->selectedRows()) {
         const QModelIndex src = m_proxy->mapToSource(index);
-        const TorrentFileRow* f = m_model->fileAt(src);
-        if (!f)
+        const QList<int> files = m_model->filesUnder(src);
+        if (files.isEmpty())
             continue;
         const QString id = m_model->idOf(src);
         auto it = changed.find(id);
         if (it == changed.end())
             it = changed.insert(id, m_model->priorities(id));
-        if (f->index >= 0 && f->index < it->size())
-            (*it)[f->index] = priority;
+        for (const int file : files)
+            if (file >= 0 && file < it->size())
+                (*it)[file] = priority;
     }
     for (auto it = changed.cbegin(); it != changed.cend(); ++it) {
         QCborArray arr;

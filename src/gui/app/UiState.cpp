@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <limits>
+#include <tuple>
 
 namespace eMule {
 
@@ -120,6 +121,7 @@ void UiState::load(const QString& configDir)
         m_windowHeight     = root["windowHeight"].as<int>(m_windowHeight);
         if (root["windowX"] && root["windowY"])
             m_windowPos = QPoint(root["windowX"].as<int>(0), root["windowY"].as<int>(0));
+        m_windowScreens    = readIntList(root, "windowScreens");
         m_windowMaximized  = root["windowMaximized"].as<bool>(m_windowMaximized);
         m_optionsLastPage  = root["optionsLastPage"].as<int>(m_optionsLastPage);
         if (auto ds = root["dialogSizes"]; ds && ds.IsMap()) {
@@ -160,10 +162,15 @@ void UiState::load(const QString& configDir)
             m_dialogSizes.insert(QStringLiteral("OptionsDialog"), legacy);
         m_lastVersionCheck = root["lastVersionCheck"].as<int64_t>(m_lastVersionCheck);
         m_lastPeerNotice = root["lastPeerNotice"].as<int64_t>(m_lastPeerNotice);
+        m_coreNewerNotice = QString::fromStdString(root["coreNewerNotice"].as<std::string>(std::string{}));
         m_associateNzbFiles = root["associateNzbFiles"].as<bool>(m_associateNzbFiles);
         m_associateTorrentFiles = root["associateTorrentFiles"].as<bool>(m_associateTorrentFiles);
         m_associateDlcFiles = root["associateDlcFiles"].as<bool>(m_associateDlcFiles);
         m_clickNLoad = root["clickNLoad"].as<bool>(m_clickNLoad);
+        m_hosterRenewAsk = root["hosterRenewAsk"].as<bool>(m_hosterRenewAsk);
+        if (auto ra = root["hosterRenewAsked"]; ra && ra.IsMap())
+            for (const auto& pair : ra)
+                m_hosterRenewAsked[QString::fromStdString(pair.first.as<std::string>())] = pair.second.as<int64_t>(0);
         if (const int port = root["clickNLoadPort"].as<int>(m_clickNLoadPort); port > 0 && port <= 65535)
             m_clickNLoadPort = static_cast<quint16>(port);
         if (const auto ed2k = root["associateEd2kLinks"]; ed2k && ed2k.IsScalar())
@@ -232,6 +239,9 @@ void UiState::load(const QString& configDir)
         m_searchShowWeb = root["searchShowWeb"].as<bool>(m_searchShowWeb);
         m_searchHideRelatedContent = root["searchHideRelatedContent"].as<bool>(m_searchHideRelatedContent);
         m_searchCompleteOnly = root["searchCompleteOnly"].as<bool>(m_searchCompleteOnly);
+        m_searchMergeNetworks = root["searchMergeNetworks"].as<bool>(m_searchMergeNetworks);
+        m_searchNetworksShown = root["searchNetworksShown"].as<bool>(m_searchNetworksShown);
+        m_transfersAllNetworks = root["transfersAllNetworks"].as<bool>(m_transfersAllNetworks);
         m_searchLastMethod = root["searchLastMethod"].as<int>(m_searchLastMethod);
         m_hiddenSearchMethods = readIntList(root, "hiddenSearchMethods");
         m_transferTopView = root["transferTopView"].as<int>(m_transferTopView);
@@ -331,16 +341,25 @@ void UiState::save(const QString& configDir)
     if (m_windowPos) {
         out << YAML::Key << "windowX"      << YAML::Value << m_windowPos->x();
         out << YAML::Key << "windowY"      << YAML::Value << m_windowPos->y();
+        writeIntList(out, "windowScreens", m_windowScreens);
     }
     out << YAML::Key << "windowMaximized"  << YAML::Value << m_windowMaximized;
     out << YAML::Key << "optionsLastPage"  << YAML::Value << m_optionsLastPage;
     out << YAML::Key << "lastVersionCheck" << YAML::Value << m_lastVersionCheck;
     out << YAML::Key << "lastPeerNotice" << YAML::Value << m_lastPeerNotice;
+    out << YAML::Key << "coreNewerNotice" << YAML::Value << m_coreNewerNotice.toStdString();
     out << YAML::Key << "associateNzbFiles" << YAML::Value << m_associateNzbFiles;
     out << YAML::Key << "associateTorrentFiles" << YAML::Value << m_associateTorrentFiles;
     out << YAML::Key << "associateDlcFiles" << YAML::Value << m_associateDlcFiles;
     out << YAML::Key << "clickNLoad" << YAML::Value << m_clickNLoad;
     out << YAML::Key << "clickNLoadPort" << YAML::Value << m_clickNLoadPort;
+    out << YAML::Key << "hosterRenewAsk" << YAML::Value << m_hosterRenewAsk;
+    if (!m_hosterRenewAsked.isEmpty()) {
+        out << YAML::Key << "hosterRenewAsked" << YAML::Value << YAML::BeginMap;
+        for (auto it = m_hosterRenewAsked.cbegin(); it != m_hosterRenewAsked.cend(); ++it)
+            out << YAML::Key << it.key().toStdString() << YAML::Value << static_cast<int64_t>(it.value());
+        out << YAML::EndMap;
+    }
     if (m_associateEd2kLinks)
         out << YAML::Key << "associateEd2kLinks" << YAML::Value << *m_associateEd2kLinks;
     if (m_appliedFileTypes)
@@ -405,6 +424,9 @@ void UiState::save(const QString& configDir)
     out << YAML::Key << "searchShowWeb" << YAML::Value << m_searchShowWeb;
     out << YAML::Key << "searchHideRelatedContent" << YAML::Value << m_searchHideRelatedContent;
     out << YAML::Key << "searchCompleteOnly" << YAML::Value << m_searchCompleteOnly;
+    out << YAML::Key << "searchMergeNetworks" << YAML::Value << m_searchMergeNetworks;
+    out << YAML::Key << "searchNetworksShown" << YAML::Value << m_searchNetworksShown;
+    out << YAML::Key << "transfersAllNetworks" << YAML::Value << m_transfersAllNetworks;
     if (m_searchLastMethod >= 0)
         out << YAML::Key << "searchLastMethod" << YAML::Value << m_searchLastMethod;
     if (!m_hiddenSearchMethods.isEmpty())
@@ -682,7 +704,7 @@ static void restoreStatsExpansion(QTreeWidgetItem* parent, int depth, const QSet
     }
 }
 
-void UiState::bindStatsTree(QTreeWidget* tree)
+void UiState::bindStatsTree(QTreeWidget* tree, std::function<bool()> paused)
 {
     // Apply defaults on first run
     if (m_statsTreeExpanded.isEmpty()) {
@@ -696,14 +718,14 @@ void UiState::bindStatsTree(QTreeWidget* tree)
     restoreStatsExpansion(tree->invisibleRootItem(), 0, m_statsTreeExpanded);
 
     // Auto-capture on expand/collapse
-    QObject::connect(tree, &QTreeWidget::itemExpanded, tree, [this](QTreeWidgetItem* item) {
-        if (itemDepth(item) <= kStatsTreeMaxDepth) {
+    QObject::connect(tree, &QTreeWidget::itemExpanded, tree, [this, paused](QTreeWidgetItem* item) {
+        if (!(paused && paused()) && itemDepth(item) <= kStatsTreeMaxDepth) {
             m_statsTreeExpanded.insert(itemPath(item));
             scheduleSave();
         }
     });
-    QObject::connect(tree, &QTreeWidget::itemCollapsed, tree, [this](QTreeWidgetItem* item) {
-        if (itemDepth(item) <= kStatsTreeMaxDepth) {
+    QObject::connect(tree, &QTreeWidget::itemCollapsed, tree, [this, paused](QTreeWidgetItem* item) {
+        if (!(paused && paused()) && itemDepth(item) <= kStatsTreeMaxDepth) {
             m_statsTreeExpanded.remove(itemPath(item));
             scheduleSave();
         }
@@ -726,7 +748,8 @@ void UiState::bindMainWindow(QMainWindow* window)
         screens.append(screen->availableGeometry());
     const int titleBar = window->style()->pixelMetric(QStyle::PM_TitleBarHeight, nullptr, window);
     // setGeometry, not move(): the frame size is unknown before the first show
-    if (const auto rect = reachableWindowRect({*m_windowPos, window->size()}, screens, titleBar))
+    if (const auto rect = restoredWindowRect({*m_windowPos, window->size()}, m_windowScreens,
+                                             screenLayout(), screens, titleBar))
         window->setGeometry(*rect);
 }
 
@@ -745,6 +768,7 @@ void UiState::captureMainWindow(QMainWindow* window)
         return;
     if (normal) {
         m_windowPos = window->geometry().topLeft();
+        m_windowScreens = screenLayout();
         return;
     }
     // Maximized: the normal rect must be on this screen, or it reopens on another one
@@ -760,6 +784,32 @@ void UiState::captureMainWindow(QMainWindow* window)
         centred.moveCenter(avail.center());
         m_windowPos = centred.topLeft();
     }
+    m_windowScreens = screenLayout();
+}
+
+std::optional<QRect> UiState::restoredWindowRect(const QRect& saved, const QList<int>& savedLayout,
+                                                 const QList<int>& layout, const QList<QRect>& screens,
+                                                 int titleBarHeight)
+{
+    const QRect frame = saved.adjusted(0, -titleBarHeight, 0, 0);
+    if (!savedLayout.isEmpty() && savedLayout == layout
+        && std::ranges::any_of(screens, [&](const QRect& screen) { return screen.intersects(frame); }))
+        return saved;
+    return reachableWindowRect(saved, screens, titleBarHeight);
+}
+
+QList<int> UiState::screenLayout()
+{
+    QList<QRect> rects;
+    for (const QScreen* screen : QGuiApplication::screens())
+        rects.append(screen->geometry());
+    std::ranges::sort(rects, {}, [](const QRect& r) {
+        return std::tuple(r.x(), r.y(), r.width(), r.height());
+    });
+    QList<int> layout;
+    for (const QRect& r : rects)
+        layout << r.x() << r.y() << r.width() << r.height();
+    return layout;
 }
 
 std::optional<QRect> UiState::reachableWindowRect(const QRect& saved, const QList<QRect>& screens,

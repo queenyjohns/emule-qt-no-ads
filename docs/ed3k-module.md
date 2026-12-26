@@ -152,6 +152,8 @@ The `ed3k:` block in `preferences.yml`, with IPC/REST keys `ed3kEnabled` and `ed
 | `lan` | `false` | IPC/REST `ed3kLan`: LAN discovery (`Ed3kLan`). A change restarts the node |
 | `forceOpen` | `false` | IPC/REST `ed3kForceOpen`: the operator declares the node open in both families, `ROUTER` without reach tests (Protocol.md §9.2 "The first nodes of a network"). Seed nodes only. A change restarts the node |
 | `playFewRanges` | `true` | YAML only, no GUI. While a player waits on a download (preview, seeking): per source only about its rate × 0.5–1.5 s in block requests (longer as the download rate nears the media rate, read from the container header; 0.75 s when not known), 2 to the normal depth, so a seek doesn't wait behind 16 ranges asked before it (Protocol.md §12.6). Off: the normal depth |
+| `roomGateway` | `false` | IPC/REST `ed3kRoomGateway`: serve as a room gateway (gateway.md) for phones in chat-only mode (`Ed3kSession::setRoomGateway`, `GATEWAY` in the Hello) with packmule's default limits: 16 rooms per account, 20 posts a minute, 1,024 rooms, 512 MiB of posts. Live both ways, no node restart; off drops the accounts and `gateway.dat`. Needs the `room` extension and a UDP port others reach. The core's own rooms and held ones may overlap: joining or leaving a held room keeps the phones' holds. GUI: Options → ed3k → Extended → Rooms |
+| `roomGatewayPuzzleBits` | `10` | IPC/REST `ed3kRoomGatewayPuzzleBits`, 0–16: the Argon2id puzzle (gateway.md §1.1) a new account solves once; the gateway sets it, the phone is told the bits. A try is 64 MiB, about 25 ms on an M3 Max, 2^bits tries on average: 10 = 26 s, 13 (packmule's and `packmule-node`'s default) = 3.5 min. 0 = none. Live, accounts stay. GUI: next to `roomGateway` |
 | `autoIndexNode` | `false` | IPC/REST `ed3kAutoIndexNode`: the index node the connected eD2K server names (ST_ED3K, ed2k-signals.md §3) is dialled; one of a server only listed (UDP description reply) is noted on its row, never dialled (#326). It is dropped when the eD2K session ends or moves to another server (`ServerConnect::setIndexLink`). Switch: `Ed3kSession::setAutoIndexNodes`; off: only kept. Both live, no node restart; off keeps an index node already connected. The server list's Disconnect of that server drops it (`Ed3kSession::removeIndexLink`, packmule `ed3k_remove_index_node`); the next index node of the list is dialled only with auto connect on. By hand, also with the switch off: connected to an eD2K server that names none, *Connect to ed3k* in the menu of a server naming one makes it the second connection (`ConnectToServer` with `indexNode`, `Ed3kSession::connectIndexLink`); eD2K stays, the index node before is dropped. *Connect To* or a double click moves both, eD2K and ed3k, to that server. It outlives the eD2K session, until Disconnect, another pick, or auto connect dialling a new server's own. A server naming a connected index node is shown like the connected eD2K server (colour, bold), so two rows may be marked. Docker test: `ed3knet.py --index`. GUI: Options → ed3k → Extended → Connection |
 | `nodeLists` | `[]` | IPC/REST `ed3kNodeLists` (links separated by spaces): node list sources as `ed3k:nodes?url=…&key=…` links (`Ed3kBootstrap`); empty = the emule-qt.org list (`kDefaultEd3kNodeList`, made by `scripts/publish-ed3k-nodes.sh`); a source the user said yes to is added. No restart |
 | `declineUrls` | `[]` | YAML only; set by the Declined records dialog (`SetEd3kDeclined` 1209): URLs of shared decline lists (declined-records.md §2 "Shared lists": the operator's choice, never on by default), fetched at start, on a change and every 24 h, cached as `decline-url-<n>.txt`, merged with `decline.txt` (see "Declined records"). No restart |
@@ -161,6 +163,7 @@ The `ed3k:` block in `preferences.yml`, with IPC/REST keys `ed3kEnabled` and `ed
 | `seedFromEd2k` | `true` | IPC/REST `ed3kSeedFromEd2k`: eD2K peers with a derived user hash seed ed3k Kad while it has < 10 contacts (§1 source 4). No restart |
 | `credit:` | | `useCredits` (true; YAML only, read at start: false = nothing earned, sold, signed or bid), `chainId` (0 = none), `contract` (empty = none); default the public ledger (`Ed3kCreditPrefs::publicLedger`, filled in once for older configs), never used with `EMULE_ED3K_NETWORK` (§7.1), `quorum` (2, held to 1..endpoints), `bidMaxPrice` (µ/MiB per download, 0 = receipts only), `sellFloor` (µ/MiB, at least and by default 2,000,000), `sellSlots` (0 = the queue's); IPC/REST `ed3kCreditChainId` (decimal text: a u64), `ed3kCreditContract`, `ed3kCreditQuorum`, `ed3kCreditBidMaxPrice`, `ed3kCreditSellFloor`, `ed3kCreditSellSlots` (`Preferences::applyEd3kCreditKey`). No restart |
 | `ownSetsWatch` | `true` | IPC/REST `ed3kOwnSetsWatch`, Options "Publish a new version of my updatable ed3k folders when they change": `Ed3kOwnSets::setWatchFolders`. No restart |
+| `hideFallbackDays` | `14` | YAML only (0–3650, 0 = never): hiding off this many days plus 0–7 random ones per file, shared files of the anonymous key go to the node key, see "Hiding" |
 | `anonEd2k`, `anonTorrent`, `anonUsenet`, `anonHoster` | `false`, `false`, `true`, `true` | IPC/REST `ed3kAnonEd2k` …, Options › ed3k › Extended › Kad publishing: that network's join follows hiding (`Ed3kJoinBase::setAnonKey`, hops.md §1). A change restarts the join; its kept sets and ALIAS records are taken back and go out under their files' key |
 | `reportProxy:` | | `type` (0 off, 3 SOCKS5, 5 HTTP), `host`, `port`, `user`, `password`; IPC `ed3kReportProxyType`, `…Host`, `…Port`, `…User`, `…Password` (REST: type, host, port). The proxy of share reports under the anonymous key (subscription.md §5.3), see "Hiding". No restart |
 | `shareUsenetPosts` | `true` | IPC/REST `ed3kShareUsenetPosts`, Options "Share Usenet posts over ed3k too". Off holds Usenet posts back (usenet.md §6): no article lists, post sets or `nzb`/`nzb-file` records; the members are shared all the same. A change restarts the usenet join; switching off withdraws the kept `ALIAS` records (`unpublishAlias`) |
@@ -179,6 +182,7 @@ The port is mapped as `PortMapPurpose::Ed3kUdp` while `ed3kEnabled`.
 | `sets.dat` | `ED3K_STATE_SETS` | on `StateChanged` and at stop |
 | `friend.dat` | friend state | on `FriendChanged` and at stop |
 | `rooms.dat`, `names.dat`, `paid.dat` | `ED3K_STATE_ROOMS` (secret: generation keys), `_NAMES`, `_PAID` | on `StateChanged` and at stop |
+| `gateway.dat` | `ED3K_STATE_GATEWAY`: a room gateway's accounts, the rooms held for them (`k`, never `s`) and delegations; a secret, 0600. Removed when `ed3k.roomGateway` goes off | every 10 min with `rooms.dat` while serving, at stop |
 | `filter.dat` | `filterExportState` | on `FilterChanged` and at stop |
 | `hops.dat` | `hopsExportState` (the entry hops) | at stop |
 | `bootstrap.dat` | the start of the last first contact from node lists (u64 LE, `BootstrapStarted`) | on `BootstrapStarted` |
@@ -539,7 +543,7 @@ node stops. `applyEd3kConfig` switches it with the pref.
   owner-only): per MD4 the path, size, mtime (ms), root and where the block values are in
   `shared-hashes.dat` (append-only, checked per entry, compacted at start). A file whose path,
   size and mtime match is shared at once. Otherwise it is hashed on a worker
-  (`hashInBackground`), **one file per disk at a time** (disks in parallel, keyed as
+  (`hashInBackground`, one thread per drive: `HashReads::drivePool`), **one file per disk at a time** (disks in parallel, keyed as
   `DiskLoadLimiter::volumeKey`, so eD2K and ed3k hashing of one disk share its budget; each
   disk's queue in path order), and dropped when it changed while hashed. A file eD2K hashes
   new is read once: `SharedFileList::setSideHasher(sideHasherFactory())` feeds eD2K's read
@@ -704,7 +708,7 @@ Connect/Disconnect on the page switches `ed3kEnabled`. `--subtab 2`/`3` shows th
 GUI reads the contacts' `agent` (1200), but only while build date, last completed version check
 and last notice are all ≥ 30 days old. Shown when 2 distinct IPs run a newer `eMuleQt x.y.z`; names
 the version both reach. "Check Now" = the manual version check. Agents are self-declared: a hint
-only, never the `minVersion` dialog. Not with a core on `--autoupdate`.
+only, never the `minVersion` dialog. Not when the core's `--autoupdate` also updates this GUI.
 
 ## Declined records (Protocol.md §10.3, `Ed3kDecline`)
 
@@ -915,7 +919,17 @@ ToDo (credits):
   searches, followed sets, rooms, paid scopes. Files keep `keyFor(root)` (recorded in
   `keys.json`). An own set goes under the key of its member files (`keyOf`); mixed keys are
   refused with the offer to share the set under the files' key (also for `ED3K_ERR_STATE`).
-  Hiding off: nothing runs under the anonymous key, nothing falls back to the node key.
+  Hiding off: nothing runs under the anonymous key; shared files fall back to the node key
+  after a while (next item).
+- **Fallback** (`ed3k.hideFallbackDays`, default 14, 0 = never, YAML only): hiding off for that
+  long plus 0 to 7 random days per file, a complete shared file moves to the node key, so a
+  switch turned off by accident does not end the share for good. The time hiding went off and the
+  salt of the random part are in `keys.json` (`offSince`, `offSalt`); turning hiding on forgets
+  them; files left from before this setting count from the first start with it. The share list
+  moves in batches once a minute (`Ed3kShared::fallBackKeys`), kept members of other networks'
+  joins at a start (`shareMember`). Kept back (`Ed3kJoinBase::keepsKey`): unfinished downloads,
+  files of an own set of the anonymous key. Rooms, live and followed sets never move. A moved
+  file stays under the node key when hiding is on again.
 - **Keys:** the seed is `anon.key` (owner-only secret). While hiding, new ed3k keyword
   searches, downloads and new shares use the anonymous key (`ed3k_anon_*`); existing files keep
   theirs, kept in `keys.json`. A file is never under both keys. "Move to Anonymous/Node ed3k
@@ -927,7 +941,7 @@ ToDo (credits):
   address, §1 SHOULD NOT). Then they work as Ed3kShared does: new files under the anonymous
   key while hiding, old ones keep theirs; the set (manifest, info dictionary, article list,
   `setPublish`/MEMBER) goes under its members' one key (`setKeyOf`; both keys, a skipped
-  member or the anonymous key while not hiding: withheld; blobs `blobKeyOf`); ALIAS records
+  member or the anonymous key while not hiding: withheld; blobs `blobKeyOf`, withheld too: kept on disk, shared once the members are under one key); ALIAS records
   under their file's key (`publishAliasRecords`: node key, on `STATE` the anonymous node). A
   hoster file under the anonymous key hands out no link and no `url` ALIAS (ffi.md "nothing
   direct under the anonymous key"). File Details marks such a row `key: anon`.
@@ -966,7 +980,7 @@ ToDo (credits):
   does every HTTP request itself in `Ed3kHttp`, through `QNetworkProxy` from
   `thePrefs.proxySettings()`; nothing of the anonymous key goes over HTTP (§1), except:
 - **Report proxy** (subscription.md §5.3): share reports under the anonymous key only with a
-  proxy the user set up for them (`reportProxy:` pref, "Proxy for anonymous share reports" in
+  proxy the user set up for them (`reportProxy:` pref, "Proxy for anonymous web requests" in
   the Hiding group; `Ed3kHideSettings::reportProxy`). `Ed3kHide::applyReports` calls
   `anonReports(true)` only while it is set and hiding runs, else `false`. Their `HttpRequest`
   has `via` `ED3K_HTTP_VIA_ANON_REPORT_PROXY`: `Ed3kHttp` sends it through that proxy alone (no
@@ -974,7 +988,7 @@ ToDo (credits):
 - **Never anonymous:** HTTP, hoster, eD2K, LAN; no ed2k `ALIAS` or MD4 for an anonymous file.
   eD2K still shares the file itself (question 11 of batch 15).
 - **Status:** GetEd3kStatus `hide {on, running, nodeId, hops, paths, built, waitingForHops,
-  anonFiles, hop, router, shares}` (the last three from `anonState()`) and `kadOffline`; push
+  anonFiles, fallbackDays, hop, router, shares}` (the last three from `anonState()`) and `kadOffline`; push
   1081; status-bar tooltip "hidden (n/m paths)". At 0 hops without `shares` the Hiding group
   says "this computer (not a router) shares nothing under the anonymous key" (§2.6 Inwards).
 - **Chain writes of unknown outcome** (batch 16 `ChainTxUnknown`): not failed, not sent again;
@@ -1707,6 +1721,32 @@ candidate job finds the torrent in the open search results at once. The pref is 
   into an ed3k row whose MD4 is unknown (a known one: the eD2K row is another file, or the download's own
   join), not with `disableEd2k`. Tooltip lists eD2K and torrent twins. A merged eD2K row takes no twins.
 - Usenet, hoster and web rows never merge: no candidates of those networks.
+- **2026-12-26:** an ed3k row whose MD4 is known takes the eD2K row of that MD4 (was: stayed apart). Merged
+  rows are child rows of theirs (`linkedRows`), hidden with their network's "show" box. Availability = sum,
+  tooltip per network. "Complete files only" and the filter box see merged rows (was: a row without a complete
+  eD2K source went though its torrent had seeders). Check box "Merge networks" (`UiState::searchMergeNetworks`,
+  default on) beside the prefs above. A row that may feed a running download says so
+  (`DownloadListModel::candidateTarget`, the candidate rule).
+
+**Method "All Networks"** (`SearchType::AllNetworks` = 12, REST `allNetworks`): servers + Kad + ed3k at once in
+one list, plus the ticked catalogues (REST: all three without `alsoAsk`). The search it waits for:
+`resolveAllNetworksSearchType` (global while a server or Kad is up, else Kad, else ed3k). ed3k not while hiding.
+Configured indexers too (`IndexerBlend`): newznab with the Usenet box, torznab with the torrent box (REST:
+`alsoAsk`). Rows are meta rows with `MetaInfo::indexerResult`; `fetchMetaRow` gets the file from the server that
+listed it, else the indexer. A row only an indexer has is not merged and never a candidate file (private
+trackers). With no network up or coming, the indexers alone answer. "Automatic" and the core's own searches never
+ask them. Tab icon of "Automatic": its own with Merge networks on, else the network used.
+
+**Transfers, "Show all downloads"** (`UiState::transfersAllNetworks`, default off; GetEd3kDownloads field 1):
+torrent, Usenet and hoster jobs as rows too (`SingleTransfer::appendRows`). A view only: windows stay, nothing is
+paused, works with ed3k off. A network in single transfer mode is always listed, all its jobs (was: joined ones
+and finished torrents only). Hidden when every enabled network is in the mode (`TransferPanel::hasOtherNetworks`).
+Details and Preview go to the network's own panel.
+
+**Transfers, rows that are no source** (`info` in GetDownloadSources, `DownloadInsight::withInfo`): `network`
+(per network, with two or more), `lookup` (`Ed3kCandidates::lookupOf`), `dropped` (`droppedOf`: the last 5,
+kept in `candidates.json` with the reason). "Why Is This Slow?": IPC `GetDownloadInsight` (125) →
+`diagnoseDownload` (`utils/DownloadDiagnosis`, pure), polled every 3 s by the dialog.
 
 Steps, the next only when nothing usable was found: ALIAS (eD2K downloads; a root has no such lookup; a
 torrent's set search) → open search results → ed3k Kad (eD2K downloads) / eD2K Kad (ed3k and torrent ones) →

@@ -68,7 +68,11 @@ constexpr int kItemWindowMs = 500;
 
 QCborMap itemToCbor(const ed3k::Ed3kHosterJoin::Item& it)
 {
+    // as Ed3kHosterJoin::extract() groups them
+    const QString file = it.state == ed3k::Ed3kHosterJoin::State::Complete ? QFileInfo(it.file).fileName() : it.name;
     return QCborMap{{QStringLiteral("id"), qint64(it.id)},
+                    {QStringLiteral("archiveSet"), ed3k::Ed3kHosterUnpack::setKey(file)},
+                    {QStringLiteral("archivePart"), ed3k::Ed3kHosterUnpack::isSplitVolume(file)},
                     {QStringLiteral("url"), it.url},
                     {QStringLiteral("host"), it.host},
                     {QStringLiteral("name"), it.name},
@@ -470,30 +474,6 @@ IpcMessage failure(int seqId, const QString& error)
 #ifdef EMULE_HAVE_ED3K
 /// A container's links, one package per name with its passwords; with the Link Grabber
 /// taking all, into it instead. How many links went in.
-/// A media page's links (JD variants: a video, its audio, subtitles, ...) added straight away,
-/// each in its default quality (HD), no dialog (#344). Package: the folder item's, else JD's
-/// (the video's or playlist's title), else the folder's name. The number added.
-int addMediaLinks(quint32 folderId, const QList<ed3k::ResolverLink>& links)
-{
-    const auto folder = s_join->item(folderId);
-    const quint32 inPackage = folder ? folder->packageId : 0;
-    const QString destDir = folder ? folder->destDir : QString();
-    const QString fallback = folder && !folder->name.isEmpty() ? folder->name : QStringLiteral("Media");
-    QStringList packages;
-    for (const auto& l : links)
-        if (!packages.contains(l.package))
-            packages << l.package;
-    int added = 0;
-    for (const QString& pkg : std::as_const(packages)) {
-        QList<QStringList> files;
-        for (const auto& l : links)
-            if (l.package == pkg)
-                files.append(QStringList{l.url});
-        added += int(s_join->addMirrored(files, pkg.isEmpty() ? fallback : pkg, inPackage, {}, {}, false, destDir).size());
-    }
-    return added;
-}
-
 int addContainerLinks(const QList<ed3k::ResolverLink>& links, const QString& fileName)
 {
     const QString fallback = QFileInfo(fileName).completeBaseName();
@@ -629,6 +609,10 @@ void setCatalog(ed3k::Ed3kHosterCatalog* catalog, const std::function<void(const
                          msg.append(QCborMap{{QStringLiteral("hosts"), accountHostsToCbor(hosts)}});
                          broadcast(msg);
                      });
+    // always told; the GUI's renewal question has its own switch
+    QObject::connect(catalog, &ed3k::Ed3kHosterCatalog::premiumExpired, catalog, [](const QString& host, const QString&) {
+        logStatusWarning(QStringLiteral("The premium account at %1 has expired").arg(host));
+    });
     QObject::connect(catalog, &ed3k::Ed3kHosterCatalog::iconReady, catalog,
                      [broadcast](const QString& host, const QByteArray& png) {
                          IpcMessage msg(IpcMsgType::PushHosterCatalog, 0);
@@ -690,6 +674,7 @@ SingleTransfer::Job jobOf(const ed3k::Ed3kHosterJoin::Item& item)
     j.path = item.file;
     j.addedOn = item.added / 1000;   // ms → s, as the ed3k rows
     j.error = item.reasonArg;
+    j.link = item.url;
     switch (item.state) {
     case H::Paused: j.state = S::Paused; break;
     case H::Complete: j.state = S::Complete; break;
@@ -1057,6 +1042,16 @@ bool handleRequest(const IpcMessage& msg, const std::function<void(const IpcMess
         // field 0 an array: many items (a package) at once, one save and pump
         if (msg.field(0).isArray()) {
             const QString op = msg.fieldString(1);
+            if (op == QLatin1StringView("extract")) {
+                QList<quint32> ids;
+                for (const QCborValue& v : msg.field(0).toArray())
+                    if (const qint64 raw = v.toInteger(); raw > 0 && !isServedId(raw))
+                        ids << quint32(raw);
+                QString why;
+                const int sets = s_join->extract(ids, msg.field(2).toBool(), &why);
+                reply(IpcMessage::makeResult(seq, true, QCborMap{{QStringLiteral("done"), sets}, {QStringLiteral("error"), why}}));
+                break;
+            }
             static const QStringList batchOps{QStringLiteral("pause"), QStringLiteral("resume"), QStringLiteral("retry"),
                                               QStringLiteral("remove"), QStringLiteral("delete"), QStringLiteral("priority"),
                                               QStringLiteral("packagePriority"), QStringLiteral("find"),
@@ -1338,26 +1333,6 @@ void connectPushes(ed3k::Ed3kHosterJoin& join, const std::function<void(const Ip
         msg.append(qint64(0));
         broadcast(msg);
     });
-    QObject::connect(&join, &ed3k::Ed3kHosterJoin::linksExpanded, &join,
-                     [broadcast, j = &join](quint32 id, const QList<ed3k::ResolverLink>& links) {
-                         // the Link Grabber on: a folder's links go there, no dialog
-                         if (s_grabber && s_grabber->isEnabled()) {
-                             const auto it = j->item(id);
-                             s_grabber->add(links, it ? it->url : QString(), it ? it->name : QString());
-                             return;
-                         }
-                         // a video page (qualities to choose): every file of it, HD, no dialog
-                         // (queued: the join is inside its resolver event here)
-                         if (std::ranges::any_of(links, [](const auto& l) { return !l.variants.isEmpty(); })) {
-                             QMetaObject::invokeMethod(
-                                 j, [id, links] { if (s_join) addMediaLinks(id, links); }, Qt::QueuedConnection);
-                             return;
-                         }
-                         IpcMessage msg(IpcMsgType::PushHosterLinks, 0);
-                         msg.append(qint64(id));
-                         msg.append(linksToCbor(links));
-                         broadcast(msg);
-                     });
     QObject::connect(&join, &ed3k::Ed3kHosterJoin::containerOpened, &join,
                      [broadcast](quint64 token, const QString& fileName, const QList<ed3k::ResolverLink>& links,
                                  const QString& code, const QString& text) {
@@ -1418,7 +1393,11 @@ void connectPushes(ed3k::Ed3kHosterJoin& join, const std::function<void(const Ip
                          IpcMessage msg(IpcMsgType::PushHosterAccount, 0);
                          msg.append(host);
                          msg.append(user);
-                         msg.append(resultToCbor(r));
+                         QCborMap result = resultToCbor(r);
+                         if (s_catalog && r.kind == ed3k::ResolverEvent::Kind::Account)
+                             if (const qint64 at = s_catalog->account(host, user).value(QStringLiteral("expiredAt")).toInteger(); at > 0)
+                                 result.insert(QStringLiteral("expiredAt"), at);
+                         msg.append(result);
                          broadcast(msg);
                      });
     QObject::connect(&join, &ed3k::Ed3kHosterJoin::linkChecked, &join,

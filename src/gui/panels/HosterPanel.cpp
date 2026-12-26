@@ -68,7 +68,6 @@
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
-#include <QListWidget>
 #include <QLocale>
 #include <QMenu>
 #include <QMessageBox>
@@ -76,7 +75,6 @@
 #include <QPainter>
 #include <QRegularExpression>
 #include <QPushButton>
-#include <QRadioButton>
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTreeWidget>
@@ -126,6 +124,8 @@ constexpr int kStateFailed = 12;
 constexpr qint64 kMaxContainerBytes = 4 * 1024 * 1024;
 /// Ed3kHosterJoin::Reason
 constexpr int kReasonHosterQuota = 9;
+constexpr int kReasonFolder = 22;
+constexpr int kReasonUnpacking = 31;
 constexpr int kReasonUnpacked = 32;
 constexpr int kReasonUnpackFailed = 33;
 constexpr int kReasonUnpackPassword = 34;
@@ -712,6 +712,28 @@ void HosterPanel::switchToSubTab(int index)
 {
     if (index >= 0 && index < m_tabs->count())
         m_tabs->setCurrentIndex(index);
+}
+
+void HosterPanel::showItem(qint64 id)
+{
+    QTreeWidgetItem* row = m_rows.value(id);
+    if (!row)
+        return;
+    m_tabs->setCurrentIndex(0);
+    if (row->isHidden())
+        setFilter(FilterAll);
+    if (row->parent())
+        row->parent()->setExpanded(true);
+    m_tree->setCurrentItem(row);
+    m_tree->scrollToItem(row);
+}
+
+QUrl HosterPanel::renewUrl(const QString& host)
+{
+    // ToDo: affiliate links per hoster go here
+    static const QRegularExpression kDomain(QStringLiteral("^[a-z0-9-]+(\\.[a-z0-9-]+)+$"));
+    const QString h = host.trimmed().toLower();
+    return kDomain.match(h).hasMatch() ? QUrl(QStringLiteral("https://%1/").arg(h)) : QUrl();
 }
 
 void HosterPanel::applyDisplayOptions()
@@ -1338,6 +1360,9 @@ void HosterPanel::showContextMenu(const QPoint& pos)
     // from the first link again; skipped puzzles are asked again
     QAction* retry = menu.addAction(menuIcon("Restore.ico"), tr("Retry"));
     QAction* password = menu.addAction(menuIcon("Security.ico"), tr("Set Password…"));
+    const QList<ExtractSet> archives = extractable(ids);
+    QAction* extract = menu.addAction(menuIcon("FileTypeArchive.ico"), tr("Extract"));
+    extract->setEnabled(!archives.isEmpty());
     // JD's priority: a package row sets the package's (its items at Default follow), an item row its own
     QList<qint64> prioPackages;
     QList<qint64> prioItems;
@@ -1428,12 +1453,13 @@ void HosterPanel::showContextMenu(const QPoint& pos)
         }
     }
     folder->setEnabled(!folderDir.isEmpty());
-    // Waiting, Gone, Needs you, No resolver, Failed; a failed extraction
+    // Waiting, Gone, Needs you, No resolver, Failed; a failed extraction; a folder (its links replace it)
     retry->setEnabled(std::ranges::any_of(ids, [this](qint64 id) {
         const QCborMap it = m_items.value(id);
         const auto s = it.value(QStringLiteral("state")).toInteger();
         const auto r = it.value(QStringLiteral("reason")).toInteger();
-        return s == 4 || s >= 9 || (s == kStateComplete && (r == kReasonUnpackFailed || r == kReasonUnpackPassword));
+        return s == 4 || s >= 9
+            || (s == kStateComplete && (r == kReasonUnpackFailed || r == kReasonUnpackPassword || r == kReasonFolder));
     }));
     // an encrypted set, or a failed one (some tools say only "cannot open"); all selected
     QList<qint64> passwordIds;
@@ -1471,6 +1497,8 @@ void HosterPanel::showContextMenu(const QPoint& pos)
         act(QStringLiteral("retry"));
     else if (chosen == password)
         promptArchivePassword(passwordIds);
+    else if (chosen == extract)
+        extractArchives(archives);
     else if (chosen && chosen == proxy)
         proxyDownload(proxyIds);
     else if (chosen && chosen == proxyStop)
@@ -1506,6 +1534,109 @@ void HosterPanel::showContextMenu(const QPoint& pos)
     } else if (chosen == paste) {
         pasteLinks(pasted);
     }
+}
+
+QList<HosterPanel::ExtractSet> HosterPanel::extractable(const QList<qint64>& ids) const
+{
+    struct Set {
+        ExtractSet out;
+        int items = 0;
+        bool chosen = false;
+        bool ready = true;
+        bool split = false;
+    };
+    const QSet<qint64> wanted(ids.cbegin(), ids.cend());
+    QSet<qint64> packages;
+    for (const qint64 id : ids)
+        packages.insert(m_items.value(id).value(QStringLiteral("packageId")).toInteger());
+    QMap<std::pair<qint64, QString>, Set> sets;
+    QSet<qint64> unfinished;   // packages
+    QHash<qint64, int> setsOf;
+    for (auto i = m_items.cbegin(); i != m_items.cend(); ++i) {
+        const QCborMap& it = i.value();
+        const qint64 pkg = it.value(QStringLiteral("packageId")).toInteger();
+        if (!packages.contains(pkg) || it.value(QStringLiteral("served")).toBool())
+            continue;
+        const bool done = shownState(it) == kStateComplete && it.value(QStringLiteral("movePermille")).toInteger(-1) < 0;
+        if (!done)
+            unfinished.insert(pkg);
+        const QString key = it.value(QStringLiteral("archiveSet")).toString();
+        if (key.isEmpty())
+            continue;
+        if (!sets.contains({pkg, key}))
+            ++setsOf[pkg];
+        Set& s = sets[{pkg, key}];
+        ++s.items;
+        const auto reason = it.value(QStringLiteral("reason")).toInteger();
+        s.ready = s.ready && done && reason != kReasonUnpacking;
+        s.split = s.split || it.value(QStringLiteral("archivePart")).toBool();
+        if (wanted.contains(i.key())) {
+            s.chosen = true;
+            s.out.id = i.key();
+        }
+        if (reason == kReasonUnpacked)
+            s.out.extracted = it.value(QStringLiteral("reasonArg")).toString();
+    }
+    QList<ExtractSet> out;
+    for (auto s = sets.cbegin(); s != sets.cend(); ++s) {
+        const qint64 pkg = s.key().first;
+        const bool allowed = pkg == 0 ? s->items == 1 && !s->split : !unfinished.contains(pkg) || setsOf.value(pkg) > 1;
+        if (s->chosen && s->ready && allowed)
+            out << s->out;
+    }
+    return out;
+}
+
+void HosterPanel::extractArchives(const QList<ExtractSet>& sets)
+{
+    QCborArray all;
+    QCborArray fresh;   // not extracted yet
+    QString folder;
+    for (const ExtractSet& s : sets) {
+        all.append(s.id);
+        if (s.extracted.isEmpty())
+            fresh.append(s.id);
+        else
+            folder = s.extracted;
+    }
+    const auto done = int(all.size() - fresh.size());
+    bool overwrite = false;
+    if (done > 0) {
+        QString text = done == 1 ? tr("Already extracted to %1.\n\nExtract again and overwrite the files there?").arg(QDir::toNativeSeparators(folder))
+                                 : tr("%n archive(s) are already extracted.\n\nExtract again and overwrite their files?", nullptr, done);
+        QMessageBox::StandardButtons buttons = QMessageBox::Yes | QMessageBox::No;
+        if (!fresh.isEmpty()) {
+            text += QStringLiteral("\n\n") + tr("No extracts only the others.");
+            buttons |= QMessageBox::Cancel;
+        }
+        const auto answer = QMessageBox::question(this, tr("Extract"), text, buttons, QMessageBox::No);
+        overwrite = answer == QMessageBox::Yes;
+        if (!overwrite && (answer != QMessageBox::No || fresh.isEmpty()))
+            return;
+    }
+    if (!m_ipc)
+        return;
+    const auto send = [this](const QCborArray& ids, bool replace) {
+        if (ids.isEmpty())
+            return;
+        IpcMessage req(IpcMsgType::HosterAction);
+        req.append(ids);
+        req.append(QStringLiteral("extract"));
+        req.append(replace);
+        m_ipc->sendRequest(std::move(req), [self = QPointer<HosterPanel>(this)](const IpcMessage& r) {
+            const QString why = r.isValid() && r.fieldBool(0) ? r.fieldMap(1).value(QStringLiteral("error")).toString() : QString();
+            if (self && !why.isEmpty())
+                AsyncMessageBox::warning(self, tr("Extract"), tr("Extraction failed: %1").arg(why));
+        });
+    };
+    // only what was extracted before replaces files; a first extraction gives a taken name " (n)"
+    QCborArray again;
+    if (overwrite)
+        for (const ExtractSet& s : sets)
+            if (!s.extracted.isEmpty())
+                again.append(s.id);
+    send(fresh, false);
+    send(again, true);
 }
 
 void HosterPanel::act(const QString& op)
@@ -1692,6 +1823,7 @@ void HosterPanel::onAccountChecked(const IpcMessage& msg)
             dlg->setProperty("silent", true);
             dlg->reject();
         }
+        noteExpired(host, user, r.value(QStringLiteral("expiredAt")).toInteger());
         return;
     }
     if (m_codeAsks.value(key))
@@ -1758,6 +1890,38 @@ void HosterPanel::askAccountCode(const QString& host, const QString& user, const
     edit->setFocus();
 }
 
+void HosterPanel::noteExpired(const QString& host, const QString& user, qint64 expiredAt)
+{
+    // JD asks at most once in 30 days per hoster; every status tells it again until it is renewed
+    constexpr qint64 kAskEveryS = 30 * 24 * 3600;
+    if (expiredAt <= 0 || !theUiState.hosterRenewAsk() || renewUrl(host).isEmpty())
+        return;
+    if (const qint64 asked = theUiState.hosterRenewAsked(host); asked > 0 && expiredAt - asked < kAskEveryS)
+        return;
+    theUiState.setHosterRenewAsked(host, expiredAt);
+    // never a dialog inside the IPC read
+    QTimer::singleShot(0, this, [this, host, user] { askRenew(host, user); });
+}
+
+void HosterPanel::askRenew(const QString& host, const QString& user)
+{
+    auto* box = new QMessageBox(QMessageBox::Question, tr("Renew your %1 premium account").arg(host),
+                                user.isEmpty() ? tr("Your premium account at %1 has expired.").arg(host)
+                                               : tr("Your premium account at %1 (user name: %2) has expired.").arg(host, user),
+                                QMessageBox::Yes | QMessageBox::No, window());
+    box->setObjectName(QStringLiteral("hosterRenewBox"));
+    box->setAttribute(Qt::WA_DeleteOnClose);
+    box->setTextFormat(Qt::PlainText);
+    box->setInformativeText(tr("Downloads from there are limited until it is renewed. Open the website to renew it now?"));
+    box->setDefaultButton(QMessageBox::Yes);
+    box->setWindowModality(Qt::NonModal);
+    connect(box, &QMessageBox::finished, this, [host](int answer) {
+        if (answer == QMessageBox::Yes)
+            QDesktopServices::openUrl(renewUrl(host));
+    });
+    ModalHost::show(box);   // usable while Options is open
+}
+
 void HosterPanel::onLinks(const IpcMessage& msg)
 {
     const QCborArray links = msg.field(1).toArray();
@@ -1774,63 +1938,8 @@ void HosterPanel::onLinks(const IpcMessage& msg)
         showLinkGrabber();
         return;
     }
-    if (msg.field(0).toInteger() == 0 && msg.field(2).isMap()) {
+    if (msg.field(0).toInteger() == 0 && msg.field(2).isMap())
         onContainer(msg.fieldMap(2), links);
-        return;
-    }
-    if (links.isEmpty())
-        return;
-    // the folder becomes a package; inside one already, the user picks (never nested)
-    const QCborMap folderItem = m_items.value(msg.field(0).toInteger());
-    QString folderName = folderItem.value(QStringLiteral("name")).toString();
-    if (folderName.isEmpty())
-        folderName = QUrl(folderItem.value(QStringLiteral("url")).toString()).fileName();
-    const qint64 inPackage = folderItem.value(QStringLiteral("packageId")).toInteger();
-    const QString inPackageName = folderItem.value(QStringLiteral("package")).toString();
-    FitDialog dlg(window());
-    dlg.setWindowTitle(tr("Links of a folder"));
-    auto* layout = new QVBoxLayout(&dlg);
-    layout->addWidget(new QLabel(tr("The link names a folder. Add which of its files?"), &dlg));
-    auto* list = new QListWidget(&dlg);
-    for (const QCborValue& v : links) {
-        const QCborMap l = v.toMap();
-        const qint64 size = l.value(QStringLiteral("size")).toInteger();
-        QString text = l.value(QStringLiteral("name")).toString();
-        if (text.isEmpty())
-            text = l.value(QStringLiteral("url")).toString();
-        if (size > 0)
-            text += QStringLiteral(" (%1)").arg(formatByteSize(size));
-        auto* row = new QListWidgetItem(text, list);
-        row->setData(Qt::UserRole, l.value(QStringLiteral("url")).toString());
-        row->setToolTip(l.value(QStringLiteral("url")).toString());
-        row->setCheckState(Qt::Checked);
-    }
-    layout->addWidget(list);
-    QRadioButton* joinPackage = nullptr;
-    if (inPackage != 0) {
-        joinPackage = new QRadioButton(tr("Add to the package \"%1\"").arg(inPackageName), &dlg);
-        auto* newPackage = new QRadioButton(
-            folderName.isEmpty() ? tr("Add as a new package") : tr("Add as a new package \"%1\"").arg(folderName),
-            &dlg);
-        joinPackage->setChecked(true);
-        layout->addWidget(joinPackage);
-        layout->addWidget(newPackage);
-    }
-    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
-    connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
-    layout->addWidget(buttons);
-    dlg.resize(dlg.sizeHint().expandedTo(QSize(560, 0)));
-    if (dlg.exec() != QDialog::Accepted)
-        return;
-    QList<QStringList> files;
-    for (int i = 0; i < list->count(); ++i)
-        if (list->item(i)->checkState() == Qt::Checked)
-            files.append(QStringList{list->item(i)->data(Qt::UserRole).toString()});
-    if (joinPackage && joinPackage->isChecked())
-        addLinks(files, {}, inPackage);
-    else
-        addLinks(files, folderName.isEmpty() ? tr("Folder") : folderName);
 }
 
 void HosterPanel::applyStatus(const QCborMap& st)
@@ -1850,6 +1959,12 @@ void HosterPanel::applyStatus(const QCborMap& st)
     if (const bool watch = h.value(QStringLiteral("clipboard")).toBool(); watch != m_watchClipboard) {
         m_watchClipboard = watch;
         emit clipboardWatchChanged(watch);
+    }
+    // premium that ran out while no GUI was there
+    for (const QCborValue& v : h.value(QStringLiteral("accounts")).toArray()) {
+        const QCborMap a = v.toMap();
+        noteExpired(a.value(QStringLiteral("host")).toString(), a.value(QStringLiteral("user")).toString(),
+                    a.value(QStringLiteral("expiredAt")).toInteger());
     }
     // unfinished items still read from the temp dirs (a slow mount: minutes)
     const QCborMap loading = h.value(QStringLiteral("loading")).toMap();

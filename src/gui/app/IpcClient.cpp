@@ -39,6 +39,7 @@ static QString ipcMsgTypeName(Ipc::IpcMsgType type)
     case T::SetDownloadPriority:  return QStringLiteral("SetDownloadPriority");
     case T::ClearCompleted:       return QStringLiteral("ClearCompleted");
     case T::GetDownloadSources:   return QStringLiteral("GetDownloadSources");
+    case T::GetDownloadInsight:   return QStringLiteral("GetDownloadInsight");
     case T::GetUploads:           return QStringLiteral("GetUploads");
     case T::GetDownloadClients:   return QStringLiteral("GetDownloadClients");
     case T::GetKnownClients:      return QStringLiteral("GetKnownClients");
@@ -74,6 +75,7 @@ static QString ipcMsgTypeName(Ipc::IpcMsgType type)
     case T::RemoveFriend:         return QStringLiteral("RemoveFriend");
     case T::SendChatMessage:      return QStringLiteral("SendChatMessage");
     case T::SetFriendSlot:        return QStringLiteral("SetFriendSlot");
+    case T::RenameFriend:         return QStringLiteral("RenameFriend");
     case T::EndChatSession:       return QStringLiteral("EndChatSession");
     case T::GetStats:             return QStringLiteral("GetStats");
     case T::GetPreferences:       return QStringLiteral("GetPreferences");
@@ -231,6 +233,7 @@ static QString ipcMsgTypeName(Ipc::IpcMsgType type)
     case T::GetTorrentFilePreview: return QStringLiteral("GetTorrentFilePreview");
     case T::GetTorrentKnownTypes: return QStringLiteral("GetTorrentKnownTypes");
     case T::InspectTorrentFile:   return QStringLiteral("InspectTorrentFile");
+    case T::SetBtConnected:       return QStringLiteral("SetBtConnected");
     case T::SetTorrentCategory:   return QStringLiteral("SetTorrentCategory");
     case T::GetBtStats:           return QStringLiteral("GetBtStats");
     case T::CreateTorrent:        return QStringLiteral("CreateTorrent");
@@ -934,10 +937,11 @@ void IpcClient::requestEd3kRooms(const QObject* owner, ResponseCallback callback
     sendPoll(owner, IpcMessage(IpcMsgType::GetEd3kRooms), std::move(callback));
 }
 
-void IpcClient::requestEd3kDownloads(const QObject* owner, qint64 since, ResponseCallback callback)
+void IpcClient::requestEd3kDownloads(const QObject* owner, qint64 since, bool allNetworks, ResponseCallback callback)
 {
     IpcMessage msg(IpcMsgType::GetEd3kDownloads);
     msg.append(since);
+    msg.append(allNetworks);
     sendPoll(owner, std::move(msg), std::move(callback));
 }
 
@@ -1622,6 +1626,8 @@ void IpcClient::onMessageReceived(const IpcMessage& msg)
         m_coreAutoUpdate = msg.fieldBool(6);
         // Field 7: the core's app version; empty from a core before 0.7.21
         m_coreVersion = msg.fieldString(7);
+        // Field 8: its auto-update replaces this GUI too
+        m_coreUpdatesGui = msg.fieldBool(8);
         setCoreLink(msg.fieldBool(3) ? CoreLink::Loading : CoreLink::Ready);
         logInfo(QStringLiteral("IPC handshake complete — daemon version: %1")
                     .arg(msg.fieldString(0)));
@@ -1793,7 +1799,7 @@ void IpcClient::dispatchPushEvent(const IpcMessage& msg)
         expectRestart();
         break;
     case IpcMsgType::PushCoreUpdating:
-        expectRestart();
+        expectRestart(UpdateGraceMs);
         emit coreUpdating(msg.fieldString(0), msg.fieldBool(1));
         break;
     case IpcMsgType::PushLogBatch:
@@ -2233,11 +2239,9 @@ QStringList IpcClient::relaunchCommand()
     return QStringList{QDir::toNativeSeparators(exe)} + args;
 }
 
-void IpcClient::expectRestart()
+void IpcClient::expectRestart(int graceMs)
 {
-    // Time for a graceful stop (saving part files) plus the start
-    constexpr int kRestartGraceMs = 60'000;
-    m_restartDeadline = QDeadlineTimer(kRestartGraceMs);
+    m_restartDeadline = QDeadlineTimer(graceMs);
 }
 
 } // namespace eMule

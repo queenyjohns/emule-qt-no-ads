@@ -10,12 +10,157 @@
 #include <QHeaderView>
 #include <QMenu>
 #include <QTimer>
+#include <QTreeWidget>
+
+#include <algorithm>
 
 namespace eMule {
+
+namespace {
+
+constexpr int kAbsentRole = Qt::UserRole + 100;
+
+/// A "Label: value" row's label; the value changes with every refresh. Chinese and
+/// Japanese texts may use the full-width colon.
+QString rowLabel(const QTreeWidgetItem* item)
+{
+    const QString text = item->text(0);
+    const auto colon = std::ranges::find_if(text, [](QChar c) { return c == u':' || c == u'\uFF1A'; });
+    return text.left(colon - text.begin()).trimmed();
+}
+
+QString labelPath(const QTreeWidgetItem* item, const QString& parentPath)
+{
+    return parentPath + u'/' + rowLabel(item);
+}
+
+void saveExpansion(const QTreeWidgetItem* parent, const QString& parentPath, QSet<QString>& out)
+{
+    for (int i = 0; i < parent->childCount(); ++i) {
+        const QTreeWidgetItem* item = parent->child(i);
+        const QString path = labelPath(item, parentPath);
+        if (item->isExpanded())
+            out.insert(path);
+        saveExpansion(item, path, out);
+    }
+}
+
+void restoreExpansion(QTreeWidgetItem* parent, const QString& parentPath, const QSet<QString>& expanded)
+{
+    for (int i = 0; i < parent->childCount(); ++i) {
+        QTreeWidgetItem* item = parent->child(i);
+        const QString path = labelPath(item, parentPath);
+        if (const bool on = expanded.contains(path); on != item->isExpanded())
+            item->setExpanded(on);
+        restoreExpansion(item, path, expanded);
+    }
+}
+
+} // namespace
 
 bool TextFilter::accepts(const QAbstractItemModel& model, int row, const QModelIndex& parent) const
 {
     return tokens.isEmpty() || FilterEdit::matches(tokens, model.index(row, column, parent).data().toString());
+}
+
+TreeTextFilter::TreeTextFilter(QTreeWidget* tree)
+    : QObject(tree)
+    , m_tree(tree)
+{
+    connect(tree->model(), &QAbstractItemModel::rowsInserted, this, &TreeTextFilter::schedule);
+    connect(tree->model(), &QAbstractItemModel::dataChanged, this, &TreeTextFilter::schedule);
+}
+
+void TreeTextFilter::set(const QStringList& tokens, int column)
+{
+    if (tokens == m_filter.tokens && column == m_filter.column)
+        return;
+    m_filter = {tokens, column};
+    apply();
+}
+
+void TreeTextFilter::schedule()
+{
+    if (m_queued || !m_filter.active())
+        return;
+    m_queued = true;   // a refresh writes many cells: one pass, before the repaint
+    QMetaObject::invokeMethod(this, [this] {
+        m_queued = false;
+        apply();
+    }, Qt::QueuedConnection);
+}
+
+void TreeTextFilter::apply()
+{
+    const QAbstractItemModel& model = *m_tree->model();
+    for (int row = 0; row < model.rowCount(); ++row) {
+        const bool hide = !m_filter.accepts(model, row, {});
+        if (hide)
+            m_tree->selectionModel()->select(model.index(row, 0),
+                                             QItemSelectionModel::Deselect | QItemSelectionModel::Rows);
+        if (hide != m_tree->isRowHidden(row, {}))
+            m_tree->setRowHidden(row, {}, hide);
+    }
+}
+
+void TreeBranchFilter::setRowAbsent(QTreeWidgetItem* item, bool absent)
+{
+    item->setData(0, kAbsentRole, absent);   // a change schedules a pass
+    if (absent || !m_filter.active())
+        item->setHidden(absent);
+}
+
+bool TreeBranchFilter::isRowAbsent(const QTreeWidgetItem* item)
+{
+    return item->data(0, kAbsentRole).toBool();
+}
+
+void TreeBranchFilter::apply()
+{
+    QTreeWidgetItem* root = m_tree->invisibleRootItem();
+    const bool newFilter = m_filter.tokens != m_applied;
+    if (newFilter) {
+        if (m_applied.isEmpty())
+            saveExpansion(root, {}, m_expanded);
+        m_applied = m_filter.tokens;
+        m_opensBranches = true;
+        restoreExpansion(root, {}, m_expanded);   // drop what the last words opened
+    }
+    for (int i = 0; i < root->childCount(); ++i)
+        applyTo(root->child(i), {}, newFilter);
+    if (!m_filter.active()) {
+        m_expanded.clear();
+        m_opensBranches = false;
+    }
+}
+
+TreeBranchFilter::Found TreeBranchFilter::applyTo(QTreeWidgetItem* item, const QString& parentPath,
+                                                  bool newFilter)
+{
+    const QString label = rowLabel(item);
+    const QString path = parentPath + u' ' + label;   // a word has no space: never spans two rows
+    Found below;
+    for (int i = 0; i < item->childCount(); ++i) {
+        const Found child = applyTo(item->child(i), path, newFilter);
+        below.shown |= child.shown;
+        below.hit |= child.hit;
+    }
+
+    const bool matches = FilterEdit::matches(m_filter.tokens, path);
+    const bool shown = !isRowAbsent(item) && (matches || below.shown);
+    const bool wasHidden = item->isHidden();
+    if (shown == wasHidden)
+        item->setHidden(!shown);
+    if (!shown && item == m_tree->currentItem())
+        m_tree->selectionModel()->clear();
+    // Later passes leave open branches to the user, who may have closed one
+    if (shown && below.hit && (newFilter || wasHidden))
+        item->setExpanded(true);
+
+    const bool ownHit = matches && std::ranges::any_of(m_filter.tokens, [&label](const QString& token) {
+        return !token.startsWith(u'-') && label.contains(token, Qt::CaseInsensitive);
+    });
+    return {shown, shown && (below.hit || ownHit)};
 }
 
 FilterEdit::FilterEdit(QWidget* parent)
@@ -55,6 +200,14 @@ void FilterEdit::setHeader(QHeaderView* header)
     if (m_header && (m_column >= m_header->count() || m_header->isSectionHidden(m_column)))
         m_column = 0;
     updateHint();
+}
+
+void FilterEdit::setHeader(QHeaderView* header, int column)
+{
+    m_column = column;
+    setHeader(header);
+    m_timer->stop();
+    evaluate();
 }
 
 QStringList FilterEdit::tokens(const QString& text)

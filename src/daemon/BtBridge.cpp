@@ -37,6 +37,7 @@
 #include <climits>
 #include <map>
 #include <optional>
+#include <utility>
 
 
 #ifdef EMULE_HAVE_BITTORRENT
@@ -120,6 +121,7 @@ QString trackerCountry(const QString& url)
 }
 #endif
 I2pRouter* s_router = nullptr;
+bool s_connected = true;   // setConnected()
 
 IpcMessage unavailable(const IpcMessage& msg)
 {
@@ -270,14 +272,16 @@ bt::BtLimitMode limitModeOf(qint64 v)
 bt::BtTorrentOptions optionsFromCbor(const QCborMap& m)
 {
     bt::BtTorrentOptions o;
-    // Never above the global limits (0 = none): the IPC and REST paths both end here
+    // Never above the global limits (0 = none), if they hold BitTorrent: the IPC and REST
+    // paths both end here
+    const bool limited = thePrefs.globalLimitBt();
     const auto perTorrent = [&m](const QString& key, uint32 globalKb) {
         const qint64 kb = std::max<qint64>(0, m.value(key).toInteger());
         return static_cast<int>(globalKb > 0 && kb > globalKb ? qint64(globalKb)
                                                               : std::min<qint64>(kb, INT_MAX / 1024));
     };
-    o.downloadLimitKb = perTorrent(QStringLiteral("downloadLimitKb"), thePrefs.maxDownload());
-    o.uploadLimitKb = perTorrent(QStringLiteral("uploadLimitKb"), thePrefs.maxUpload());
+    o.downloadLimitKb = perTorrent(QStringLiteral("downloadLimitKb"), limited ? thePrefs.maxDownload() : 0);
+    o.uploadLimitKb = perTorrent(QStringLiteral("uploadLimitKb"), limited ? thePrefs.maxUpload() : 0);
     o.maxPeers = static_cast<int>(std::max<qint64>(0, m.value(QStringLiteral("maxPeers")).toInteger()));
     o.maxUploads = static_cast<int>(std::clamp<qint64>(m.value(QStringLiteral("maxUploads")).toInteger(), 0, 65535));
     o.ratioMode = limitModeOf(m.value(QStringLiteral("ratioMode")).toInteger());
@@ -680,6 +684,7 @@ std::optional<SingleTransfer::Job> transferJob([[maybe_unused]] const QString& i
     j.path = t->name.isEmpty() ? t->savePath : QDir(t->savePath).filePath(t->name);
     j.addedOn = t->addedAt;
     j.error = t->error;
+    j.link = t->hashV1;
     if (t->state == bt::BtState::Error)
         j.state = S::Error;
     else if (isComplete(*t))
@@ -763,14 +768,18 @@ bool running()
 #endif
 }
 
-QString moveTo(const QString& id, const QString& dir)
+QString moveTo([[maybe_unused]] const QString& id, [[maybe_unused]] const QString& dir)
 {
+#ifdef EMULE_HAVE_BITTORRENT
     if (!s_session)
         return QStringLiteral("BitTorrent is off");
     const QString target = QDir::cleanPath(QDir::fromNativeSeparators(dir));
     if (target.isEmpty() || QDir::isRelativePath(target))
         return QStringLiteral("not an absolute folder");
     return s_session->moveStorage(id, target) ? QString() : QStringLiteral("no such torrent or folder");
+#else
+    return QStringLiteral("BitTorrent is off");
+#endif
 }
 
 void fileDeleted([[maybe_unused]] const QString& path)
@@ -891,6 +900,11 @@ QCborArray listenSockets()
             out.append(PortTestApi::listener(QHostAddress(e.address), e.port, e.tcp));
 #endif
     return out;
+}
+
+bool setConnected(bool on)
+{
+    return std::exchange(s_connected, on) != on;
 }
 
 bool isBtRequest(IpcMsgType type)
@@ -1108,6 +1122,7 @@ QCborMap statusToCbor()
     out.insert(QStringLiteral("externalIPv6"), s.externalIPv6);
 #endif
     out.insert(QStringLiteral("enabled"), thePrefs.btEnabled());
+    out.insert(QStringLiteral("connected"), s_connected);
     // I2P mode (Preferences::kBtI2p*) and the bundled router's own settings
     out.insert(QStringLiteral("i2pMode"), thePrefs.btI2pMode());
     out.insert(QStringLiteral("i2pRouterPort"), thePrefs.btI2pRouterPort());
@@ -1242,7 +1257,8 @@ bt::BtSettings settingsFromPrefs()
     s.stateDir = thePrefs.btStateDir();
     s.maxDownloadKb = thePrefs.btMaxDownloadKb();
     s.maxUploadKb = thePrefs.btMaxUploadKb();
-    s.dht = thePrefs.btDht();
+    s.dht = thePrefs.btDht() && s_connected;
+    s.holdTrackers = !s_connected;
     s.dhtNodesMaxAgeDays = thePrefs.btDhtNodesMaxAgeDays();
     s.lsd = thePrefs.btLsd();
     s.lsdWhenBound = thePrefs.btLsdWhenBound();

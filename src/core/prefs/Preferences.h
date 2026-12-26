@@ -285,6 +285,7 @@ struct Ed3kHosterPrefs {
     int reportRecheckHours = 6;    ///< YAML only: 3 peers' dead-link reports check it at once, at most this often; 0: never
     int accountCheckHours = 3;     ///< YAML only: logins (traffic left) of hosters with active downloads checked again; 0: never
     int maxItems = 50000;          ///< YAML only: hoster items (one per link, finished ones too) at most; more links are refused
+    int maxSharedLinkFiles = 20000; ///< YAML only: finished files whose hoster links are handed out at most; the rest wait for room. Next node start
     QString sharedPluginDir;       ///< YAML only: resolver plugins, updates, Java once for several instances; empty: per instance
     bool autoUpdate = true;        ///< ed3kHosterAutoUpdate: fetch newer resolver.zip from the update manifest
     int autoUpdateHours = 24;      ///< YAML only: manifest check interval
@@ -548,6 +549,15 @@ public:
     [[nodiscard]] uint32 altSpeedDown() const;
     void setAltSpeedDown(uint32 kb);
 
+    /// Whether maxUpload() / maxDownload() hold this network too (eD2K + ed3k always).
+    /// Off: only its own limits (usenetMaxDownloadKb, btMax*Kb, the hoster ones) do.
+    [[nodiscard]] bool globalLimitUsenet() const;
+    void setGlobalLimitUsenet(bool on);
+    [[nodiscard]] bool globalLimitBt() const;
+    void setGlobalLimitBt(bool on);
+    [[nodiscard]] bool globalLimitHoster() const;
+    void setGlobalLimitHoster(bool on);
+
     /// Limits a running schedule puts over the stored ones (MFC CScheduler).
     /// Getters such as maxUpload() return the scheduled value while one is set;
     /// setters, save() and toIpcMap() use the stored value, so a schedule never
@@ -558,7 +568,7 @@ public:
         std::optional<uint16> maxConnections;
         std::optional<uint16> maxSourcesPerFile;
         std::optional<uint16> maxConsPerFive;
-        std::optional<uint32> usenetMaxDownloadKb;   // KB/s, 0 = no cap; no stored twin
+        std::optional<uint32> usenetMaxDownloadKb;   // KB/s, 0 = no cap
         std::optional<uint32> btMaxDownloadKb;
         std::optional<uint32> btMaxUploadKb;
     };
@@ -568,10 +578,6 @@ public:
     /// Stored limits, without the scheduler layer
     [[nodiscard]] uint32 configuredMaxUpload() const;
     [[nodiscard]] uint32 configuredMaxDownload() const;
-    /// Holds the stored limit pair to MFC's UL:DL ratio (SpeedRules.h): a moved download
-    /// raises the upload (CheckDown), then the download is capped by it (CheckUp).
-    /// @return true when a limit was changed
-    bool enforceSpeedRatio(bool downloadMoved);
     [[nodiscard]] uint16 configuredMaxConnections() const;
     [[nodiscard]] uint16 configuredMaxSourcesPerFile() const;
     [[nodiscard]] uint16 configuredMaxConsPerFive() const;
@@ -1464,6 +1470,12 @@ public:
     [[nodiscard]] int usenetDownloadSharePercent() const;
     void setUsenetDownloadSharePercent(int val);
 
+    /// Usenet's own cap on top of its share, KB/s, 0 = unlimited. The getter includes a
+    /// running schedule; configured*() doesn't.
+    [[nodiscard]] uint32 usenetMaxDownloadKb() const;
+    void setUsenetMaxDownloadKb(uint32 val);
+    [[nodiscard]] uint32 configuredUsenetMaxDownloadKb() const;
+
     // -- Usenet post-processing ----------------------------------------------
     //
     // All four default on. They gate the pipeline that runs once a release has
@@ -2010,6 +2022,17 @@ public:
     /// Default on (ed3k.roomHistoryStore).
     [[nodiscard]] bool ed3kRoomHistoryStore() const;
     void setEd3kRoomHistoryStore(bool val);
+    /// This node serves as a room gateway (gateway.md): holds chat rooms for phones that keep
+    /// their member keys. Default off; live, no node restart (ed3k.roomGateway).
+    [[nodiscard]] bool ed3kRoomGateway() const;
+    void setEd3kRoomGateway(bool val);
+    /// Zero bits of the Argon2id puzzle a new account solves once at this gateway (gateway.md
+    /// §1.1), against spam accounts; +1 doubles the work. 0 = none. Default 10: about 30 s on
+    /// a fast computer. Live (ed3k.roomGatewayPuzzleBits).
+    [[nodiscard]] int ed3kRoomGatewayPuzzleBits() const;
+    void setEd3kRoomGatewayPuzzleBits(int val);
+    static constexpr int kDefaultEd3kGatewayPuzzleBits = 10;
+    static constexpr int kMaxEd3kGatewayPuzzleBits = 16;
     /// Posts kept per room, in memory and on disk. Default 5000 (ed3k.roomHistoryMax).
     [[nodiscard]] int ed3kRoomHistoryMax() const;
     void setEd3kRoomHistoryMax(int val);
@@ -2118,6 +2141,11 @@ public:
     /// the anonymous key while on; files keep their key. Default off; live. IPC/REST `ed3kHide`.
     [[nodiscard]] bool ed3kHide() const;
     void setEd3kHide(bool val);
+    /// Hiding off this many days (plus 0 to 7 random ones per file): shared files of the
+    /// anonymous key go to the node key. 0 = never. YAML `ed3k.hideFallbackDays` only, no GUI.
+    /// Default 14.
+    [[nodiscard]] int ed3kHideFallbackDays() const;
+    void setEd3kHideFallbackDays(int val);
     /// HTTP sources (ws=/wh=) of anonymous downloads through the report proxy alone, never
     /// direct (hops.md §1); without that proxy they are not used. Default off; live. `ed3kAnonHttp`.
     [[nodiscard]] bool ed3kAnonHttp() const;
@@ -2851,6 +2879,10 @@ public:
     /// Session download/upload totals of all networks in the status bar (#223)
     [[nodiscard]] bool showStatusBarSessionTotals() const;
     void setShowStatusBarSessionTotals(bool val);
+
+    /// YAML only (display.statusMessageSecs): the status bar's left message is removed after
+    /// this many seconds, its room goes to the other panes; 0 = stays
+    [[nodiscard]] int statusMessageSecs() const;
 
     [[nodiscard]] bool showCatTabInfos() const;
     void setShowCatTabInfos(bool val);

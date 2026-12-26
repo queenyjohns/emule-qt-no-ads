@@ -54,6 +54,10 @@ Downloads from links at file hosters, verified under ed3k roots. Spec:
   `<temp>/<key>.hoster.part.met` (JSON: `format` `ed3k-hoster-met`, `v` 1, url, host, name,
   size, added, root, state, reason, mirrors, mirrorNo, pkgName, `have` runs, links). key = 16
   random hex, fixed for the item's life. No item id, no absolute path, no account data.
+- Disk work has one thread per drive (`UploadDiskIOThread::driveOf`, the mount table): block writes
+  (`BlockFileWriter`), ed3k upload and feed reads (`Ed3kDriveReads`, uploads first), whole-file checks
+  (`HashReads::drivePool`). A stuck cloud mount holds up only its own files. State files (`.met`, `.hash`):
+  8 threads per drive, small and latency bound on a mount.
 - New items go to the temp dir on the disk of their dest folder (completion = rename), else the
   first; "Move to" uses the temp dir on the chosen folder's disk if there is one. Every temp dir is scanned for `*.hoster.part.met` at
   `setConfig` and `start()`. Copying both files into a temp dir of another node carries the
@@ -95,6 +99,24 @@ after 30 min. Options › Accounts checks logins older than 1 h while it is show
 there fills the same cache.
 In memory only. A login that failed to check counts as an account (1), one found not valid as none.
 
+**Premium ran out** (`Ed3kHosterCatalog::noteAccount`, as JDownloader's `checkAccountUpOrDowngrade` and
+`BannerRotation.notify`): a check that finds a login free or expired after one that found it premium
+logs a warning to the status bar, always, and stores `expiredAt` in `sites.json` until the login is
+premium again. A refused login or a check without an answer says nothing. A login past its date is
+checked also without active downloads. The GUI gets `expiredAt` with the check's push and the status
+(so also when it connects later) and asks *Renew your X premium account* (Yes opens
+`HosterPanel::renewUrl`, the hoster's root for now, affiliate links go there), at most once in 30 days
+per hoster, not when another login there is still premium. Options › ed3k › Hoster, Accounts: *Ask to
+renew expired premium accounts*, `uistate.yml` `hosterRenewAsk`, **default on**. JDownloader's second
+window, a day before the end, is not built.
+
+**Full link table**: the ed3k core holds 4096 links; every unfinished item keeps one. When it is full,
+the item waiting longest for another hoster's quota lets go of its link (it keeps its wait), else the
+new one waits as Busy and tries again after 1-4 min. Was: Failed for good with "busy (-16)"; those go
+on at the next start.
+Its table of files with links handed out (`maxSharedLinkFiles`, linkShare) is apart: when full, further finished
+items keep their links back and one a minute is tried until there is room; logged once, not per item.
+
 **Traffic total**: JD's `getTrafficMax()` is `max(left, set max)`, so a plugin that finds no total
 (e.g. an API with only `traffic_left`, or a page layout the plugin predates) reports max = left
 ("38 of 38 GB"). Each valid check notes its traffic left in `Ed3kHosterCatalog::trafficPeak`
@@ -126,8 +148,12 @@ children, and one folder under incoming (`<incoming>/<package>/`) their files mo
 - A web search row's Download (`MetaResultActions`, `WebLinksDialog`): always a package named
   after the row, even with one file.
 - Add links dialog: the optional *Package Name* field. Empty: plain items, as before.
-- A folder link's files (`PushHosterLinks`): a new package named after the folder. A folder
-  item inside a package asks: add to that package, or a new package. Packages never nest.
+- A folder link's files (`Ed3kHosterJoin::replaceFolder`): they take the folder item's place, no
+  dialog, as in JD. In a package: that one. Else the packages JD's crawler names, else one named after
+  the folder. Priority, "Find links on ed3k", passwords, kept entries, *Download to* and paused are the
+  folder item's; its mirrors are dropped (another link of the folder is no mirror of one file). Folders
+  in folders open too (5 levels). The row stays (`Reason::Folder`, *Folder: n links*) only when the list
+  is full or no link is usable; *Retry* expands it again, also rows of older versions.
 
 `AddHosterLinks` field 2 `package` (name) makes a new package; field 3 `packageId` joins an
 existing one and wins. The same name twice is two packages that share a folder. Items carry
@@ -279,7 +305,7 @@ memory; packmule checks it again (`linkExpanded`, `linkSetPublish`).
 - Subfolders: the resolver's `dir` (levels below the folder) where JD tells them, else the name alone (§4.2).
   Downloads still land flat in the package folder.
 - Not published: links that may carry a login (`linkLooksPrivate`), media with qualities to choose.
-- Not tracked: folder links a download finds with the Link Grabber off (`linksExpanded`).
+- Not tracked: folder links a download finds (`replaceFolder`).
 
 ## Links known in ed3k
 
@@ -338,7 +364,8 @@ gets two tabs as the Kad window: **Downloads | Link Grabber (n)** (no tab bar wh
 | Source | Grabber on | + grabAll |
 |---|---|---|
 | clipboard | list | list |
-| folder link found by a download (`linksExpanded`) | list (package: the folder item's name) | list |
+| folder link found by a download (`replaceFolder`) | its links replace it in Downloads | same |
+| folder link in the list uncrawled (Click'n'Load; `LinkCheck::folder`) | crawled, its links replace it in its package | same |
 | Click'n'Load, Open DLC / drop / desktop | dialog | list (`container.grabbed`, GUI shows the tab; CNL raises the window) |
 | container dropped onto the Link Grabber tab | list (`grab` field 2, no dialog) | list |
 | Add Links..., Ctrl+V, Paste links | add at once | list (the grabber's Add Links dialog) |
@@ -399,8 +426,8 @@ dropped them, the folder dialog added nothing.
 - Core default = HD (`hdVariant`, Ed3kResolver.h): best video ≤ 1080 lines (first of a height: JD
   lists the better codec first), else the smallest above; no video (audio, image): JD's pick.
   `Ed3kJdResolver::parseEvent` sets `url`/`name` to it, so every consumer gets HD.
-- Added directly (Link Grabber off): a folder expand with any variant link adds every link at once,
-  HD, no dialog (`addMediaLinks` in Ed3kHosterBridge, queued out of the join's event); package: the
+- Added directly to the downloads: `replaceFolder` adds every link at once,
+  HD, no dialog (as any folder link); package: the
   folder item's, else JD's title.
 - Link Grabber: links keep `variants`/`variant` (saved in linkgrabber.json); column *Quality*,
   double-click or context menu *Quality* picks one; IPC `SetGrabberLinkVariant` (1226, [linkIds,
@@ -420,6 +447,20 @@ dropped them, the folder dialog added nothing.
   folders kept, taken names get ` (n)`) under the `.usenetpart` suffix the share scan skips.
   `Unpacking` (arg %), then `Unpacked` (arg = folder; *Open folder* opens it), `UnpackFailed`
   (headless set, broken archive) or `UnpackPassword`; *Retry* runs a failed one again.
+  Sets of one package are independent: each goes as soon as its own parts are there.
+- Temp dirs still scanned: a `.met` listed, unread and in no index (`pending.json`) may be a volume
+  of any set. On a local or external disk: all sets wait (read soon). On a network/cloud mount
+  (`onNetworkVolume`): only archives on such a mount wait; a set elsewhere without a gap in its
+  numbers goes on, and a failure then counts only when tried again after the scan.
+- `pending.json` `unlisted` {key: since ms}: known `.met` files a listing lacked (a cloud mount lists
+  only a part at times) stay in the index 30 days; no package waits for them meanwhile.
+- A volume marked failed becomes `Unpacked` only when proven part of an extracted set: same package,
+  folder and set key, no other set named by its link's ed3k record, and either the unpack read it or
+  (once per start, `confirmFailed`) every entry of the archive's listing is in the folder with its size.
+- Menu *Extract* (`HosterAction [[id], "extract", overwrite]`, `extract()`): now, also with `extract`
+  off (the archive stays where it is) or during a scan. Enabled for a complete package, for a complete
+  set of a package with several, for a complete one-part archive without a package. Extracted before:
+  asks, then replaces files of the same name.
 - Passwords: the empty one, then the package's (`Item::passwords` of the set's items, typed ones
   first, then a container's). None opens it → `UnpackPassword`; the GUI asks at once (*Set
   Password…*, one dialog per package, else per folder; rows loaded that way are not asked, the
@@ -489,6 +530,10 @@ account), `linkAddRootless`, `linkAsk(CHECK)`, answered in `onResolve` with the 
 wait, no plugin or 60 s without an answer = unknown. Puzzles are skipped. At most `checkMaxParallel` (30) at once and
 `checkMaxPerHost` (5) at one hoster, its domains counted as one; a link that waits for a slot or a
 busy hoster over 2 min is unknown.
+
+The resolver runs 2 checks per plugin at once (`CheckGate`). Links the user added, retried or checks
+here go first (`checkFirst`, `"first":true` in the `check` request), also in the core's own queue;
+rechecks and items picked up after a start, maybe hundreds, wait behind them.
 
 - The result and the core's link are kept 30 min: Download soon after starts from the link the
   core already judged. A dead one is refused at once (*Gone*, then the next mirror), no second check.
@@ -587,6 +632,7 @@ A stream that breaks goes on from where it stood instead of starting over:
 | `reportRecheckHours` | — (YAML only) | 6 | 0-8760: 3 dead-link reports check a published link at once, at most this often; 0 = reports never check |
 | `accountCheckHours` | — (YAML only) | 3 | 0-8760: logins of hosters with active downloads (and multi-hosters taking them) checked again for traffic left; 0 = only on start and when changed |
 | `maxItems` | — (YAML only) | 50000 | 1000-1000000: hoster items at most (one per link, finished ones too); links past it are refused with an error line in the Hoster log, `.met` files past it are not loaded |
+| `maxSharedLinkFiles` | — (YAML only) | 20000 | 1000-1000000: finished files whose links are handed out (`linkShare`) at most, further ones wait for room; read when the ed3k node starts |
 | `hashSaveDelay` | — (YAML only) | 60 | 0-86400 s: a rootless download's hash state is saved to `<part>.hash` once its bytes are this old (a power loss can drop bytes written just now), at a normal stop at once; a restart goes on from it instead of hashing the part file again; 0 = never saved |
 | `autoUpdate` | `ed3kHosterAutoUpdate` | on | fetch newer resolver plugins (see "Plugin updates"); Options › ed3k › Hoster, Java runtime group |
 | `autoUpdateHours` | — (YAML only) | 24 | 1-8760: manifest check interval |

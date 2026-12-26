@@ -57,7 +57,12 @@ enum class IpcMsgType : int {
     CancelDownload       = 114,  ///< [hash: string]
     SetDownloadPriority  = 115,  ///< [hash, priority, isAuto]
     ClearCompleted       = 116,  ///< [hashes?: array] — remove completed downloads (all, or just these)
-    GetDownloadSources   = 117,  ///< [hash: string] — source clients for one download
+    /// [key: string, info?: bool] — source clients for one download. key: MD4, ed3k root or
+    /// "<torrent|usenet|hoster>|<id>". info: also rows that are no source (`info`: "network",
+    /// "lookup", "dropped", see DownloadInsight.h)
+    GetDownloadSources   = 117,
+    /// [key as GetDownloadSources] → [ok, {name, reasons: [[SlowReason, n, of]], rows: [info rows]}]
+    GetDownloadInsight   = 125,
     RenameDownload       = 118,  ///< [hash: string, newName: string] — rename an unfinished download
     RenameFiles          = 119,  ///< [[hash, newName]...] → [[hash, ok, error]...] — Mass Rename
     /// → [ok, {uploading[], waiting[]}]: client maps; ed3k rows (network "ed3k") add root, queueRank,
@@ -135,12 +140,13 @@ enum class IpcMsgType : int {
                                 ///<   peer goes back to ChatState::None and a dial we
                                 ///<   started for it is cancelled. MFC does this from
                                 ///<   CChatSelector::EndSession (ChatSelector.cpp:464).
+    RenameFriend         = 176,  ///< [hash, name (empty: its own again), addr: string, port] — addr+port when hash empty
     /// {...StatsSnapshot, streamToken, streamHttps?, streamLocalHost?, maxDownloadKb,
     /// usenetLimitKb, ed2kBudgetKb}. streamToken is empty while the web server is not
     /// listening; the two stream* fields come only while it is (TLS, host for a local player).
     /// The last three are the live download split, effective caps in KB/s with
-    /// every sentinel resolved: 0 only when maxDownloadKb is 0 (unlimited), and a
-    /// cap below maxDownloadKb means the other engine is busy.
+    /// every sentinel resolved: 0 = unlimited (maxDownloadKb is 0 then too). A cap below
+    /// maxDownloadKb: another engine is busy, Usenet's own maximum, or eD2K's UL:DL ratio.
     GetStats             = 180,
     GetPreferences       = 190,
     SetPreferences       = 191,  ///< [key, value, ...]
@@ -1008,6 +1014,10 @@ enum class IpcMsgType : int {
     /// [ids: [string], category: int (0 = none)] -> [ok, changed: int]. Files stay where they
     /// are; the category's folder only decides where a new torrent is saved.
     SetTorrentCategory      = 827,
+    /// [on: bool] -> [ok] — toolbar Connect / Disconnect: off = no DHT and no tracker requests,
+    /// torrents and their peers go on. This run only; a user's eD2K, Kad or ed3k connect turns
+    /// it on again. GetBtStatus: `connected`.
+    SetBtConnected          = 828,
 
     // -- ed3k (1000-1049; more in 1100-1149) -----------------------------------------------------
     //
@@ -1035,7 +1045,8 @@ enum class IpcMsgType : int {
     ///           receiptsSigned, kibSigned, receiptsTaken, kibTaken, slotHints, lateBids,
     ///           pendingReceipts, pending (µ, not settled yet, estimate), coin (gas of a settlement:
     ///           0 not read, 1 too little, 2 enough), spent (µ signed, not settled), nextSettle
-    ///           (unix s, 0 none), settling, viaRelay, earnRate (µ/h),
+    ///           (unix s, 0 none), settling, viaRelay, earnRate (µ/h), cappedPeers (at the weekly
+    ///           limit of 10 GiB), weekEnd (unix s),
     ///           wrongChain: [endpoint], stakeRate (uint256 hex, "" unknown), stakeDelay (s),
     ///           claims: [{id, to, amount (uint256 hex), readyAt, state}]},
     ///   hoster: {..., loading?: {listed (-1: still listing), read, all: any package may get items, packages[]: else these ids}: unfinished items still read
@@ -1255,7 +1266,8 @@ enum class IpcMsgType : int {
     ReadStream              = 1231,
     /// [pair?] -> [ok, {fingerprint (IPC TLS cert, "AB:CD:.."), port, tunnel, nodeId, endpoints,
     /// relays ["<node hex>@ip:port"], udpPort, friendLink (ed3k:friend of the node), seeds (Kad
-    /// contacts, as relays), pairSecret (with pair: hex, 10 min, one use)}] —
+    /// contacts, as relays), lan ["ip:port"], with pair: pairSecret (hex, 10 min, one use),
+    /// pairLink (open ed3k:friend link, a credential: finds the core in Kad)}] —
     /// pairing code for a phone (Ed3kTunnelBridge, libs/qDonkey/docs/ed3k-tunnel.md)
     GetIpcIdentity          = 1232,
     /// [node id hex, name (empty: kept or "Phone N"), node key hex?] -> [ok] — a phone paired
@@ -1312,6 +1324,9 @@ enum class IpcMsgType : int {
     GetEd3kFolderFiles      = 1268,
     /// Ed3kOwnSetsBridge.cpp: [own set id] -> [ok, {name, data}] — the .ed3kset file to save
     GetEd3kOwnSetFile       = 1269,
+    /// [key, name (empty: none)] -> [ok] — an ed3k friend's name here (Ed3kFriendsBridge); a paired
+    /// phone's name in ipc.tunnelPeers follows
+    RenameEd3kFriend        = 1270,
 
     // -- hoster proxy store (proxy.md §10.1), daemon/Ed3kProxyBridge.cpp; (was: 1245-1249 free for it; now multi-author sets)
     /// [] -> [ok, {running, cap, used, seed (pref), rows: [{link (hex), size, name, host, have
@@ -1381,6 +1396,9 @@ enum class IpcMsgType : int {
     /// op "packagePriority": field 0 holds package ids. priority: -3..3 (JD's Priority), 0 default.
     /// ops "find" / "packageFind" the same way, value 1 on, -1 off, 0 follows: "Find links on ed3k"
     /// of these alone (item fields find, packageFind)
+    /// [[id], "extract", overwrite: bool] -> [ok, {done: sets queued, error: why the first other one was not}]:
+    /// extracts the archive sets of these items now; item fields archiveSet (key its parts share with those of
+    /// its package, empty: no archive), archivePart (one of several by its name)
     HosterAction            = 1102,
     /// [puzzle: int, text: string, skipHoster?: bool] -> [ok]; empty text skips the puzzle;
     /// skipHoster: also every later puzzle of that hoster, until a retry
@@ -1427,6 +1445,7 @@ enum class IpcMsgType : int {
     // {error: string (localized)}]. (1100-1109 were taken by the hoster links: 1140-1149.)
     /// [] -> [ok, {running, downloads: [download]}]
     /// [since: int] — only what changed, as GetDownloads, + running; removed: [root]
+    /// field 1 (bool): also the jobs of BitTorrent, Usenet and hosters outside single transfer mode
     GetEd3kDownloads        = 1140,
     /// [root, size, name, category, paused] -> [ok, {root}]
     AddEd3kDownload         = 1141,
@@ -1528,17 +1547,18 @@ enum class IpcMsgType : int {
     // -- hoster uploads (docs/hoster-upload.local.md §6.8), daemon/Ed3kHosterUploadBridge.cpp; builds
     // without EMULE_HAVE_HOSTER_UPLOAD answer [false, {error}]. Failure: [false, {error}]
     /// [] -> [ok, {enabled, auto, dayBytes, keep: [md4 hex], jobs: [{id, md4, root, name, size, mode
-    ///   ("plain"|"sealed"), partSize, hosts, copies, state, created, uploaded, error?, auto?, why?,
+    ///   ("plain"|"sealed"|"original": the file itself, to videoOnly hosts), partSize, hosts, copies, state, created, uploaded, error?, auto?, why?,
     ///   doneAt?, manifest?, published?, withdrawn?, running?: [{volume, host}], volumes: [{name, size,
     ///   root?, digest?, refused?, links: [{host, url, at, fileId?, checkedAt?, offline?}]}]}]}]
     GetHosterUploads        = 1260,
-    /// [md4 hex list, hosts ([] the prefs'), mode (-1 the prefs', 0 plain, 1 sealed)] -> [ok, {ids}]
+    /// [md4 hex list, hosts ([] the prefs'), mode (-1 the prefs', 0 plain, 1 sealed; videoOnly hosts always get
+    /// the file itself)] -> [ok, {ids}]
     StartHosterUpload       = 1261,
     /// [job id, action: pause|resume|retry|cancel|remove|deleteRemote] -> [ok]
     HosterUploadAction      = 1262,
     /// [md4 hex list, keep] -> [ok] — "Keep on hosters" marks (automatic uploads)
     SetHosterUploadKeep     = 1263,
-    /// [] -> [ok, {ready, missing (no lockerup at the core), keep: [md4 hex], hosts: [{host, domains, login (api|web|none), maxSize, apiKey (takes an upload key), chunked (can upload in chunks), account, chosen}]}]
+    /// [] -> [ok, {ready, missing (no lockerup at the core), keep: [md4 hex], hosts: [{host, domains, login (api|web|none), maxSize, apiKey (takes an upload key), chunked (can upload in chunks), videoOnly (takes no packed volumes), manualOnly (as videoOnly ones: not for automatic uploads), account, chosen}]}]
     GetHosterUploadHosts    = 1264,
 
     // -- ed3k filters + rooms polish (batch 13): Ed3kFiltersBridge / Ed3kRoomsBridge. Failure as
@@ -1717,7 +1737,7 @@ enum class IpcMsgType : int {
 
     // -- Responses (Core -> GUI) ---------------------------------------------
 
-    HandshakeOk          = 300,  ///< [version, motd, sessionToken, loading: bool, loadStage: string, pid, autoUpdate: bool, appVersion]
+    HandshakeOk          = 300,  ///< [version, motd, sessionToken, loading: bool, loadStage: string, pid, autoUpdate: bool, appVersion, updatesThisGui: bool]
     Result               = 301,  ///< [success, data]
     Error                = 302,  ///< [code, message]
     /// [last: bool, bytes] — either way: a piece of a message above MaxPayloadSize. The pieces
@@ -1754,8 +1774,8 @@ enum class IpcMsgType : int {
     /// The connection drops; wait for it to come back instead of launching one.
     PushCoreRestarting   = 441,
     /// [version, reopened: bool] — the core installs an update and restarts
-    /// (--autoupdate). reopened: a local GUI the updater starts again; it quits
-    /// without stopping the core. Others stay and reconnect.
+    /// (--autoupdate). reopened: a GUI of the core's own install, the updater starts it
+    /// again; it quits without stopping the core. Others stay and reconnect.
     PushCoreUpdating     = 442,
     /// [stage: string] — the core is stopping and on this step: begin, ed3k, usenet,
     /// bt, ed2k, files. The IPC server goes last, so the connection's end is the core's.
@@ -1898,7 +1918,7 @@ enum class IpcMsgType : int {
     PushEd3kStakeLookup    = 1078,
     /// [{configured, problem, balance (µ, -1 unknown), pending (µ earned, not settled), spent (µ
     ///   signed, not settled), pendingReceipts, coin, nextSettle (unix s, 0 none), settling,
-    ///   viaRelay, earnRate (µ/h), overdrawn, ledgerDown}] — the counters moved (at most 1/s);
+    ///   viaRelay, earnRate (µ/h), cappedPeers, weekEnd (unix s), overdrawn, ledgerDown}] — the counters moved (at most 1/s);
     ///   the same keys are in GetEd3kStatus "credit"
     PushEd3kCredits        = 1071,
     PushEd3kBootstrapAsk   = 1080,
@@ -1919,15 +1939,16 @@ enum class IpcMsgType : int {
     /// the answer is the response it shows; user: the login being checked. timeout 0: ended, close it
     PushHosterPuzzle       = 1152,
     /// [item: int, links: [{url, name, host, size, package, passwords, variants?, variant?}], container?: {token,
-    ///  fileName, code, text}] — a folder link: ask which to add (AddHosterLinks). Item 0 with
-    ///  container: an OpenHosterContainer result; no links: it failed, code says why ("limit":
+    ///  fileName, code, text}] — item is always 0 (a folder link's links replace it in the
+    ///  core, no push). container: an OpenHosterContainer result; no links: it failed, code says why ("limit":
     ///  the DLC service refuses for a while, "invalid", "password", "noPlugin", "bad": the
     ///  resolver is too old, "unavailable", "io", "failed"), text the plugin's words.
     ///  container.grabbed: the links went to the Link Grabber (count), no dialog;
     ///  container.grab: a GrabLinks ask result
     PushHosterLinks        = 1153,
     /// [host, user, {valid, premium, expires, trafficLeft, error}]; error "login": a browser login waits
-    /// ({login: URL, timeout: s}), "noLogin": no stored password
+    /// ({login: URL, timeout: s}), "noLogin": no stored password. expiredAt (s, also in Ed3kStatus
+    /// hoster.accounts): its premium ran out then and is not renewed yet
     PushHosterAccount      = 1154,
     /// [url, {status (Ed3kHosterJoin::LinkStatus: 1 online, 2 offline, 3 unknown), host, name,
     ///   size, account (0 none, 1 an account, 2 premium with traffic left), via (multi-hoster domain of a

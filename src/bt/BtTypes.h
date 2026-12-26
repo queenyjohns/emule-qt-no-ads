@@ -49,6 +49,8 @@ struct BtSettings {
     quint32 maxDownloadKb = 0;
     quint32 maxUploadKb = 0;
     bool dht = true;
+    /// no tracker is asked; the torrents and their peers stay as they are
+    bool holdTrackers = false;
     bool lsd = true;
     /// lsd also with bindAddresses set (LSD binds the wildcard regardless)
     bool lsdWhenBound = false;
@@ -74,6 +76,8 @@ struct BtSettings {
     int stopTrackerTimeoutSecs = 2;
     /// libtorrent's disk threads (aio_threads); 0 = its default. For tests.
     int diskThreads = 0;
+    /// resume data of changed torrents and running checks saved this often. For tests.
+    int resumeSaveSecs = 300;
     /// stop seeding at this ratio, percent; 0 = no limit
     int seedRatioPercent = 100;
     /// stop seeding after this long; 0 = no limit

@@ -3,7 +3,6 @@
 /// @brief Central preferences with YAML persistence — implementation.
 
 #include "prefs/Preferences.h"
-#include "prefs/SpeedRules.h"
 #include "net/SmtpClient.h"
 #include "utils/AtomicFile.h"
 #include "utils/OtherFunctions.h"
@@ -382,6 +381,10 @@ struct Preferences::Data {
     bool altSpeed = false;
     uint32 altSpeedUp = 10;
     uint32 altSpeedDown = 50;
+    // The global limits hold these networks too; off = only their own limits
+    bool globalLimitUsenet = true;
+    bool globalLimitBt = true;
+    bool globalLimitHoster = true;
 
     // Scheduler layer on top of the stored limits. Runtime only, never saved.
     ScheduledLimits scheduled;
@@ -839,6 +842,7 @@ struct Preferences::Data {
     bool showRatesInTitle = false;
     bool showStatusBarFreeSpace = false;   // #165, as qBittorrent: off
     bool showStatusBarSessionTotals = false;   // #223, session up/down beside free space
+    int statusMessageSecs = 600;    // YAML only: status bar message goes after this long; 0 = stays
     bool showCatTabInfos = false;
     bool autoRemoveFinishedDownloads = false;
     bool showTransToolbar = true;
@@ -928,6 +932,7 @@ struct Preferences::Data {
     QList<NewsServer> usenetServers;
     int usenetRetryIntervalSeconds = 60;
     int usenetDownloadSharePercent = 50;
+    uint32 usenetMaxDownloadKb = 0;    // 0 = unlimited
     bool usenetPar2Repair = true;
     bool usenetPar2RenameFiles = true;
     bool usenetUnpack = true;
@@ -1042,6 +1047,8 @@ struct Preferences::Data {
     int ed3kDeletedFileDays = 365;        // deleted volumes' ALIAS records kept out (alias.md §3)
     bool ed3kRoomHistoryStore = true;     // recent room posts kept on disk across restarts
     int ed3kRoomHistoryMax = 5000;        // posts kept per room (memory + disk)
+    bool ed3kRoomGateway = false;         // chat rooms held for phones (gateway.md)
+    int ed3kRoomGatewayPuzzleBits = Preferences::kDefaultEd3kGatewayPuzzleBits;   // new accounts; 0 = none
     int ed3kRoomMediaCacheMiB = 200;      // room media disk cache
     int ed3kRoomMediaPerHour = 60;        // media fetched by itself per room and hour
     bool ed3kJointDownloads = true;    // eD2K downloads from ed3k too (§14.4)
@@ -1067,6 +1074,7 @@ struct Preferences::Data {
     bool ed3kAutoIndexNode = false;    // dial eD2K servers' ST_ED3K index nodes
     bool ed3kForceOpen = false;        // operator: node reachable, no NAT tests (§9.2 first nodes)
     bool ed3kPlayFewRanges = true;     // a player waits: few block requests outstanding (§12.6), YAML only
+    int ed3kHideFallbackDays = 14;     // hiding off this long: shares go to the node key (0 = never), YAML only
     bool ed3kHide = false;             // hiding (hops.md §1): new searches, downloads, shares anonymous
     bool ed3kAnonHttp = false;         // HTTP sources of anonymous downloads through the report proxy
     int ed3kHops = 1;                  // 0 to 3, every use (0: deniable, hops.md §2.6)
@@ -1399,8 +1407,8 @@ uint32 Preferences::downloadSplitCapacity() const
 
 uint32 Preferences::maxDownload() const
 {
-    if (altSpeed())   // the ratio rule holds the turtle pair too
-        return SpeedRules::clampDownForUp(get(&Data::altSpeedUp), get(&Data::altSpeedDown));
+    if (altSpeed())
+        return get(&Data::altSpeedDown);
     return getScheduled(&Data::maxDownload, &ScheduledLimits::maxDownload);
 }
 
@@ -1410,6 +1418,12 @@ uint32 Preferences::altSpeedUp() const { return get(&Data::altSpeedUp); }
 void Preferences::setAltSpeedUp(uint32 kb) { set(&Data::altSpeedUp, kb); }
 uint32 Preferences::altSpeedDown() const { return get(&Data::altSpeedDown); }
 void Preferences::setAltSpeedDown(uint32 kb) { set(&Data::altSpeedDown, kb); }
+bool Preferences::globalLimitUsenet() const { return get(&Data::globalLimitUsenet); }
+void Preferences::setGlobalLimitUsenet(bool on) { set(&Data::globalLimitUsenet, on); }
+bool Preferences::globalLimitBt() const { return get(&Data::globalLimitBt); }
+void Preferences::setGlobalLimitBt(bool on) { set(&Data::globalLimitBt, on); }
+bool Preferences::globalLimitHoster() const { return get(&Data::globalLimitHoster); }
+void Preferences::setGlobalLimitHoster(bool on) { set(&Data::globalLimitHoster, on); }
 
 uint32 Preferences::configuredMaxDownload() const { return get(&Data::maxDownload); }
 
@@ -1424,21 +1438,6 @@ void Preferences::setScheduledLimits(const ScheduledLimits& limits)
 }
 
 void Preferences::setMaxDownload(uint32 val) { set(&Data::maxDownload, val); }
-
-bool Preferences::enforceSpeedRatio(bool downloadMoved)
-{
-    const uint32 up = configuredMaxUpload();
-    const uint32 down = configuredMaxDownload();
-    uint32 newUp = up;
-    if (downloadMoved)
-        newUp = SpeedRules::raiseUpForDown(up, down, maxGraphUploadRate());
-    const uint32 newDown = SpeedRules::clampDownForUp(newUp, down);
-    if (newUp == up && newDown == down)
-        return false;
-    setMaxUpload(newUp);
-    setMaxDownload(newDown);
-    return true;
-}
 
 uint32 Preferences::minUpload() const { return get(&Data::minUpload); }
 
@@ -2476,6 +2475,13 @@ void Preferences::setUsenetDownloadSharePercent(int val)
     set(&Data::usenetDownloadSharePercent, std::clamp(val, 1, 99));
 }
 
+uint32 Preferences::usenetMaxDownloadKb() const
+{
+    return getScheduled(&Data::usenetMaxDownloadKb, &ScheduledLimits::usenetMaxDownloadKb);
+}
+uint32 Preferences::configuredUsenetMaxDownloadKb() const { return get(&Data::usenetMaxDownloadKb); }
+void Preferences::setUsenetMaxDownloadKb(uint32 val) { set(&Data::usenetMaxDownloadKb, val); }
+
 bool Preferences::usenetPar2Repair() const
 {
     return get(&Data::usenetPar2Repair);
@@ -3229,6 +3235,13 @@ void Preferences::setEd3kShareUsenetPosts(bool val) { set(&Data::ed3kShareUsenet
 bool Preferences::ed3kArchiveContents() const { return get(&Data::ed3kArchiveContents); }
 bool Preferences::ed3kLanUnlimited() const { return get(&Data::ed3kLanUnlimited); }
 void Preferences::setEd3kLanUnlimited(bool val) { set(&Data::ed3kLanUnlimited, val); }
+bool Preferences::ed3kRoomGateway() const { return get(&Data::ed3kRoomGateway); }
+void Preferences::setEd3kRoomGateway(bool val) { set(&Data::ed3kRoomGateway, val); }
+int Preferences::ed3kRoomGatewayPuzzleBits() const { return get(&Data::ed3kRoomGatewayPuzzleBits); }
+void Preferences::setEd3kRoomGatewayPuzzleBits(int val)
+{
+    set(&Data::ed3kRoomGatewayPuzzleBits, std::clamp(val, 0, kMaxEd3kGatewayPuzzleBits));
+}
 void Preferences::setEd3kArchiveContents(bool val) { set(&Data::ed3kArchiveContents, val); }
 bool Preferences::ed3kAnonEd2k() const { return get(&Data::ed3kAnonEd2k); }
 void Preferences::setEd3kAnonEd2k(bool val) { set(&Data::ed3kAnonEd2k, val); }
@@ -3263,6 +3276,8 @@ bool Preferences::ed3kAutoIndexNode() const { return get(&Data::ed3kAutoIndexNod
 void Preferences::setEd3kAutoIndexNode(bool val) { set(&Data::ed3kAutoIndexNode, val); }
 bool Preferences::ed3kHide() const { return get(&Data::ed3kHide); }
 void Preferences::setEd3kHide(bool val) { set(&Data::ed3kHide, val); }
+int Preferences::ed3kHideFallbackDays() const { return get(&Data::ed3kHideFallbackDays); }
+void Preferences::setEd3kHideFallbackDays(int val) { set(&Data::ed3kHideFallbackDays, std::clamp(val, 0, 3650)); }
 bool Preferences::ed3kAnonHttp() const { return get(&Data::ed3kAnonHttp); }
 void Preferences::setEd3kAnonHttp(bool val) { set(&Data::ed3kAnonHttp, val); }
 int Preferences::ed3kHops() const { return get(&Data::ed3kHops); }
@@ -4922,6 +4937,8 @@ bool Preferences::showStatusBarSessionTotals() const { return get(&Data::showSta
 
 void Preferences::setShowStatusBarSessionTotals(bool val) { set(&Data::showStatusBarSessionTotals, val); }
 
+int Preferences::statusMessageSecs() const { return get(&Data::statusMessageSecs); }
+
 bool Preferences::showCatTabInfos() const { return get(&Data::showCatTabInfos); }
 
 void Preferences::setShowCatTabInfos(bool val) { set(&Data::showCatTabInfos, val); }
@@ -5149,7 +5166,10 @@ QCborMap Preferences::toIpcMap() const
     prefs.insert(QStringLiteral("altSpeed"), altSpeed());
     prefs.insert(QStringLiteral("altSpeedUp"), static_cast<qint64>(altSpeedUp()));
     prefs.insert(QStringLiteral("altSpeedDown"), static_cast<qint64>(altSpeedDown()));
-    // read-only: the pair in force (turtle, schedule and ratio rule applied)
+    prefs.insert(QStringLiteral("globalLimitUsenet"), globalLimitUsenet());
+    prefs.insert(QStringLiteral("globalLimitBt"), globalLimitBt());
+    prefs.insert(QStringLiteral("globalLimitHoster"), globalLimitHoster());
+    // read-only: the pair in force (turtle and schedule applied)
     prefs.insert(QStringLiteral("inForceUpload"), static_cast<qint64>(maxUpload()));
     prefs.insert(QStringLiteral("inForceDownload"), static_cast<qint64>(maxDownload()));
     prefs.insert(QStringLiteral("maxGraphDownloadRate"), static_cast<qint64>(maxGraphDownloadRate()));
@@ -5284,6 +5304,7 @@ QCborMap Preferences::toIpcMap() const
                  static_cast<qint64>(usenetRetryIntervalSeconds()));
     prefs.insert(QStringLiteral("usenetDownloadSharePercent"),
                  static_cast<qint64>(usenetDownloadSharePercent()));
+    prefs.insert(QStringLiteral("usenetMaxDownloadKb"), static_cast<qint64>(configuredUsenetMaxDownloadKb()));
     prefs.insert(QStringLiteral("usenetPar2Repair"), usenetPar2Repair());
     prefs.insert(QStringLiteral("usenetPar2RenameFiles"), usenetPar2RenameFiles());
     prefs.insert(QStringLiteral("usenetUnpack"), usenetUnpack());
@@ -5403,6 +5424,8 @@ QCborMap Preferences::toIpcMap() const
     prefs.insert(QStringLiteral("ed3kShareUsenetPosts"), ed3kShareUsenetPosts());
     prefs.insert(QStringLiteral("ed3kArchiveContents"), ed3kArchiveContents());
     prefs.insert(QStringLiteral("ed3kLanUnlimited"), ed3kLanUnlimited());
+    prefs.insert(QStringLiteral("ed3kRoomGateway"), ed3kRoomGateway());
+    prefs.insert(QStringLiteral("ed3kRoomGatewayPuzzleBits"), static_cast<qint64>(ed3kRoomGatewayPuzzleBits()));
     prefs.insert(QStringLiteral("ed3kOwnSetsWatch"), ed3kOwnSetsWatch());
     prefs.insert(QStringLiteral("ed3kAnonEd2k"), ed3kAnonEd2k());
     prefs.insert(QStringLiteral("ed3kAnonTorrent"), ed3kAnonTorrent());
@@ -5659,6 +5682,9 @@ void Preferences::updateFromCbor(const QCborMap& p)
     m_data->altSpeed         = p.value(QStringLiteral("altSpeed")).toBool();
     m_data->altSpeedUp       = static_cast<uint32>(p.value(QStringLiteral("altSpeedUp")).toInteger(m_data->altSpeedUp));
     m_data->altSpeedDown     = static_cast<uint32>(p.value(QStringLiteral("altSpeedDown")).toInteger(m_data->altSpeedDown));
+    m_data->globalLimitUsenet = p.value(QStringLiteral("globalLimitUsenet")).toBool(true);
+    m_data->globalLimitBt = p.value(QStringLiteral("globalLimitBt")).toBool(true);
+    m_data->globalLimitHoster = p.value(QStringLiteral("globalLimitHoster")).toBool(true);
     m_data->maxGraphDownloadRate = static_cast<uint32>(p.value(QStringLiteral("maxGraphDownloadRate")).toInteger());
     m_data->maxGraphUploadRate   = static_cast<uint32>(p.value(QStringLiteral("maxGraphUploadRate")).toInteger());
     m_data->maxConnections   = static_cast<uint16>(p.value(QStringLiteral("maxConnections")).toInteger());
@@ -5818,6 +5844,8 @@ void Preferences::updateFromCbor(const QCborMap& p)
     m_data->usenetSingleTransfer      = p.value(QStringLiteral("usenetSingleTransfer")).toBool(false);
     m_data->usenetRetryIntervalSeconds =
         int(p.value(QStringLiteral("usenetRetryIntervalSeconds")).toInteger(60));
+    m_data->usenetMaxDownloadKb = static_cast<uint32>(std::clamp<qint64>(
+        p.value(QStringLiteral("usenetMaxDownloadKb")).toInteger(), 0, std::numeric_limits<uint32>::max()));
     m_data->usenetMetaSelectedFileOnly =
         p.value(QStringLiteral("usenetMetaSelectedFileOnly")).toBool(true);
     m_data->usenetShareFiles          = p.value(QStringLiteral("usenetShareFiles")).toBool(true);
@@ -5918,6 +5946,9 @@ void Preferences::updateFromCbor(const QCborMap& p)
     m_data->chatRoomPrivateMessages = p.value(QStringLiteral("chatRoomPrivateMessages")).toBool(false);
     m_data->ed3kRoomHistoryMax = static_cast<int>(std::clamp<qint64>(
         p.value(QStringLiteral("ed3kRoomHistoryMax")).toInteger(5000), kMinEd3kRoomHistoryMax, kMaxEd3kRoomHistoryMax));
+    m_data->ed3kRoomGateway = p.value(QStringLiteral("ed3kRoomGateway")).toBool(false);
+    m_data->ed3kRoomGatewayPuzzleBits = static_cast<int>(std::clamp<qint64>(
+        p.value(QStringLiteral("ed3kRoomGatewayPuzzleBits")).toInteger(kDefaultEd3kGatewayPuzzleBits), 0, kMaxEd3kGatewayPuzzleBits));
     m_data->ed3kJointDownloads = p.value(QStringLiteral("ed3kJointDownloads")).toBool(true);
     m_data->ed3kCandidates = p.value(QStringLiteral("ed3kCandidates")).toBool(true);
     m_data->ed3kShareUsenetPosts = p.value(QStringLiteral("ed3kShareUsenetPosts")).toBool(true);
@@ -6555,6 +6586,9 @@ bool Preferences::load(const QString& filePath)
             m_data->altSpeed = b["altSpeed"].as<bool>(m_data->altSpeed);
             m_data->altSpeedUp = b["altSpeedUp"].as<uint32>(m_data->altSpeedUp);
             m_data->altSpeedDown = b["altSpeedDown"].as<uint32>(m_data->altSpeedDown);
+            m_data->globalLimitUsenet = b["globalLimitUsenet"].as<bool>(m_data->globalLimitUsenet);
+            m_data->globalLimitBt = b["globalLimitBt"].as<bool>(m_data->globalLimitBt);
+            m_data->globalLimitHoster = b["globalLimitHoster"].as<bool>(m_data->globalLimitHoster);
             m_data->minUpload = b["minUpload"].as<uint32>(m_data->minUpload);
             m_data->maxGraphUploadRate = b["maxGraphUploadRate"].as<uint32>(m_data->maxGraphUploadRate);
             m_data->uploadSlotTargetRate = b["uploadSlotTargetRate"].as<uint32>(m_data->uploadSlotTargetRate);
@@ -7113,6 +7147,7 @@ bool Preferences::load(const QString& filePath)
             m_data->showRatesInTitle = d["showRatesInTitle"].as<bool>(m_data->showRatesInTitle);
             m_data->showStatusBarFreeSpace = d["showStatusBarFreeSpace"].as<bool>(m_data->showStatusBarFreeSpace);
             m_data->showStatusBarSessionTotals = d["showStatusBarSessionTotals"].as<bool>(m_data->showStatusBarSessionTotals);
+            m_data->statusMessageSecs = std::clamp(d["statusMessageSecs"].as<int>(m_data->statusMessageSecs), 0, 86400);
             m_data->showCatTabInfos = d["showCatTabInfos"].as<bool>(m_data->showCatTabInfos);
             m_data->autoRemoveFinishedDownloads = d["autoRemoveFinishedDownloads"].as<bool>(m_data->autoRemoveFinishedDownloads);
             m_data->showTransToolbar = d["showTransToolbar"].as<bool>(m_data->showTransToolbar);
@@ -7292,6 +7327,9 @@ bool Preferences::load(const QString& filePath)
             m_data->usenetDownloadSharePercent = std::clamp(
                 un["downloadSharePercent"].as<int>(m_data->usenetDownloadSharePercent),
                 1, 99);
+            m_data->usenetMaxDownloadKb = static_cast<uint32>(std::clamp<long long>(
+                un["maxDownloadKb"].as<long long>(m_data->usenetMaxDownloadKb), 0,
+                std::numeric_limits<uint32>::max()));
             m_data->usenetHealthCheck = std::clamp(
                 un["healthCheck"].as<int>(m_data->usenetHealthCheck), 0, 2);
             m_data->usenetHealthMinPercent = std::clamp(
@@ -7611,6 +7649,9 @@ bool Preferences::load(const QString& filePath)
             m_data->ed3kShareUsenetPosts = e3["shareUsenetPosts"].as<bool>(m_data->ed3kShareUsenetPosts);
             m_data->ed3kArchiveContents = e3["archiveContents"].as<bool>(m_data->ed3kArchiveContents);
             m_data->ed3kLanUnlimited = e3["lanUnlimited"].as<bool>(m_data->ed3kLanUnlimited);
+            m_data->ed3kRoomGateway = e3["roomGateway"].as<bool>(m_data->ed3kRoomGateway);
+            m_data->ed3kRoomGatewayPuzzleBits = std::clamp(e3["roomGatewayPuzzleBits"].as<int>(m_data->ed3kRoomGatewayPuzzleBits),
+                                                           0, kMaxEd3kGatewayPuzzleBits);
             m_data->ed3kOwnSetsWatch = e3["ownSetsWatch"].as<bool>(m_data->ed3kOwnSetsWatch);
             m_data->ed3kAnonEd2k = e3["anonEd2k"].as<bool>(m_data->ed3kAnonEd2k);
             m_data->ed3kAnonTorrent = e3["anonTorrent"].as<bool>(m_data->ed3kAnonTorrent);
@@ -7636,6 +7677,7 @@ bool Preferences::load(const QString& filePath)
             m_data->ed3kPlayFewRanges = e3["playFewRanges"].as<bool>(m_data->ed3kPlayFewRanges);
             m_data->ed3kAutoIndexNode = e3["autoIndexNode"].as<bool>(m_data->ed3kAutoIndexNode);
             m_data->ed3kHide = e3["hide"].as<bool>(m_data->ed3kHide);
+            m_data->ed3kHideFallbackDays = std::clamp(e3["hideFallbackDays"].as<int>(m_data->ed3kHideFallbackDays), 0, 3650);
             m_data->ed3kAnonHttp = e3["anonHttp"].as<bool>(m_data->ed3kAnonHttp);
             m_data->ed3kHops = std::clamp(e3["hops"].as<int>(m_data->ed3kHops), 0, 3);
             m_data->ed3kHopShare = std::clamp(e3["hopShare"].as<int>(m_data->ed3kHopShare), 1, 100);
@@ -7746,6 +7788,7 @@ bool Preferences::load(const QString& filePath)
                 h.reportRecheckHours = std::clamp(ho["reportRecheckHours"].as<int>(h.reportRecheckHours), 0, 8760);
                 h.accountCheckHours = std::clamp(ho["accountCheckHours"].as<int>(h.accountCheckHours), 0, 8760);
                 h.maxItems = std::clamp(ho["maxItems"].as<int>(h.maxItems), 1000, 1000000);
+                h.maxSharedLinkFiles = std::clamp(ho["maxSharedLinkFiles"].as<int>(h.maxSharedLinkFiles), 1000, 1000000);
                 h.hashSaveDelay = std::clamp(ho["hashSaveDelay"].as<int>(h.hashSaveDelay), 0, 86400);
                 h.sharedPluginDir = QString::fromStdString(ho["sharedPluginDir"].as<std::string>(h.sharedPluginDir.toStdString())).trimmed();
                 h.autoUpdate = ho["autoUpdate"].as<bool>(h.autoUpdate);
@@ -8489,6 +8532,9 @@ QByteArray Preferences::encode(const QString& filePath) const
     out << YAML::Key << "altSpeed" << YAML::Value << m_data->altSpeed;
     out << YAML::Key << "altSpeedUp" << YAML::Value << m_data->altSpeedUp;
     out << YAML::Key << "altSpeedDown" << YAML::Value << m_data->altSpeedDown;
+    out << YAML::Key << "globalLimitUsenet" << YAML::Value << m_data->globalLimitUsenet;
+    out << YAML::Key << "globalLimitBt" << YAML::Value << m_data->globalLimitBt;
+    out << YAML::Key << "globalLimitHoster" << YAML::Value << m_data->globalLimitHoster;
     out << YAML::Key << "minUpload" << YAML::Value << m_data->minUpload;
     out << YAML::Key << "maxGraphUploadRate" << YAML::Value << m_data->maxGraphUploadRate;
     out << YAML::Key << "uploadSlotTargetRate" << YAML::Value << m_data->uploadSlotTargetRate;
@@ -8998,6 +9044,7 @@ QByteArray Preferences::encode(const QString& filePath) const
     out << YAML::Key << "showRatesInTitle" << YAML::Value << m_data->showRatesInTitle;
     out << YAML::Key << "showStatusBarFreeSpace" << YAML::Value << m_data->showStatusBarFreeSpace;
     out << YAML::Key << "showStatusBarSessionTotals" << YAML::Value << m_data->showStatusBarSessionTotals;
+    out << YAML::Key << "statusMessageSecs" << YAML::Value << m_data->statusMessageSecs;
     out << YAML::Key << "showCatTabInfos" << YAML::Value << m_data->showCatTabInfos;
     out << YAML::Key << "autoRemoveFinishedDownloads" << YAML::Value << m_data->autoRemoveFinishedDownloads;
     out << YAML::Key << "showTransToolbar" << YAML::Value << m_data->showTransToolbar;
@@ -9151,6 +9198,7 @@ QByteArray Preferences::encode(const QString& filePath) const
         << m_data->usenetRetryIntervalSeconds;
     out << YAML::Key << "downloadSharePercent" << YAML::Value
         << m_data->usenetDownloadSharePercent;
+    out << YAML::Key << "maxDownloadKb" << YAML::Value << m_data->usenetMaxDownloadKb;
     out << YAML::Key << "par2Repair" << YAML::Value << m_data->usenetPar2Repair;
     out << YAML::Key << "par2RenameFiles" << YAML::Value << m_data->usenetPar2RenameFiles;
     out << YAML::Key << "unpack" << YAML::Value << m_data->usenetUnpack;
@@ -9361,6 +9409,8 @@ QByteArray Preferences::encode(const QString& filePath) const
     out << YAML::Key << "shareUsenetPosts" << YAML::Value << m_data->ed3kShareUsenetPosts;
     out << YAML::Key << "archiveContents" << YAML::Value << m_data->ed3kArchiveContents;
     out << YAML::Key << "lanUnlimited" << YAML::Value << m_data->ed3kLanUnlimited;
+    out << YAML::Key << "roomGateway" << YAML::Value << m_data->ed3kRoomGateway;
+    out << YAML::Key << "roomGatewayPuzzleBits" << YAML::Value << m_data->ed3kRoomGatewayPuzzleBits;
     out << YAML::Key << "ownSetsWatch" << YAML::Value << m_data->ed3kOwnSetsWatch;
     out << YAML::Key << "anonEd2k" << YAML::Value << m_data->ed3kAnonEd2k;
     out << YAML::Key << "anonTorrent" << YAML::Value << m_data->ed3kAnonTorrent;
@@ -9374,6 +9424,7 @@ QByteArray Preferences::encode(const QString& filePath) const
     out << YAML::Key << "playFewRanges" << YAML::Value << m_data->ed3kPlayFewRanges;
     out << YAML::Key << "autoIndexNode" << YAML::Value << m_data->ed3kAutoIndexNode;
     out << YAML::Key << "hide" << YAML::Value << m_data->ed3kHide;
+    out << YAML::Key << "hideFallbackDays" << YAML::Value << m_data->ed3kHideFallbackDays;
     out << YAML::Key << "anonHttp" << YAML::Value << m_data->ed3kAnonHttp;
     out << YAML::Key << "hops" << YAML::Value << m_data->ed3kHops;
     out << YAML::Key << "hopShare" << YAML::Value << m_data->ed3kHopShare;
@@ -9488,6 +9539,7 @@ QByteArray Preferences::encode(const QString& filePath) const
         out << YAML::Key << "reportRecheckHours" << YAML::Value << h.reportRecheckHours;
         out << YAML::Key << "accountCheckHours" << YAML::Value << h.accountCheckHours;
         out << YAML::Key << "maxItems" << YAML::Value << h.maxItems;
+        out << YAML::Key << "maxSharedLinkFiles" << YAML::Value << h.maxSharedLinkFiles;
         out << YAML::Key << "hashSaveDelay" << YAML::Value << h.hashSaveDelay;
         out << YAML::Key << "sharedPluginDir" << YAML::Value << h.sharedPluginDir.toStdString();
         out << YAML::Key << "autoUpdate" << YAML::Value << h.autoUpdate;

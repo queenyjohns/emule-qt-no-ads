@@ -383,6 +383,7 @@ inline void insertDownloadSeed(QCborMap& m, const SearchFile& f)
     // a server result the server found on Kad or a web page (FT_META_NETWORK): Kad or web badge
     m.insert(QStringLiteral("kadOrigin"),           f.isKadOrigin());
     m.insert(QStringLiteral("webOrigin"),           f.isWebOrigin());
+    m.insert(QStringLiteral("origins"),             static_cast<int>(f.origins()));   // SearchFile::Origin bits
     m.insert(QStringLiteral("inDirectory"),         !f.directory().isEmpty());
     m.insert(QStringLiteral("fileType"),            f.fileType());
     m.insert(QStringLiteral("searchID"),            static_cast<qint64>(f.searchID()));
@@ -475,6 +476,8 @@ inline void insertDownloadSeed(QCborMap& m, const SearchFile& f)
         m.insert(QStringLiteral("metaFlags"),   static_cast<qint64>(meta.flags));
         // what FetchMetaFile/DownloadMetaResult need once the live search is gone
         m.insert(QStringLiteral("metaCatalogId"), meta.catalogId);
+        if (!meta.indexerResult.isEmpty())
+            m.insert(QStringLiteral("metaIndexerResult"), meta.indexerResult);
         QCborArray servers;
         for (const auto& s : f.servers())
             servers.append(QCborArray{static_cast<qint64>(s.ip), static_cast<qint64>(s.port)});

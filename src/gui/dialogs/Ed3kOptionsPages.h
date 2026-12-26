@@ -90,6 +90,7 @@ public:
     [[nodiscard]] QCheckBox* associateDlcCheck() const { return m_associateDlcCheck; }
     /// GUI-only, like associateDlcCheck(): OptionsDialog loads and saves it
     [[nodiscard]] QCheckBox* clickNLoadCheck() const { return m_clickNLoadCheck; }
+    [[nodiscard]] QCheckBox* hosterRenewCheck() const { return m_hosterRenewCheck; }
 
     /// The ed3k node switch (General): single transfer mode boxes follow it.
     [[nodiscard]] QCheckBox* nodeEnabledCheck() const { return m_enabledCheck; }
@@ -240,6 +241,8 @@ private:
     QTreeWidgetItem* m_forceOpenItem = nullptr;   ///< ed3kForceOpen
     QTreeWidgetItem* m_lanUnlimitedItem = nullptr;   ///< ed3kLanUnlimited
     QTreeWidgetItem* m_roomStoreItem = nullptr;   ///< ed3kRoomHistoryStore
+    QTreeWidgetItem* m_roomGatewayItem = nullptr;   ///< ed3kRoomGateway
+    QTreeWidgetItem* m_gatewayPuzzleItem = nullptr;   ///< ed3kRoomGatewayPuzzleBits
     QTreeWidgetItem* m_roomMaxItem = nullptr;     ///< ed3kRoomHistoryMax
     /// Kad publishing (hops.md §1): ed3kAnonEd2k/Torrent/Usenet/Hoster
     QTreeWidgetItem* m_anonEd2kItem = nullptr;
@@ -364,6 +367,7 @@ private:
     QCheckBox* m_hosterShareCheck = nullptr;            ///< ed3kHosterShareFiles
     QCheckBox* m_associateDlcCheck = nullptr;
     QCheckBox* m_clickNLoadCheck = nullptr;
+    QCheckBox* m_hosterRenewCheck = nullptr;   ///< GUI-only (uistate.yml), like the Desktop group
     QCheckBox* m_hosterClipboardCheck = nullptr;
     QCheckBox* m_linkGrabberCheck = nullptr;
     QCheckBox* m_grabAllCheck = nullptr;      ///< greyed out while the Link Grabber is off
