@@ -61,7 +61,8 @@ enum class IpcMsgType : int {
     /// "<torrent|usenet|hoster>|<id>". info: also rows that are no source (`info`: "network",
     /// "lookup", "dropped", see DownloadInsight.h)
     GetDownloadSources   = 117,
-    /// [key as GetDownloadSources] → [ok, {name, reasons: [[SlowReason, n, of]], rows: [info rows]}]
+    /// [key as GetDownloadSources] → [ok, {name, reasons: [[SlowReason, n, of]], rows: [info rows],
+    /// firewalled: FirewalledNet bits}]
     GetDownloadInsight   = 125,
     RenameDownload       = 118,  ///< [hash: string, newName: string] — rename an unfinished download
     RenameFiles          = 119,  ///< [[hash, newName]...] → [[hash, ok, error]...] — Mass Rename
@@ -115,6 +116,10 @@ enum class IpcMsgType : int {
     GetKnownTypes        = 156,  ///< [hashes: QCborArray of strings] → [types: QCborArray of ints, localFolders: QCborArray of strings]
     /// [afterHash?, limit?] -> {files: [row], more, total}. Rows in hash order behind
     /// afterHash; no fields = all rows in one reply (may not fit a frame for a large share).
+    /// With a third field ["", limit (<= 5000), {text, type, offset}] -> {files, matched, total}:
+    /// the files with all words of text in the name and of that type ("Video", "Arc", ...), by
+    /// name from offset on; rows only with hash, fileName, fileSize, uploadingClients,
+    /// uploadDataRate, isPartFile and ed3kOnly (the last two when true).
     GetSharedFiles       = 160,
     SetSharedFilePriority = 161, ///< [hash: string, priority: int, isAuto: bool]
     ReloadSharedFiles    = 162, ///< [rebuildMetaData?] — rescan shared directories, or re-read media tags
@@ -131,16 +136,19 @@ enum class IpcMsgType : int {
     /// [limit?] → [ok, {total, rows: [{path, size, done, state}]}] — files being hashed,
     /// read ones first; state 0 reading, 1 handed to a worker, 2 waiting, 3 full rehash
     GetHashingFiles      = 166,
+    SetSharedFileCategory = 167, ///< [hash: string, category: int] — 0 = none; shared and part files
     GetFriends           = 170,
     AddFriend            = 171,  ///< [hash, name, ip, port, addr: string] — addr wins if set
     RemoveFriend         = 172,  ///< [hash, addr: string, port] — addr+port when hash empty
     SendChatMessage      = 173,  ///< [hash: string, message: string]
     SetFriendSlot        = 174,  ///< [hash: string, enabled: bool, addr: string, port] — addr+port when hash empty
-    EndChatSession       = 175,  ///< [hash: string] — the chat window closed, so the
+    EndChatSession       = 175,  ///< [hash: string, addr: string, port] — addr+port when
+                                ///<   hash empty. The chat window closed, so the
                                 ///<   peer goes back to ChatState::None and a dial we
                                 ///<   started for it is cancelled. MFC does this from
                                 ///<   CChatSelector::EndSession (ChatSelector.cpp:464).
     RenameFriend         = 176,  ///< [hash, name (empty: its own again), addr: string, port] — addr+port when hash empty
+    SendFriendMessage    = 177,  ///< [addr: string, port, message] — chat to a friend added by IP, no hash known yet
     /// {...StatsSnapshot, streamToken, streamHttps?, streamLocalHost?, maxDownloadKb,
     /// usenetLimitKb, ed2kBudgetKb}. streamToken is empty while the web server is not
     /// listening; the two stream* fields come only while it is (TLS, host for a local player).
@@ -171,7 +179,7 @@ enum class IpcMsgType : int {
     SyncLogs             = 214,
     Shutdown             = 215,  ///< [restart?: bool] — graceful daemon shutdown; restart = start again with the same arguments
     GetKadSearches       = 216,
-    GetKadLookupHistory  = 217,  ///< [searchId: int] — lookup history for a search
+    GetKadLookupHistory  = 217,  ///< [searchId: int] — lookup history for a search; per entry addr = ip:udpPort, plus tcpPort
     GetNetworkInfo       = 218,  ///< [] — all network info for the Network Information dialog
     RecheckFirewall      = 219,  ///< [] — restart TCP + UDP firewall checks
     ReloadIPFilter       = 220,  ///< [bt: bool] — reload IP filter from ipfilter.dat; bt = the torrents-only one, BT/ipfilter.dat.
@@ -224,7 +232,7 @@ enum class IpcMsgType : int {
     SetDownloadCategory  = 248,  ///< [hash: string, category: int]
     GetDownloadDetails   = 249,  ///< [hash: string, generalOnly?: bool] → extended info (filePath, comments); generalOnly: General page fields only (live refresh)
     PreviewDownload      = 250,  ///< [hash: string] — preview partial file on daemon
-    RequestClientSharedFiles = 251, ///< [clientHash: string] — ask client for shared list
+    RequestClientSharedFiles = 251, ///< [clientHash: string, addr: string, port] — ask client for shared list; addr+port of a friend when hash empty
     GetClientDetails     = 252, ///< [clientHash: string] → extended client info for detail dialog
     GetSharedFileDetails = 253, ///< [hash: string] → extended shared file info for detail dialog
     GetServerState       = 254, ///< [] → connected/connecting/firewalled/clientID/serverId
@@ -401,8 +409,9 @@ enum class IpcMsgType : int {
     /// [url: string] → Result when done. The daemon fetches a nodes.dat and reads it
     /// in, also while Kad is running (MFC CKademliaWnd::UpdateNodesDatFromURL).
     ImportKadNodes          = 285,
-    /// [] → [ok, {sharedDirs: [string], singleSharedDirs: [string]}]. What the folder
-    /// tree marks shared folders from: the shared directories, and the folders that
+    /// [] → [ok, {sharedDirs: [string], sharedDirsRecursive: [string], singleSharedDirs:
+    /// [string]}]. What the folder tree marks shared folders from: the shared directories,
+    /// those of them that share new subfolders too, and the folders that
     /// hold an individually shared file (each once, however many files).
     GetSharedDirState       = 286,
     /// [searchID: int, hash: string, name: string] — drop a result from the daemon's
@@ -551,6 +560,13 @@ enum class IpcMsgType : int {
     /// PushIndexerSearchDone follow, later polls append. A feed holding none is
     /// polled. Grab, Inspect and RemoveIndexerSearch work as on any search.
     ShowIndexerFeed         = 712,
+    /// [] -> [ok, {on, polling, kad: bool, feedRows: int,
+    ///   sources: [{name, kind, lastPolled: secs, error, wanted: int}],
+    ///   titles: [{title, detail, source, searched: secs (0 = not yet), searching, hits}]}]
+    /// The feed served to Sonarr/Radarr (ArrWanted, ArrSearchBridge).
+    GetArrFeedStatus        = 713,
+    /// [] -> [ok, error]: read the Wanted lists now.
+    PollArrWanted           = 714,
 
     // -- Usenet (720-799) ----------------------------------------------------
     //
@@ -1024,7 +1040,7 @@ enum class IpcMsgType : int {
     // The ed3k node (packmule, src/ed3k). Maps of src/daemon/Ed3kBridge.cpp. Answered
     // with the node off or not built too (available / running false).
 
-    /// [] -> [ok, {available, running, udpPort, nodeId (hex), contacts, class4, class6
+    /// [] -> [ok, {available, running, starting (waits for the core to load), udpPort, nodeId (hex), contacts, class4, class6
     ///   (0 unknown, 1 open, 2 cone, 3 symmetric), natChecking (bits 0 v4, 1 v6: reach
     ///   test without verdict), natUntested (bits 0 v4, 1 v6: verdict not open, but no
     ///   test proved it: no prober / no 2nd site), router, wireSent, wireRecv (bytes),
@@ -1055,8 +1071,8 @@ enum class IpcMsgType : int {
 
     // ed3k friends and chat (1001-1009, src/daemon/Ed3kFriendsBridge.cpp). Keys (32 B) and
     // nodes (16 B) as hex; a chat is keyed by node. Failure: [false, {error: ed3k::Error}].
-    /// [] -> [ok, {running, friends: [{key, node, name, mutual, asking, heldLink, addr,
-    ///   lastSeen, friendSlot}], requests: [{key, node, text, issued}]}]
+    /// [] -> [ok, {running, starting (as GetEd3kDownloads), friends: [{key, node, name, mutual, asking, heldLink, addr,
+    ///   lastSeen, friendSlot, paired (a phone of ipc.tunnelPeers)}], requests: [{key, node, text, issued}]}]
     GetEd3kFriends          = 1001,
     /// [link: string, text: string] -> [ok, {key}]; text goes with a request (`r`), <= 96 B
     AddEd3kFriend           = 1002,
@@ -1186,6 +1202,9 @@ enum class IpcMsgType : int {
     /// [id] -> [ok, as GetKadIncomingGraph; ids are routing ids, `node` the node ID] — one
     /// request for the incoming search graph
     GetEd3kKadIncomingGraph = 1207,
+    /// [] -> [ok] — reach tests of both families now ("Recheck Firewall" of the ed3k page), the
+    /// port mapping too; natChecking of GetEd3kStatus shows them
+    RecheckEd3kFirewall     = 1274,
     /// [] -> [ok, {text (decline.txt), running, loaded: {roots, ed2k, keys, kinds, keywords},
     /// invalid: [line], dropped, urls: [url], urlStatus: [{url, fetchedAt, triedAt, error,
     /// entries, fetching}]}] — §10.3 declined records (declined-records.md); loaded: what
@@ -1256,13 +1275,17 @@ enum class IpcMsgType : int {
 
     // -- remote streaming + pairing (1230-1239): daemon/IpcStreamBridge.cpp. File bytes over the
     // IPC link itself, so a phone (qDonkey) needs no second port. id: 32 hex (eD2K hash of a
-    // download or shared file), 64 hex (ed3k download root) or CreateArchivePreview's. Stateless: no open/close.
+    // download or shared file), 64 hex (root of an ed3k download, or of a file being uploaded),
+    // CreateArchivePreview's, or the `root` of a finished job of another network whose row says
+    // `readable` (its largest file; StatStream names it). Stateless: no open/close.
     // Failure: [false, {error: string}].
     /// [id] -> [ok, {name, size, complete, seekable (downloadSeeking on and unfinished)}]
     StatStream              = 1230,
-    /// [id, offset, maxLen (<= 1 MiB)] -> [ok, {data: bytes, size, availableEnd, complete}];
+    /// [id, offset, maxLen (<= 1 MiB), player?] -> [ok, {data: bytes, size, availableEnd, complete}];
     /// seeking on: waits up to ~15 s for bytes at offset (fetched first), then empty data
-    /// with waiting: true (ask again). Off: the file as it is on disk.
+    /// with waiting: true (ask again). Off: the file as it is on disk. player: a media player
+    /// reads, number of its connection (1.., rising): the newest one's bytes come first, and
+    /// while nobody sends it passes missing parts (previewSkipsGaps). Without it no filler is sent.
     ReadStream              = 1231,
     /// [pair?] -> [ok, {fingerprint (IPC TLS cert, "AB:CD:.."), port, tunnel, nodeId, endpoints,
     /// relays ["<node hex>@ip:port"], udpPort, friendLink (ed3k:friend of the node), seeds (Kad
@@ -1270,6 +1293,11 @@ enum class IpcMsgType : int {
     /// pairLink (open ed3k:friend link, a credential: finds the core in Kad)}] —
     /// pairing code for a phone (Ed3kTunnelBridge, libs/qDonkey/docs/ed3k-tunnel.md)
     GetIpcIdentity          = 1232,
+    /// [] -> [ok, {enabled (web interface on), port, https, listen (its address, empty: all),
+    /// hosts [address: LAN, then public], id, secret}] — the web interface for a phone's browser:
+    /// GET /ui/hello?id=<id>&n=<nonce> answers HMAC-SHA256(secret, "emuleqt-web" || nonce) in hex, so the
+    /// phone knows its core; /?ticket=<id>.<secret> signs in, once, within 2 min
+    GetWebAccess            = 1273,
     /// [node id hex, name (empty: kept or "Phone N"), node key hex?] -> [ok] — a phone paired
     /// on the LAN may use the ed3k tunnel; with the key it becomes an ed3k friend
     RegisterTunnelPeer      = 1233,
@@ -1301,6 +1329,11 @@ enum class IpcMsgType : int {
     /// folder, a client on the core's disk (error 412: no such folder there); on: each file for
     /// ReadStream(id) as CreateArchivePreview's
     ExtractArchive          = 1239,
+    /// [kind, id, fileIndex (-1: the largest), fetch: bool] -> [ok, the body of REST GET
+    /// /api/v1/media/{kind}/{id}: {name, size, complete, status (ok, noMedia, insufficientData),
+    /// waiting, format, length, video, audio, subtitles: [MediaTrack::toCbor without type]}] or
+    /// error (406: why it can't be read). kind: as above, or "hoster". IpcClientHandler.cpp
+    GetMediaInfo            = 1275,
 
     // -- ed3k set options (Ed3kSetsBridge.cpp; the rest of the sets at 1110-1119)
     /// [id, exts ([ext]; null: back to the author's or the default)] -> [ok] — the file types a
@@ -1327,11 +1360,22 @@ enum class IpcMsgType : int {
     /// [key, name (empty: none)] -> [ok] — an ed3k friend's name here (Ed3kFriendsBridge); a paired
     /// phone's name in ipc.tunnelPeers follows
     RenameEd3kFriend        = 1270,
+    /// [image: bytes (PNG/JPEG/GIF/BMP), type: string ("" = IMAGE, JD's CAPTCHA_TYPE), solver: string (a solver
+    /// domain, "local", "" = any), length: int (letters, 0 = any; local OCR only)] -> [ok, {text, solver}]
+    /// once a solver answered (seconds; minutes for 9kw.eu). The captcha solver accounts of Options › Hoster
+    /// (Ed3kHosterBridge); costs the solver's price. Built with EMULE_LOCAL_OCR, "" tries the free local OCR
+    /// first (solver "local"), then the accounts; "local" asks it only.
+    /// Failure {error}: "off" (hoster downloads or solvers off), "unavailable" (no resolver / no local OCR),
+    /// "bad" (no image, over 1 MiB, bad type or length), "noSolver", "unsolved", "busy" (8 at once), else the resolver's code
+    SolveCaptcha            = 1271,
+    /// [rooms: [room]] -> [ok, {identities: {room: code}}] — our member key in those rooms, for a phone
+    /// (core/utils/RoomIdentity.h); rooms not known are left out. Secrets: to a local GUI only (403)
+    ExportEd3kRoomIdentities = 1272,
 
     // -- hoster proxy store (proxy.md §10.1), daemon/Ed3kProxyBridge.cpp; (was: 1245-1249 free for it; now multi-author sets)
     /// [] -> [ok, {running, cap, used, seed (pref), rows: [{link (hex), size, name, host, have
     ///   (pieces), total, lastUse (s), pinnedUntil (s), seed, whole, root (hex, "" unknown),
-    ///   sold}]}]
+    ///   sold (fetched from the hoster), uploaded (bytes), users (that got some), onDisk (bytes)}]}]
     GetProxyCache           = 1242,
     /// [action (1 remove, 2 seeding on, 3 seeding off, 4 export a decrypted copy), link (hex),
     ///   size, folder (4 only)] -> [ok]; export: the copy is written in the background, a
@@ -1443,7 +1487,8 @@ enum class IpcMsgType : int {
     // answered, none gave the block hashes yet; absent: no)}; a local GUI opens
     // `path` itself. Failure: [false,
     // {error: string (localized)}]. (1100-1109 were taken by the hoster links: 1140-1149.)
-    /// [] -> [ok, {running, downloads: [download]}]
+    /// [] -> [ok, {running, starting: the node waits for the core to load or the temp dirs are
+    ///   still read, rows may be missing; downloads: [download]}]
     /// [since: int] — only what changed, as GetDownloads, + running; removed: [root]
     /// field 1 (bool): also the jobs of BitTorrent, Usenet and hosters outside single transfer mode
     GetEd3kDownloads        = 1140,
@@ -1481,15 +1526,17 @@ enum class IpcMsgType : int {
     // -- ed3k rooms (batch 12): room.md, src/daemon/Ed3kRoomsBridge.cpp. Rooms (16 B) and post
     // ids (16 B) as hex, member keys as base32 (52, §1.1). A link with `s` is a credential:
     // never logged. Failure: [false, {error: ed3k::Error}] (0: no node).
-    /// [] -> [ok, {running, rooms: [{room, link, title, about, nick, owner, moderator, private,
+    /// [] -> [ok, {running, starting, rooms: [{room, link, title, about, nick, owner, moderator, private,
     ///   closed, moderated, joined, neighbours, generation, keyHeld, keyMissing, memberKey,
     ///   mods: [key], members: [{key, nick, moderator, invites}], invitePosts: [{key, id, count}]
     ///   (moderators: hidden invite posts per author, §2.7), privateChat, batch 13: muted: [member ID hex],
-    ///   notAdmitted (a member answered ROOM_MEMBER since the last join)}], invites: [{id, room,
+    ///   notAdmitted (a member answered ROOM_MEMBER since the last join), hasInfo (its room info
+    ///   is here; until then title is the link's)}], invites: [{id, room,
     ///   title, author, authorId, nick, sent, key}] (open private chat invites), privateMessages}]
     GetEd3kRooms            = 1120,
-    /// [room] -> [ok, posts: [{id, author, authorId, nick, moderator, sent, text, replyTo,
-    ///   edited, retracted (room.md §2.8, only when true)}]]
+    /// [room, since?] -> [ok, posts: [{id, author, authorId, nick, moderator, sent, text, replyTo,
+    ///   edited, retracted (room.md §2.8, only when true)}]]; since: only posts with `sent` from
+    ///   then on (Unix seconds)
     GetEd3kRoomPosts        = 1121,
     /// [title, about, flags (ED3K_ROOM_PRIVATE 1, _CLOSED 2, _MODERATED 4), nick] -> [ok, {room, link}]
     CreateEd3kRoom          = 1122,
@@ -1801,7 +1848,7 @@ enum class IpcMsgType : int {
     PushKadSearchesChanged = 481,
     PushKnownClientsChanged = 490,
     PushChatMessage       = 500,  ///< [senderHash, senderName, message]
-    PushChatState         = 501,  ///< [friendHash, ChatConnectProgress] — dial progress
+    PushChatState         = 501,  ///< [friendHash (empty: unknown), ChatConnectProgress, addr: string, port] — dial progress
     PushChatCaptcha       = 502,  ///< [senderHash, senderName, pngBase64] — solve it to chat
     PushChatCaptchaResult = 503,  ///< [senderHash, solved: bool] — the peer's verdict
     PushFriendListChanged = 510,  ///< [] — friend list changed

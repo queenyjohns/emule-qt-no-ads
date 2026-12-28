@@ -239,6 +239,7 @@ private:
     QTreeWidgetItem* m_lanItem = nullptr;   ///< ed3kLan
     QTreeWidgetItem* m_autoIndexItem = nullptr;   ///< ed3kAutoIndexNode
     QTreeWidgetItem* m_forceOpenItem = nullptr;   ///< ed3kForceOpen
+    QTreeWidgetItem* m_kadProofItem = nullptr;   ///< ed3kKadOpenProof
     QTreeWidgetItem* m_lanUnlimitedItem = nullptr;   ///< ed3kLanUnlimited
     QTreeWidgetItem* m_roomStoreItem = nullptr;   ///< ed3kRoomHistoryStore
     QTreeWidgetItem* m_roomGatewayItem = nullptr;   ///< ed3kRoomGateway
@@ -398,6 +399,7 @@ private:
     QTreeWidget* m_debridHostsTree = nullptr;
     QCheckBox* m_solversCheck = nullptr;   ///< ed3kHosterSolversEnabled
     QGroupBox* m_solversGroup = nullptr;   ///< enabled by m_solversCheck
+    QCheckBox* m_localOcrCheck = nullptr;  ///< ed3kHosterLocalOcr; shown when the core has the local OCR
     // the "Proxy download" tab
     QComboBox* m_proxyBuyCombo = nullptr;              ///< ed3kHosterProxyBuy
     QDoubleSpinBox* m_proxyBuyPriceSpin = nullptr;     ///< ed3kHosterProxyBuyMaxPrice, credits per MiB

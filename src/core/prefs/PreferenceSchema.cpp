@@ -188,6 +188,8 @@ using Kind = PrefSpec::Kind;
     t << flag("downloadSeeking", "Preview of an unfinished download (eD2K, ed3k): a seek "
         "in the player fetches the parts there first and waits for them. BitTorrent, Usenet and "
         "hoster previews always do.");
+    t << flag("previewSkipsGaps", "With downloadSeeking on: while no source sends, a player passes the "
+        "missing parts of an eD2K or ed3k download instead of waiting in them.");
     t << flag("startNextPausedFile", "Start the next paused download when one completes.");
     t << flag("startNextPausedFileSameCat", "Prefer the same category when starting the next "
               "paused download.");
@@ -202,6 +204,13 @@ using Kind = PrefSpec::Kind;
     t << flag("archiveRecursiveExtract", "Unpack archives found inside an unpacked archive too "
               "(Usenet and hoster downloads).");
     t << flag("useSaveLoadSources", "Save the sources of rare files and reload them at start.");
+    // runs a program: not set over REST/MCP
+    t << readOnly(flag("completionCommandEnabled", "Run completionCommand when a download completes."));
+    t << readOnly(text("completionCommand", 4096, "Program and arguments run for a finished download; %N name, %P network, "
+                       "%L category, %F content path, %R root path, %D save path, %C files, %Z bytes, %K ID, %T tracker or "
+                       "host, %I and %J info hashes, %M comment."));
+    t << readOnly(number("completionCommandNetworks", 0, 31, "", "Networks it runs for, added up: 1 eD2K, 2 ed3k, "
+                         "4 BitTorrent, 8 Usenet, 16 hoster."));
     t << text("incomingDir", 4096, "Directory completed downloads are moved to. Created when missing.");
 
     // --- Disk ---
@@ -400,6 +409,8 @@ using Kind = PrefSpec::Kind;
     t << flag("ed3kLan", "Find ed3k nodes in the local network (LAN discovery). Default off. Restarts the node.");
     t << advanced(flag("ed3kForceOpen", "Declare the ed3k node reachable (no NAT tests): a network's first routers, "
                                         "seed nodes only. Restarts the node."));
+    t << advanced(flag("ed3kKadOpenProof", "eD2K Kad's open UDP port also counts as open for ed3k, when both share "
+                                           "the port and the public IPv4 endpoint. Default on."));
     t << flag("ed3kAutoIndexNode", "Connect to the ed3k index node an eD2K server names. Default off.");
     t << flag("ed3kHide", "Hide this node (ed3k hops.md §1): new ed3k searches, downloads and shares go under the "
                           "anonymous key, through paths of other nodes. Files keep the key they have.");
@@ -473,6 +484,8 @@ using Kind = PrefSpec::Kind;
     t << number("ed3kHosterDownloadRateShare", 1, 99, "%", "Share of the download limit kept for hoster downloads while "
                                                           "eD2K, Usenet and BitTorrent download too; idle line is borrowed.");
     t << flag("ed3kHosterSolversEnabled", "Send hoster puzzles to the captcha solver services given first.");
+    t << flag("ed3kHosterLocalOcr", "Read image puzzles with the local OCR before asking the user (builds with "
+                                   "EMULE_LOCAL_OCR only).");
     t << flag("ed3kHosterDebridEnabled", "Download links of hosters without an own premium account through the "
                                          "multi-hoster accounts given (Real-Debrid, AllDebrid, ...).");
     t << flag("ed3kHosterPuzzles", "Show image puzzles of hosters; off = skip links that ask for one.");
@@ -584,6 +597,9 @@ using Kind = PrefSpec::Kind;
     t << number("arrWantedPollMinutes", 0, 1440, "min", "Minutes between polls of the Sonarr/Radarr "
                 "Wanted lists for the synthetic Torznab RSS. 0 = no feed.");
     t << number("arrSearchWaitSeconds", 5, 90, "s", "How long a Torznab search waits for eD2K/Kad results.");
+    t << flag("indexerEnhanceFeed", "Sonarr/Radarr feed: add IMDb ids, offer a file's other names, put the "
+              "movie year behind the title.");
+    t << flag("indexerFeedFileLinks", "RSS address feeds take ed2k and ed3k file links too.");
     t << advanced(flag("gluetunEnabled", "Take the VPN's forwarded port from the Gluetun control server."));
     t << advanced(text("gluetunUrl", 2048, "Gluetun control server, e.g. http://127.0.0.1:8000."));
     t << advanced(text("gluetunPortTarget", 4, "Which port follows Gluetun's forwarded port: "

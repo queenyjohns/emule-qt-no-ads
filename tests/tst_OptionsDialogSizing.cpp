@@ -23,9 +23,11 @@
 #include "dialogs/Ed3kOptionsPages.h"
 #include "dialogs/FirstStartWizard.h"
 #include "dialogs/OptionsDialog.h"
+#include "dialogs/PhonePairDialog.h"
 #include "dialogs/OptionsSearch.h"
 #include "dialogs/PortChangeNotice.h"
 #include "dialogs/PortMapStatusText.h"
+#include "dialogs/AutomationPage.h"
 #include "dialogs/UploadsPage.h"
 #ifdef EMULE_HAVE_BITTORRENT
 #include "dialogs/BtSecurityPage.h"
@@ -60,6 +62,8 @@
 #include <QTabBar>
 #include <QTabWidget>
 #include <QVBoxLayout>
+#include <QListWidget>
+#include <QCborArray>
 #include <QTest>
 #include <QTimer>
 #include <QDoubleSpinBox>
@@ -179,6 +183,7 @@ private slots:
     void sizeIsRememberedOnClose();
     void breadcrumbNamesGroupAndPage();
     void searchFiltersPagesAndHighlights();
+    void pairPhoneTakesRoomIdentities();
     void searchFindsSettingsTreeRows();
     void searchWithoutMatchKeepsEveryPage();
     void searchEnterStepsPagesNotOk();
@@ -225,8 +230,31 @@ private slots:
     void sharedDirsMenuSharesTheSubdirectories();
     void uploadsPageIsLeftAlignedAndMirrored();
     void btSecurityPageLoadsAndSaves();
+    void automationPageLoadsAndSaves();
     void aMovedAddressAsksForTheSecretAgain();
+    void previewSkipsGapsFollowsThePrefs();
 };
+
+/// On by default, under the player command
+void TestOptionsDialogSizing::previewSkipsGapsFollowsThePrefs()
+{
+    const auto restore = qScopeGuard([] { thePrefs.setPreviewSkipsGaps(true); });
+    const auto box = [](const OptionsDialog& dlg) -> QCheckBox* {
+        const auto boxes = dlg.findChildren<QCheckBox*>();
+        for (QCheckBox* b : boxes)
+            if (b->text() == QLatin1String("Skip missing parts while no source is sending"))
+                return b;
+        return nullptr;
+    };
+    {
+        OptionsDialog dlg(nullptr, nullptr);
+        QVERIFY(box(dlg));
+        QVERIFY(box(dlg)->isChecked());
+    }
+    thePrefs.setPreviewSkipsGaps(false);
+    OptionsDialog dlg(nullptr, nullptr);
+    QVERIFY(!box(dlg)->isChecked());
+}
 
 /// The regression this file exists for. Named per page, because "the dialog is too tall"
 /// is not a finding anybody can act on.
@@ -746,7 +774,7 @@ void TestOptionsDialogSizing::extendedPagePaddingAndSearchMethods()
     QVERIFY(!dlg.findChild<QSpinBox*>(QStringLiteral("cryptPadding")));
 
     QList<QCheckBox*> checks;
-    for (int id : {0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11}) {
+    for (int id : {0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12}) {
         auto* check = page->findChild<QCheckBox*>(QStringLiteral("searchMethod%1").arg(id));
         QVERIFY(check);
         QCOMPARE(check->isChecked(), id != 0 && id != 5);
@@ -1777,10 +1805,26 @@ void TestOptionsDialogSizing::sharedDirsMenuSharesTheSubdirectories()
     QTRY_VERIFY(!folders->walking());
     QCOMPARE(checked(), (QStringList{QStringLiteral("."), QStringLiteral("a"), QStringLiteral("a/a1"),
                                      QStringLiteral("b")}));
+    // the core is told to share later subfolders too, counted from the list as loaded
+    SharedDirsEdit edit = folders->sharedDirsEdit();
+    QCOMPARE(edit.recursive, QStringList{root});
+    QCOMPARE(edit.base.value_or(QStringList{}), QStringList{root + QStringLiteral("/b")});
+    QVERIFY(edit.unshared.isEmpty());
+    // one unchecked before Apply is named: the loaded list never had it
+    const QPersistentModelIndex sub = revealFolder(*folders, root + QStringLiteral("/a"));
+    QVERIFY(folders->setData(sub, Qt::Unchecked, Qt::CheckStateRole));
+    QCOMPARE(folders->sharedDirsEdit().unshared, QStringList{root + QStringLiteral("/a")});
+    QVERIFY(folders->setData(sub, Qt::Checked, Qt::CheckStateRole));
+    QVERIFY(folders->sharedDirsEdit().unshared.isEmpty());
+
     pick(unshare);
     QCOMPARE(checked().size(), 3);
+    QVERIFY(folders->sharedDirsEdit().recursive.isEmpty());
     pick(unshareSub);
     QVERIFY(folders->checkedPaths().isEmpty());
+    folders->sharedDirsSent();
+    edit = folders->sharedDirsEdit();
+    QVERIFY(edit.unshared.isEmpty() && edit.base && edit.base->isEmpty());
 
     // unchecked while the disk is still read: the answer does not bring it back
     folders->setSubtreeChecked(dir, true, {root + QStringLiteral("/a")});
@@ -1989,6 +2033,42 @@ void TestOptionsDialogSizing::btSecurityPageLoadsAndSaves()
 #endif
 }
 
+void TestOptionsDialogSizing::automationPageLoadsAndSaves()
+{
+    const auto sent = [](const AutomationPage& page) {
+        Ipc::IpcMessage req(Ipc::IpcMsgType::SetPreferences);
+        page.appendTo(req);
+        QCborMap out;
+        for (int i = 0; i + 1 < req.fieldCount(); i += 2)
+            out.insert(req.field(i).toString(), req.field(i + 1));
+        return out;
+    };
+    AutomationPage page(true, nullptr);
+    QSignalSpy changed(&page, &AutomationPage::changed);
+    page.load({});
+    QCOMPARE(sent(page).value(QStringLiteral("completionCommandEnabled")), QCborValue(false));
+    QCOMPARE(sent(page).value(QStringLiteral("completionCommandNetworks")).toInteger(), 31);
+    const QCborMap on{{QStringLiteral("completionCommandEnabled"), true},
+                      {QStringLiteral("completionCommand"), QStringLiteral("/x \"%F\"")},
+                      {QStringLiteral("completionCommandNetworks"), 20}};
+    page.load(on);
+    QCOMPARE(sent(page).toVariantMap(), on.toVariantMap());
+    QVERIFY(changed.isEmpty());
+    for (auto* box : page.findChildren<QCheckBox*>())
+        box->toggle();
+    QCOMPARE(changed.count(), 5);
+    QCOMPARE(sent(page).value(QStringLiteral("completionCommandNetworks")).toInteger(), 11);
+
+    // right after Scheduler in the sidebar
+    OptionsDialog dlg(nullptr, nullptr);
+    dlg.selectPage(OptionsDialog::PageAutomation);
+    dlg.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dlg));
+    QVERIFY(dlg.findChild<AutomationPage*>()->isVisible());
+    if (const QString dir = qEnvironmentVariable("EMULE_TEST_GRABS"); !dir.isEmpty())
+        dlg.grab().save(dir + QStringLiteral("/automation.png"));
+}
+
 /// The core drops a stored key or password when its address changes: the empty field says so
 void TestOptionsDialogSizing::aMovedAddressAsksForTheSecretAgain()
 {
@@ -2051,6 +2131,63 @@ void TestOptionsDialogSizing::aMovedAddressAsksForTheSecretAgain()
     QCOMPARE(key->placeholderText(), kept);
     url->setText(QStringLiteral("https://a.test/api"));
     QCOMPARE(key->placeholderText(), moved);
+}
+
+// Pair Phone: public rooms checked, private and anonymous ones not, no more than the code takes
+void TestOptionsDialogSizing::pairPhoneTakesRoomIdentities()
+{
+    PhonePairTunnel tunnel;
+    tunnel.nodeId = QString(32, u'a');
+    tunnel.pairSecret = QString(32, u'b');
+    tunnel.friendLink = QStringLiteral("ed3k:friend?key=") + QString(52, u'c');
+    tunnel.published = true;
+    QCborArray rows;
+    QCborMap codes;
+    const auto room = [&](const QString& id, bool isPrivate, const char* key) {
+        rows.append(QCborMap{{QStringLiteral("room"), id}, {QStringLiteral("title"), id}, {QStringLiteral("private"), isPrivate},
+                             {QStringLiteral("key"), QString::fromLatin1(key)}});
+        codes[id] = QString(id + QString(200, u'x'));
+    };
+    room(QStringLiteral("secret"), true, "Node");
+    room(QStringLiteral("hidden"), false, "Anonymous");
+    for (int i = 0; i < 6; ++i)
+        room(QStringLiteral("public%1").arg(i), false, "Node");
+    rows.append(QCborMap{{QStringLiteral("room"), QStringLiteral("nokey")}});
+    const auto rooms = PhonePairDialog::roomsOf(rows, codes);
+    QCOMPARE(rooms.size(), 8);   // without a key there is nothing to give
+
+    PhonePairDialog dlg(QStringLiteral("token"), tunnel, rooms);
+    auto* list = dlg.findChild<QListWidget*>(QStringLiteral("pairRooms"));
+    auto* full = dlg.findChild<QLabel*>(QStringLiteral("pairRoomsFull"));
+    QVERIFY(list && full);
+    int checked = 0;
+    for (int i = 0; i < list->count(); ++i) {
+        const bool on = list->item(i)->checkState() == Qt::Checked;
+        checked += on;
+        QVERIFY(!on || list->item(i)->text().startsWith(QLatin1String("public")));
+    }
+    QVERIFY2(checked >= 3 && checked < 6, qPrintable(QString::number(checked)));
+    QVERIFY(dlg.link().size() <= QrLinkDialog::kMaxLink);
+    QVERIFY(!dlg.link().contains(QLatin1String("secret")) && !dlg.link().contains(QLatin1String("hidden")));
+    // full: one more is refused, another out makes room
+    auto* secret = list->item(6);
+    QVERIFY(secret->text().startsWith(QLatin1String("secret")));
+    secret->setCheckState(Qt::Checked);
+    QCOMPARE(secret->checkState(), Qt::Unchecked);
+    QVERIFY(!full->isHidden());
+    list->item(0)->setCheckState(Qt::Unchecked);
+    QVERIFY(full->isHidden() && !dlg.link().contains(QLatin1String("public0")));
+    secret->setCheckState(Qt::Checked);
+    QVERIFY(dlg.link().contains(QLatin1String("secret")));
+    if (const QString shot = qEnvironmentVariable("TST_SHOT"); !shot.isEmpty()) {
+        dlg.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&dlg));
+        dlg.grab().save(shot);
+    }
+    // no rooms: the pairing alone
+    PhonePairDialog plain(QStringLiteral("token"), tunnel, {});
+    QVERIFY(!plain.findChild<QListWidget*>(QStringLiteral("pairRooms")));
+    QVERIFY(!plain.link().contains(QLatin1String("&i=")));
 }
 
 QTEST_MAIN(TestOptionsDialogSizing)

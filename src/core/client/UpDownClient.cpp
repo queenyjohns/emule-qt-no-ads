@@ -1553,18 +1553,23 @@ bool UpDownClient::processHelloTypePacket(SafeMemFile& data)
         // Don't replace a friend matched only by address with one matched by hash: both
         // would fit this client, and swapping between them on every hello is worse than
         // keeping whichever we already had.
+        // One we are dialling by address (chat, browse) is this peer, whatever port its hello names.
         if (!cur || cur->hasUserhash()
-            || cur->lastUsedAddress() != m_connectAddress
-            || cur->lastUsedPort() != m_userPort)
+            || (!cur->isTryingToConnect() && m_fileListRequested == 0
+                && (cur->lastUsedAddress() != m_connectAddress
+                    || cur->lastUsedPort() != m_userPort)))
         {
             Friend* found = theApp.friendList->searchFriend(
                 m_userHash.data(), m_userAddress.toNetworkUint32(), m_userPort);
             if (found) {
                 // A friend matched by address alone learns the hash here, which is what
                 // makes it findable in Kad later. MFC srchybrid/BaseClient.cpp:645-646.
-                if (!found->hasUserhash() && hasValidHash())
+                const bool learned = !found->hasUserhash() && hasValidHash();
+                if (learned)
                     found->setUserHash(m_userHash.data());
                 found->setLinkedClient(this);
+                if (learned)
+                    emit theApp.friendList->friendUpdated(found);
             } else {
                 // Nothing matches, so whatever slot this instance is carrying is stale —
                 // otherwise an unwanted client instance keeps a friend slot forever.
@@ -1573,6 +1578,13 @@ bool UpDownClient::processHelloTypePacket(SafeMemFile& data)
                 m_friend = nullptr;
                 setFriendSlot(false);
             }
+        } else if (hasValidHash() && !theApp.friendList->searchFriend(m_userHash.data())) {
+            // Added by address and linked before this hello: learn the hash here, MFC
+            // srchybrid/BaseClient.cpp:648-650. Not if another entry has it: two entries
+            // with one hash would both claim this client.
+            cur->setUserHash(m_userHash.data());
+            cur->setLinkedClient(this);   // a restored queue client has only friendPtr()
+            emit theApp.friendList->friendUpdated(cur);   // the GUI keys the row by hash
         }
     }
 
@@ -4747,17 +4759,32 @@ void UpDownClient::processKadFwTcpCheckAck()
     // carries no HELLO, so userAddress() may still be unset; use the socket peer IP, which
     // is MFC's client->GetIP(). MFC: CListenSocket OP_KAD_FWTCPCHECK_ACK ->
     // IsKadFirewallCheckIP (srchybrid/ListenSocket.cpp:1676).
-    uint32 peerIpNet = 0;
-    if (m_socket) {
-        const auto addr = m_socket->peerAddress();
-        if (!addr.isNull())
-            peerIpNet = Address::fromQHostAddress(addr).toNetworkUint32();
+    const auto* socket = qobject_cast<const ClientReqSocket*>(m_socket);
+    // Not MFC: over a link we dialed or punched (NAT-T) it says nothing about our port
+    if (!socket || !socket->isIncoming() || socket->hasTransport()) {
+        logDebug([&]() -> QString {
+            return QStringLiteral("OP_KAD_FWTCPCHECK_ACK over a link the peer did not open: %1").arg(dbgGetClientInfo());
+        });
+        return;
     }
+    countKadFwTcpCheckAck(Address::fromQHostAddress(socket->peerAddress()));
+}
+
+void UpDownClient::countKadFwTcpCheckAck(const Address& peer)
+{
+    // Not MFC: a node on our LAN got to us without the router
+    if (!theApp.isOutsideIPv4(peer)) {
+        logDebug([&]() -> QString {
+            return QStringLiteral("OP_KAD_FWTCPCHECK_ACK from %1 is not from outside").arg(peer.toString());
+        });
+        return;
+    }
+    const uint32 peerIpNet = peer.toNetworkUint32();
     if (theApp.clientList && !theApp.clientList->takeKadFirewallAck(peerIpNet)) {
         // Debug like MFC: a CGNAT peer's TCP IP often differs from its Kad UDP IP,
         // and a second ACK from one IP is refused too (one witness per address)
         logDebug([&]() -> QString {
-            return QStringLiteral("Unrequested or repeated OP_KAD_FWTCPCHECK_ACK from %1").arg(dbgGetClientInfo());
+            return QStringLiteral("Unrequested or repeated OP_KAD_FWTCPCHECK_ACK from %1").arg(peer.toString());
         });
         return;
     }

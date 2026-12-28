@@ -12,6 +12,7 @@
 #include "prefs/Preferences.h"
 #include "utils/BackgroundFileWriter.h"
 #include "utils/Log.h"
+#include "utils/DiskPool.h"
 #include "utils/PathUtils.h"
 #include "utils/FileRelocate.h"
 #include "utils/HashReads.h"
@@ -222,6 +223,7 @@ struct Ed3kHosterJoin::Entry {
     int folderDepth = 0;                 ///< folder links it came out of (replaceFolder), not saved
     QString key;                         ///< unfinished: <key>.hoster.part(.met) in Temp
     bool metDirty = false;               ///< the .met is to be written
+    QByteArray metSum;                   ///< metSumOf() of the .met on disk or queued; empty: none known
     QString hashType;                    ///< the hoster's checksum of the link (check or open), if any
     QString hash;
     bool hashing = false;                ///< checkHash() runs
@@ -620,13 +622,16 @@ void Ed3kHosterJoin::stop()
     for (auto& [id, e] : m_items) {
         // whole, its last writes land: they count, release() would drop them
         const bool whole = wholeUnfinished(e->hashing || e->settling, e->root.has_value(), e->item, !e->have.empty());
-        if (e->settling || whole)
+        // a settings save restarts the node: not waited for on another drive than the config's
+        const bool settle = (e->settling || whole) && stopWaitsFor(e->item.file);
+        if (settle)
             settleWrites(*e);
         release(*e, true);
         saveKeptHash(*e);
         if (whole) {
             // rootless again: start() hashes what is kept and reads the rest
-            e->wholeAt = wholeKept(e->item.size);
+            // not settled: only what is known to have landed counts
+            e->wholeAt = settle ? wholeKept(e->item.size) : std::min(e->wholeAt, wholeKept(e->item.size));
             e->item.done = e->wholeAt;
             e->item.rootHex.clear();
             e->root.reset();
@@ -647,7 +652,7 @@ void Ed3kHosterJoin::stop()
     m_rootlessDone.clear();
     m_asks.clear();
     for (const auto& [link, a] : m_preparing)
-        dropAskDir(a.dir);
+        dropAskDirAtStop(a.dir);
     m_preparing.clear();
     m_opening.clear();
     m_fullSites.clear();
@@ -1233,6 +1238,39 @@ void Ed3kHosterJoin::setPackagePriority(quint32 packageId, int priority)
         if (e->item.packageId != packageId || e->item.packagePriority == priority)
             continue;
         e->item.packagePriority = priority;
+        e->metDirty = true;
+        changed(*e);
+        any = true;
+    }
+    if (any)
+        save();
+}
+
+bool Ed3kHosterJoin::setCategory(quint32 id, int category)
+{
+    Entry* e = find(id);
+    if (!e || e->item.retired)
+        return false;
+    category = std::max(0, category);
+    if (e->item.category == category)
+        return true;
+    e->item.category = category;
+    e->metDirty = true;
+    changed(*e);
+    save();
+    return true;
+}
+
+void Ed3kHosterJoin::remapCategories(const QHash<uint32, uint32>& oldToNew)
+{
+    if (m_scanRunning || !m_scannedOnce)
+        m_categoryRemaps.steps << oldToNew;
+    bool any = false;
+    for (auto& [id, e] : m_items) {
+        const int to = remapCategoryIndex(e->item.category, oldToNew);
+        if (to == e->item.category)
+            continue;
+        e->item.category = to;
         e->metDirty = true;
         changed(*e);
         any = true;
@@ -2313,6 +2351,7 @@ void Ed3kHosterJoin::dropEntry(Entry& e, bool deleteFile)
     release(e, false);
     if (!complete) {
         removeBlobLater(metPathOf(e));   // in order with a queued save
+        e.metSum.clear();
         resetWhole(e);   // its .hash
     }
     if (!complete || deleteFile) {
@@ -4130,7 +4169,8 @@ void Ed3kHosterJoin::writeHashState(Entry& e, const QString& url, std::uint64_t 
     // stalled the core). Skipped: the state saved before stays, loadHashState checks it
     const QString part = e.item.file;
     const qint64 need = qint64(at);
-    BackgroundFileWriter::instance().write(hashPathOf(part), out, [part, need](const QString& p, const QByteArray& bytes) {
+    // before the .met files queued: lost, the whole part is read again
+    BackgroundFileWriter::instance().writeFirst(hashPathOf(part), out, [part, need](const QString& p, const QByteArray& bytes) {
         if (QFileInfo(part).size() < need)
             return true;
         QDir().mkpath(QFileInfo(p).absolutePath());
@@ -4642,7 +4682,8 @@ void Ed3kHosterJoin::dropWrites(Entry& e, bool wait)
     if (wait && !e.item.file.isEmpty()) {
         // the core stops: nobody moves or reads the file next. Was: 10-40 s here for one
         // write or close on a cloud mount, with every other save behind it
-        if (m_stopping && shuttingDown())
+        // (nor at a node restart after a settings save, on another drive than the config's)
+        if (m_stopping && (shuttingDown() || !stopWaitsFor(e.item.file)))
             m_writer->dropQueued(e.item.file);
         else
             m_writer->discard(e.item.file);
@@ -4899,6 +4940,8 @@ void Ed3kHosterJoin::finishMoved(Entry& e, const QString& to, bool archive, bool
             publishShared(e);
         published({to});
     }
+    if (!archive)
+        emit downloadFinished(e.item.id, {to});   // last: a listener may change the list
 }
 
 bool Ed3kHosterJoin::checkHash(Entry& e)
@@ -5061,12 +5104,12 @@ void Ed3kHosterJoin::release(Entry& e, bool keepFile)
             (void)eng->linkEnd(m_session.now(), it->second.link, true);
         if (m_resolver)
             m_resolver->cancel(it->first);
-        dropAskDir(it->second.dir);
+        m_stopping ? dropAskDirAtStop(it->second.dir) : dropAskDir(it->second.dir);
         it = m_asks.erase(it);
     }
     for (auto it = m_preparing.begin(); it != m_preparing.end();) {
         if (it->second.item == e.item.id) {
-            dropAskDir(it->second.dir);
+            m_stopping ? dropAskDirAtStop(it->second.dir) : dropAskDir(it->second.dir);
             it = m_preparing.erase(it);
         } else {
             ++it;
@@ -6038,6 +6081,20 @@ void Ed3kHosterJoin::dropAskDir(const QString& dir, bool whenFree)
         QDir().rmdir(QFileInfo(dir).path());   // only when empty: another ask may use it
 }
 
+void Ed3kHosterJoin::dropAskDirAtStop(const QString& dir)
+{
+    if (dir.isEmpty() || !slowDisk(dir)) {
+        dropAskDir(dir);
+        return;
+    }
+    // a settings save restarts the node: it must not hang on that drive. One written to since
+    // is a new ask's of the same name; what stays goes with the next start's sweep
+    diskPool().start([dir, before = QDateTime::currentDateTime()] {
+        if (QFileInfo(dir).lastModified() < before)
+            dropAskDir(dir);
+    });
+}
+
 void Ed3kHosterJoin::count(uint64 HosterCounters::* field, uint64 n)
 {
     if (m_counters)
@@ -6084,6 +6141,8 @@ void Ed3kHosterJoin::scanTempDirs()
             break;
     }
     m_hadIndex = true;
+    m_scannedOnce = true;
+    m_categoryRemaps.steps.clear();
 }
 
 void Ed3kHosterJoin::launchScan()
@@ -6154,6 +6213,8 @@ void Ed3kHosterJoin::scanBatchDone(bool last)
     m_hadIndex = true;
     savePendingIndex();   // all taken up now: the next start knows whose each .met is
     m_scanRunning = false;
+    m_scannedOnce = true;
+    m_categoryRemaps.steps.clear();   // a scan again skips what this one read
     if (std::exchange(m_scanAgain, false))
         launchScan();
 }
@@ -6267,6 +6328,10 @@ bool Ed3kHosterJoin::takeUp(const QString& metPath, std::unique_ptr<Entry> e, Ta
     }
     known.keys.insert(e->key);
     it.id = m_nextId++;
+    if (const int to = m_categoryRemaps.apply(it.category); to != it.category) {
+        it.category = to;
+        e->metDirty = true;
+    }
     if (it.state != State::Failed)
         known.urls.insert(it.url, it.id);
     // a package by its name: the one of that name here, else a new one
@@ -6482,6 +6547,8 @@ QJsonObject Ed3kHosterJoin::toJson(const Entry& e) const
         o.insert(QStringLiteral("find"), it.find);
     if (it.packageId != 0 && it.packageFind != 0)
         o.insert(QStringLiteral("pkgFind"), it.packageFind);
+    if (it.category != 0)
+        o.insert(QStringLiteral("category"), it.category);
     if (!it.destDir.isEmpty())
         o.insert(QStringLiteral("destDir"), it.destDir);
     if (!it.passwords.isEmpty())
@@ -6535,6 +6602,7 @@ void Ed3kHosterJoin::fromJson(const QJsonObject& o, Entry& e)
     it.packagePriority = std::clamp(o.value(QStringLiteral("pkgPrio")).toInt(), kMinPriority, kMaxPriority);
     it.find = std::clamp(o.value(QStringLiteral("find")).toInt(), -1, 1);
     it.packageFind = std::clamp(o.value(QStringLiteral("pkgFind")).toInt(), -1, 1);
+    it.category = std::max(0, o.value(QStringLiteral("category")).toInt());
     it.destDir = o.value(QStringLiteral("destDir")).toString();
     it.metaRelease = o.value(QStringLiteral("metaRelease")).toString();
     for (const QJsonValue& pw : o.value(QStringLiteral("passwords")).toArray())
@@ -6578,6 +6646,7 @@ std::unique_ptr<Ed3kHosterJoin::Entry> Ed3kHosterJoin::readMet(const QString& me
         return nullptr;
     auto e = std::make_unique<Entry>();
     fromJson(o, *e);
+    e->metSum = metSumOf(metPath, o);   // as on disk: what changes below is written
     Item& it = e->item;
     if (it.url.isEmpty() || it.state == State::Complete)
         return nullptr;
@@ -6627,9 +6696,38 @@ void Ed3kHosterJoin::writeMet(Entry& e)
     o.insert(QStringLiteral("format"), kMetFormat);
     o.insert(QStringLiteral("v"), kMetVersion);
     const QString path = metPathOf(e);
+    // was: written at each state change: hundreds queued at a start and a stop, a slow mount
+    // never got through them (shutdown hung, hash states behind them lost)
+    QByteArray sum = metSumOf(path, o);
+    if (sum == e.metSum && !blobWriteFailed(path)) {
+        e.metDirty = false;
+        return;
+    }
+    e.metSum = std::move(sum);
     // its folder made by the writer: mkpath here stalled the core on a busy disk
     writeBlobLater(path, spanOf(QJsonDocument(o).toJson(QJsonDocument::Indented)));   // the writer logs a failure
     e.metDirty = false;
+}
+
+QByteArray Ed3kHosterJoin::metSumOf(const QString& path, QJsonObject o)
+{
+    // takeUp() makes all others Queued
+    switch (State(o.value(QStringLiteral("state")).toInt())) {
+    case State::Paused:
+    case State::Gone:
+    case State::Failed:
+    case State::NoResolver:
+    case State::Complete:
+        break;
+    default:
+        o.remove(QStringLiteral("state"));
+        o.remove(QStringLiteral("reason"));
+        o.remove(QStringLiteral("reasonArg"));
+    }
+    QCryptographicHash h(QCryptographicHash::Md5);
+    h.addData(path.toUtf8());
+    h.addData(QJsonDocument(o).toJson(QJsonDocument::Compact));
+    return h.result();
 }
 
 QString Ed3kHosterJoin::partPathFor(const Entry& e) const
@@ -7064,6 +7162,7 @@ void Ed3kHosterJoin::unpackEnded(const HosterUnpackResult& r, const QString& gon
     const bool later = !r.ok && !r.passwordRequired && std::exchange(m_unpackUnsure, false);
     bool held = false;   // a volume bought through proxies and not proven (proxy.md §6.3)
     QSet<quint32> packages;
+    quint32 first = 0;   // the set's first item
     for (auto& [id, ep] : m_items) {
         Entry& e = *ep;
         if (e.item.state != State::Complete || e.item.reason != Reason::Unpacking
@@ -7071,6 +7170,8 @@ void Ed3kHosterJoin::unpackEnded(const HosterUnpackResult& r, const QString& gon
             || Ed3kHosterUnpack::setKey(QFileInfo(e.item.file).fileName()) != key)
             continue;
         packages.insert(e.item.packageId);
+        if (first == 0)
+            first = id;
         if (gone.isEmpty()) {
             e.extractNow = 0;
             e.unpackedTo.clear();
@@ -7121,6 +7222,8 @@ void Ed3kHosterJoin::unpackEnded(const HosterUnpackResult& r, const QString& gon
     if (!held)
         published(r.files);
     queueUnpacks();
+    if (r.ok && first != 0)
+        emit downloadFinished(first, r.files);
 }
 
 void Ed3kHosterJoin::dropVolumes(const QString& dir, const QStringList& volumes)
@@ -7254,6 +7357,9 @@ void Ed3kHosterJoin::shareDone(Entry& e)
 {
     // the values are needed once only: the engine keeps its own copy
     const ffi::Bytes blocks = std::exchange(e.blocks, {});
+    // was: gone with the engine's copy at a stop, the file was read again after a restart
+    if (m_hashed && m_prefs.shareFiles && !e.item.unverified && e.root && e.item.size > 0 && !blocks.empty())
+        m_hashed(e.item.file, FileHash{*e.root, e.item.size, blocks});
     // stopped (a move ended after it): the share list has the file
     if (!m_started || !m_prefs.shareFiles || e.item.unverified || !e.root || e.item.size == 0 || sharedElsewhere(*e.root))
         return;

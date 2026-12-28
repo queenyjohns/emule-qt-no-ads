@@ -178,6 +178,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="..\tst_IrcTabActivity.cpp" />
+    <QtRcc Include="..\..\resources\emuleqt.qrc" />
   </ItemGroup>
   <ItemGroup>
     <CustomBuild Include="..\tst_IrcTabActivity.cpp.moc.cbt">

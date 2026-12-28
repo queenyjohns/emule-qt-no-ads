@@ -102,6 +102,7 @@ SOURCES += \
     KnownClientRows.cpp \
     BtCreateBridge.cpp \
     BtFileIndex.cpp \
+    LandedCategories.cpp \
     LandedFiles.cpp \
     SharedFileOrigins.cpp \
     Ed3kBridge.cpp \
@@ -130,6 +131,7 @@ SOURCES += \
     ArchiveListingBridge.cpp \
     ArchiveCopies.cpp \
     DaemonApiBackend.cpp \
+    DownloadMover.cpp \
     DaemonHosterWebBackend.cpp \
     DaemonEd3kWebBackend.cpp \
     DaemonIndexerWebBackend.cpp \
@@ -151,6 +153,7 @@ SOURCES += \
     UsenetRetryGrabber.cpp \
     BandwidthCoordinator.cpp \
     ScheduleNetworkBridge.cpp \
+    CompletionRunner.cpp \
     WinShutdownHandler.cpp
 
 HEADERS += \
@@ -167,6 +170,7 @@ HEADERS += \
     RowDelta.h \
     BtCreateBridge.h \
     BtFileIndex.h \
+    LandedCategories.h \
     LandedFiles.h \
     SharedFileOrigins.h \
     Ed3kBridge.h \
@@ -193,6 +197,7 @@ HEADERS += \
     Ed3kHosterBridge.h \
     ArchiveContentsBridge.h \
     DaemonApiBackend.h \
+    DownloadMover.h \
     DaemonHosterWebBackend.h \
     DaemonEd3kWebBackend.h \
     BridgeAsk.h \
@@ -213,6 +218,7 @@ HEADERS += \
     UsenetRetryGrabber.h \
     BandwidthCoordinator.h \
     ScheduleNetworkBridge.h \
+    CompletionRunner.h \
     WinShutdownHandler.h
 
 # generated eNode Meta API messages (core.pro)

@@ -107,6 +107,9 @@ public:
     /// {ports, network, tcpPort, udpPort}: what became of a port change (PortChangeNotice)
     static void insertPortResult(QCborMap& map, const PrefApplyOutcome& outcome);
     [[nodiscard]] static QCborArray categoryList();
+    /// SearchFile::KnownType of each GetKnownTypes key, in order; 0 = unreadable key.
+    /// @p folders receives the local folder of each.
+    [[nodiscard]] static QList<int> knownTypesOf(const QStringList& keys, QStringList* folders = nullptr);
     /// Replaces the category list. An entry with `oldIndex` is an existing one.
     static ops::Status storeCategories(const QCborArray& incoming);
 
@@ -154,6 +157,7 @@ private:
     void handleHandshake(const Ipc::IpcMessage& msg);
     void handleGetDownloads(const Ipc::IpcMessage& msg);
     void handleGetDownload(const Ipc::IpcMessage& msg);
+    void handleGetMediaInfo(const Ipc::IpcMessage& msg);
     void handlePauseDownload(const Ipc::IpcMessage& msg);
     void handleResumeDownload(const Ipc::IpcMessage& msg);
     void handleCancelDownload(const Ipc::IpcMessage& msg);
@@ -191,6 +195,7 @@ private:
     void handleGetSharedFiles(const Ipc::IpcMessage& msg);
     void handleSetSharedFilePriority(const Ipc::IpcMessage& msg);
     void handleSetPowerShareMode(const Ipc::IpcMessage& msg);
+    void handleSetSharedFileCategory(const Ipc::IpcMessage& msg);
     void handleReloadSharedFiles(const Ipc::IpcMessage& msg);
     void handleRetryFailedHashes(const Ipc::IpcMessage& msg);
     void handleGetHashingFiles(const Ipc::IpcMessage& msg);
@@ -201,6 +206,7 @@ private:
     void handleAddFriend(const Ipc::IpcMessage& msg);
     void handleRemoveFriend(const Ipc::IpcMessage& msg);
     void handleSendChatMessage(const Ipc::IpcMessage& msg);
+    void handleSendFriendMessage(const Ipc::IpcMessage& msg);
     void handleSetFriendSlot(const Ipc::IpcMessage& msg);
     void handleRenameFriend(const Ipc::IpcMessage& msg);
     void handleEndChatSession(const Ipc::IpcMessage& msg);
@@ -300,6 +306,8 @@ private:
     void handleSetIndexerFeeds(const Ipc::IpcMessage& msg);
     void handlePollIndexerFeedNow(const Ipc::IpcMessage& msg);
     void handleShowIndexerFeed(const Ipc::IpcMessage& msg);
+    void handleGetArrFeedStatus(const Ipc::IpcMessage& msg);
+    void handlePollArrWanted(const Ipc::IpcMessage& msg);
     void handleInspectIndexerResult(const Ipc::IpcMessage& msg);
 
     // Usenet (720-799)
@@ -357,6 +365,9 @@ private:
     void handleRequestSearchPreview(const Ipc::IpcMessage& msg);
     void handleGetClientDetails(const Ipc::IpcMessage& msg);
     void handleGetSharedFileDetails(const Ipc::IpcMessage& msg);
+    /// Replies @p details plus sizeOnDisk and, with @p readMedia, the media info read from
+    /// @p path on a worker thread; @p size: the whole file's.
+    void sendWithMediaInfo(int seqId, const QCborMap& details, const QString& path, uint64 size, bool readMedia);
     void handleGetSearchResultDetails(const Ipc::IpcMessage& msg);
     void handleGetServerState(const Ipc::IpcMessage& msg);
     void handleGetServerMessages(const Ipc::IpcMessage& msg);

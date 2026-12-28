@@ -46,6 +46,7 @@
 #include <QThreadPool>
 #include <QLoggingCategory>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -54,9 +55,14 @@
 #include <thread>
 #include <vector>
 
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
+
 #ifndef Q_OS_WIN
 #include <cerrno>
 #include <csignal>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -69,6 +75,19 @@ static void unixSignalHandler(int)
     // Async-signal-safe: just write a byte to wake the signal thread
     char a = 1;
     ::write(s_sigFd[1], &a, sizeof(a));
+}
+
+/// macOS starts programs with 256 open files, Linux with 1024: too few for peers + shared
+/// files + hosters. Once out, accept() fails and we look firewalled.
+static void raiseOpenFileLimit()
+{
+    constexpr rlim_t kWanted = 10240;   // macOS OPEN_MAX: more may be refused
+    rlimit limit{};
+    if (::getrlimit(RLIMIT_NOFILE, &limit) != 0 || limit.rlim_cur == RLIM_INFINITY
+        || limit.rlim_cur >= kWanted)
+        return;
+    limit.rlim_cur = limit.rlim_max == RLIM_INFINITY ? kWanted : std::min(kWanted, limit.rlim_max);
+    ::setrlimit(RLIMIT_NOFILE, &limit);
 }
 #endif
 
@@ -202,6 +221,21 @@ void writeRunMarker(const QString& configDir)
         marker.write(QByteArray::number(QCoreApplication::applicationPid()));
 }
 
+/// Reads the whole exe into memory on a worker. Else the main thread waits for the disk at each
+/// page it first touches: 8 s stall in the core start on a busy disk (report 104).
+void prefetchOwnImage()
+{
+#ifdef Q_OS_WIN
+    std::thread([] {
+        auto* base = reinterpret_cast<BYTE*>(::GetModuleHandleW(nullptr));
+        const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+        const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+        WIN32_MEMORY_RANGE_ENTRY range{base, nt->OptionalHeader.SizeOfImage};
+        ::PrefetchVirtualMemory(::GetCurrentProcess(), 1, &range, 0);   // a hint: failing costs nothing
+    }).detach();
+#endif
+}
+
 } // namespace
 
 int main(int argc, char* argv[])
@@ -209,6 +243,7 @@ int main(int argc, char* argv[])
 #ifndef Q_OS_WIN
     // Ignore SIGPIPE — writing to a disconnected client socket must not kill the daemon.
     std::signal(SIGPIPE, SIG_IGN);
+    raiseOpenFileLimit();
 #endif
 
     // Before anything is started from here
@@ -465,6 +500,7 @@ int main(int argc, char* argv[])
     // Both locks ours: a marker still there is the last core's, which never reached its exit
     const QString lastRun = lastRunNote(configDir);
     writeRunMarker(configDir);
+    prefetchOwnImage();
 
     // A stuck event loop leaves its stack in crashes/ (report 20). Before start(): a slow core
     // start (the GUI waits for it) leaves a stack each limit, marked as the start

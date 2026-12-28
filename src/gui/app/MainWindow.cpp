@@ -61,6 +61,7 @@
 #include "utils/WebShareLink.h"
 #include "utils/Appearance.h"
 #include "utils/Ed2kLinkImporter.h"
+#include "utils/FileMissingNotice.h"
 #include "utils/IpcFeedback.h"
 #include "utils/PanelPoller.h"
 #include "utils/PreviewLauncher.h"
@@ -1026,11 +1027,7 @@ void MainWindow::setEd3kStatus(const QCborMap& status)
     const qint64 class4 = status.value(QStringLiteral("class4")).toInteger();
     const qint64 class6 = status.value(QStringLiteral("class6")).toInteger();
     const bool router = status.value(QStringLiteral("router")).toBool();
-    // behind NAT on every family it knows of, and no router duty; not while a reach test
-    // still runs: a cone class shows before the test can prove the port open
-    const bool natChecking = status.value(QStringLiteral("natChecking")).toInteger() != 0;
-    const bool firewalled = !router && !natChecking && class4 != 1 && class6 != 1
-        && (class4 > 1 || class6 > 1);
+    const bool firewalled = NetworkInfoDialog::ed3kFirewalled(status);
     // Pane shows the full state where it fits, else the network name; colour carries the state
     QString state;
     // if (contacts > 0 && !firewalled) {
@@ -3152,6 +3149,8 @@ void MainWindow::setupPages()
 
     connect(m_transferPanel, &TransferPanel::networkDetailsRequested, this, &MainWindow::showNetworkDetails);
     connect(m_transferPanel, &TransferPanel::networkPreviewRequested, this, &MainWindow::previewNetworkJob);
+    connect(m_transferPanel, &TransferPanel::connectionOptionsRequested, this,
+            [this] { showOptionsDialog(OptionsDialog::PageConnection); });
 
     // Tab 4: Shared Files
     m_sharedFilesPanel = new SharedFilesPanel(this);
@@ -4172,7 +4171,7 @@ void MainWindow::openFreeSpaceDisk()
     // a remote core's path names a disk of another machine
     if (m_statusFreeSpacePath.isEmpty() || !m_ipc || !m_ipc->isLocalConnection())
         return;
-    QDesktopServices::openUrl(QUrl::fromLocalFile(m_statusFreeSpacePath));
+    openLocal(this, m_statusFreeSpacePath);
 }
 
 void MainWindow::updateSessionTotalsLabel()

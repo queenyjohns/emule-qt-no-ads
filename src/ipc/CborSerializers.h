@@ -225,7 +225,7 @@ inline void insertFakeVerdict(QCborMap& m, const FakeFileVerdict& verdict)
         // Advanced-mode per-file settings (MFC Source Handling / Preview submenus)
         {QStringLiteral("privateMaxSources"),   static_cast<qint64>(f.privateMaxSources())},
         {QStringLiteral("previewPrio"),         f.previewPrio()},
-        {QStringLiteral("pauseOnPreview"),      f.isPausingOnPreview()},
+        {QStringLiteral("pauseOnPreview"),      f.pauseOnPreview()},
         {QStringLiteral("hashsetNeeded"),       f.partCount() > 1 && f.isMD4HashsetNeeded()},
         {QStringLiteral("lastReception"),       static_cast<qint64>(f.lastReceptionDate())},
         {QStringLiteral("addedOn"),             static_cast<qint64>(f.createdDate())},
@@ -810,6 +810,8 @@ namespace eMule::Ipc {
         n.insert(QStringLiteral("firewalled"), v.firewalled);
         n.insert(QStringLiteral("dataPath"), v.dataPath);
         n.insert(QStringLiteral("failed"), v.failed);
+        if (v.retryInMs > 0)   // absent: failed for the session
+            n.insert(QStringLiteral("retryInSec"), static_cast<qint64>((v.retryInMs + 999) / 1000));
         n.insert(QStringLiteral("active"), v.active);
         QCborArray paths;
         for (const natt::PathKind k : v.paths) {

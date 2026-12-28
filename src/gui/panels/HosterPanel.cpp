@@ -12,7 +12,9 @@
 
 #include "app/IpcClient.h"
 #include "app/UiState.h"
+#include "controls/CategoryTabBar.h"
 #include "controls/FilterEdit.h"
+#include "prefs/CategoryView.h"
 #include "controls/ElidedLabel.h"
 #include "controls/HighSpeedCreditsLabel.h"
 #include "controls/StatusFilterBar.h"
@@ -20,6 +22,7 @@
 #include "controls/TorrentProgressDelegate.h"
 #include "dialogs/HosterProxyDialog.h"
 #include "dialogs/HosterPuzzleDialog.h"
+#include "dialogs/MediaInfoDialog.h"
 #include "utils/HosterLinkPrivacy.h"
 #include "panels/LinkGrabberPanel.h"
 #include "panels/HosterUploadsPanel.h"
@@ -95,7 +98,7 @@ using Ipc::IpcMsgType;
 namespace {
 
 enum Column { ColName, ColSize, ColProgress, ColSpeed, ColHoster, ColStatus, ColSource, ColNumber, ColRemaining, ColPriority,
-              ColCount };   // append only: saved layouts
+              ColCategory, ColCount };   // append only: saved layouts
 
 /// ColName data: the item id (0 on a package row) and the package id of a package row
 constexpr int kItemIdRole = Qt::UserRole + 1;
@@ -108,9 +111,10 @@ constexpr int kHostRole = Qt::UserRole + 4;
 constexpr int kHostsRole = Qt::UserRole + 5;
 /// ColName: fetched for an ed3k node (hoster proxy), read-only; on its package row too
 constexpr int kServedRole = Qt::UserRole + 6;
-/// Proxy cache rows (GetProxyCache): read-only items and their package, past the daemon's
-/// served ids (1 << 40 on)
+/// Proxy cache rows (GetProxyCache): read-only items, past the daemon's served ids (1 << 40 on)
 constexpr qint64 kCacheBase = qint64(1) << 41;
+/// The "Proxy downloads" row over all proxy rows and node packages; the largest package id
+constexpr qint64 kProxyRoot = kCacheBase;
 /// buckets of a hoster progress bar
 constexpr int kBarBuckets = 128;
 
@@ -498,7 +502,7 @@ HosterPanel::HosterPanel(QWidget* parent)
     m_filterBar->setRowOn(theUiState.showHosterStatusFilter());
     m_filter = m_filterBar->activeFilter();
     connect(m_filterBar, &StatusFilterBar::filterChanged, this, &HosterPanel::setFilter);
-    // the hoster proxy's cache (Shared Files › Proxy cache) as rows here, ext controls only
+    // all hoster proxy rows: links fetched for nodes and the cache (Shared Files › Proxy cache), ext controls only
     auto* filterRow = new QHBoxLayout;
     filterRow->setContentsMargins(0, 0, 0, 0);
     m_filterBar->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
@@ -515,6 +519,11 @@ HosterPanel::HosterPanel(QWidget* parent)
     });
     filterRow->addWidget(m_showCache);
     filterRow->addStretch(1);
+    // category tabs here: the button row above is full at normal window widths
+    m_categoryTabBar = new CategoryTabBar;
+    filterRow->addWidget(m_categoryTabBar);
+    filterRow->addWidget(m_categoryTabBar->listButton());
+    m_categoryTabBar->setRowCounter([this](int category) { return rowsInCategory(category); });
     layout->addLayout(filterRow);
     updateFilterCounts();
     setAcceptDrops(true);
@@ -523,7 +532,7 @@ HosterPanel::HosterPanel(QWidget* parent)
     m_tree->setObjectName(QStringLiteral("hosterList"));
     m_tree->setColumnCount(ColCount);
     m_tree->setHeaderLabels({tr("File Name"), tr("Size"), tr("Progress"), tr("Speed"), tr("Hoster"), tr("Status"),
-                             tr("Source"), tr("Number"), tr("Remaining"), tr("Priority")});
+                             tr("Source"), tr("Number"), tr("Remaining"), tr("Priority"), tr("Category")});
     m_tree->headerItem()->setToolTip(ColPriority, tr("Which queued download starts first (Default: its package's)"));
     m_tree->headerItem()->setToolTip(ColNumber, tr("The order the downloads were added in"));
     m_tree->setRootIsDecorated(true);   // packages hold their items
@@ -557,6 +566,19 @@ HosterPanel::HosterPanel(QWidget* parent)
     m_textFilter->setIgnoredColumns({ColProgress});   // bar only
     m_textFilter->setHeader(m_tree->header());
     connect(m_textFilter, &FilterEdit::filterChanged, this, &HosterPanel::setTextFilter);
+    connect(m_categoryTabBar, &CategoryTabBar::currentCategoryChanged, this, [this] {
+        applyAllFilters();
+        updateFilterCounts();   // the state counts are per tab
+    });
+    connect(m_categoryTabBar, &CategoryTabBar::categoriesReloaded, this, [this] {
+        for (auto it = m_rows.cbegin(); it != m_rows.cend(); ++it)
+            setCategoryCell(it.value(), int(m_items.value(it.key()).value(QStringLiteral("category")).toInteger()));
+        for (const qint64 id : m_packages.keys())
+            updatePackage(id);
+        applyAllFilters();
+        updateFilterCounts();
+    });
+    connect(m_categoryTabBar, &CategoryTabBar::menuRequested, this, &HosterPanel::populateCategoryMenu);
     m_tree->header()->setStretchLastSection(true);
     // favicon + server flag before the hoster, as in Options; every host on a package row
     CountryFlags::bindFlagColumn(m_tree, ColHoster);
@@ -619,11 +641,22 @@ HosterPanel::HosterPanel(QWidget* parent)
 
 HosterPanel::~HosterPanel() = default;
 
+void HosterPanel::setStreamToken(const QString& token)
+{
+    m_streamToken = token;
+    m_categoryTabBar->setStreamToken(token);   // Open Incoming Folder against a remote core
+}
+
 void HosterPanel::setIpcClient(IpcClient* ipc)
 {
     m_ipc = ipc;
+    m_categoryTabBar->setIpcClient(ipc);
     if (!m_ipc)
         return;
+    connect(m_ipc, &IpcClient::connected, this, [this] { m_categoryTabBar->requestCategories(); });
+    connect(m_ipc, &IpcClient::categoriesChanged, this, [this] { m_categoryTabBar->requestCategories(); });
+    if (m_ipc->isConnected())
+        m_categoryTabBar->requestCategories();
     // the ed3k sources of joined items change without a push
     m_sourcePoller = new PanelPoller(this, [this] { pollSources(); });
     m_sourcePoller->setInterval(2000);
@@ -722,8 +755,8 @@ void HosterPanel::showItem(qint64 id)
     m_tabs->setCurrentIndex(0);
     if (row->isHidden())
         setFilter(FilterAll);
-    if (row->parent())
-        row->parent()->setExpanded(true);
+    for (QTreeWidgetItem* p = row->parent(); p; p = p->parent())
+        p->setExpanded(true);
     m_tree->setCurrentItem(row);
     m_tree->scrollToItem(row);
 }
@@ -740,6 +773,7 @@ void HosterPanel::applyDisplayOptions()
 {
     m_filterBar->setRowOn(theUiState.showHosterStatusFilter());
     m_textFilter->setShown(thePrefs.showExtControls());
+    m_categoryTabBar->applyDisplayOptions();
     m_showCache->setVisible(thePrefs.showExtControls());
     applyProxyCache(m_cacheRows);
     pollProxyCache();
@@ -961,6 +995,7 @@ void HosterPanel::refresh()
         m_rows.clear();
         m_packages.clear();
         m_items.clear();
+        m_servedItems.clear();
         m_bulkFill = true;
         m_bulkPackages.clear();
         for (const QCborValue& v : res.value(QStringLiteral("items")).toArray())
@@ -1032,6 +1067,12 @@ void HosterPanel::upsert(const QCborMap& item)
     const qint64 id = item.value(QStringLiteral("id")).toInteger();
     if (id == 0)
         return;
+    const bool served = item.value(QStringLiteral("served")).toBool();
+    if (served && !item.value(QStringLiteral("proxyCache")).toBool()) {
+        m_servedItems[id] = item;   // kept while hidden: the switch shows it again
+        if (!proxyRowsShown())
+            return;
+    }
     const QCborMap old = m_items.value(id);
     const qint64 oldPackage = old.value(QStringLiteral("packageId")).toInteger();
     // an extraction that just ended wanting a password asks for one (not a refresh's rows)
@@ -1049,21 +1090,18 @@ void HosterPanel::upsert(const QCborMap& item)
     }
     m_items[id] = item;
     const qint64 pkg = item.value(QStringLiteral("packageId")).toInteger();
-    const bool served = item.value(QStringLiteral("served")).toBool();
-    QString pkgName = item.value(QStringLiteral("package")).toString();
-    if (served && !item.value(QStringLiteral("proxyCache")).toBool()) {
-        // a node's links: named after the node
-        QString node = item.value(QStringLiteral("nodeName")).toString();
-        if (node.isEmpty())
-            node = item.value(QStringLiteral("node")).toString().left(8);
-        pkgName = tr("Hoster proxy for %1").arg(node);
-    }
-    QTreeWidgetItem* parent = pkg != 0 ? packageRow(pkg, pkgName) : nullptr;
-    if (parent && served && !parent->data(ColName, kServedRole).toBool()) {
-        // proxy packages: the toolbar's hoster icon, not a folder
-        static const QIcon hoster = skinIcon(QStringLiteral(":/icons/Hoster.ico"));
-        parent->setData(ColName, kServedRole, true);
-        parent->setIcon(ColName, hoster);
+    QTreeWidgetItem* parent = nullptr;
+    if (served) {
+        parent = packageRow(kProxyRoot, tr("Proxy downloads"), true);
+        if (pkg != 0 && pkg != kProxyRoot) {
+            // a node's links: a package under it, named after the node
+            QString node = item.value(QStringLiteral("nodeName")).toString();
+            if (node.isEmpty())
+                node = item.value(QStringLiteral("node")).toString().left(8);
+            parent = packageRow(pkg, tr("Hoster proxy for %1").arg(node), true, parent);
+        }
+    } else if (pkg != 0) {
+        parent = packageRow(pkg, item.value(QStringLiteral("package")).toString());
     }
     QTreeWidgetItem* row = m_rows.value(id);
     if (!row || row->parent() != parent || (sortedByLiveColumn() && old != item))
@@ -1095,6 +1133,8 @@ void HosterPanel::upsert(const QCborMap& item)
         m_bulkPackages.insert(oldPackage);
     if (pkg != 0)
         m_bulkPackages.insert(pkg);
+    if (served)
+        m_bulkPackages.insert(kProxyRoot);
     if (!m_bulkFill && !m_summaryTimer->isActive())
         m_summaryTimer->start();
     if (askPassword)
@@ -1103,26 +1143,37 @@ void HosterPanel::upsert(const QCborMap& item)
 
 void HosterPanel::removeRow(qint64 id)
 {
-    const qint64 pkg = m_items.take(id).value(QStringLiteral("packageId")).toInteger();
-    delete m_rows.take(id);
-    m_renumber = true;
-    if (pkg != 0)
-        m_bulkPackages.insert(pkg);
+    m_servedItems.remove(id);
+    dropRow(id);
     if (!m_summaryTimer->isActive())
         m_summaryTimer->start();
 }
 
-QTreeWidgetItem* HosterPanel::packageRow(qint64 id, const QString& name)
+void HosterPanel::dropRow(qint64 id)
+{
+    const QCborMap item = m_items.take(id);
+    delete m_rows.take(id);
+    m_renumber = true;
+    if (const qint64 pkg = item.value(QStringLiteral("packageId")).toInteger(); pkg != 0)
+        m_bulkPackages.insert(pkg);
+    if (item.value(QStringLiteral("served")).toBool())
+        m_bulkPackages.insert(kProxyRoot);
+}
+
+QTreeWidgetItem* HosterPanel::packageRow(qint64 id, const QString& name, bool proxy, QTreeWidgetItem* parent)
 {
     if (QTreeWidgetItem* row = m_packages.value(id))
         return row;
     m_sortHold.hold();
-    auto* row = new HosterRow(m_tree);
+    auto* row = parent ? new HosterRow(parent) : new HosterRow(m_tree);
     row->setData(ColName, kItemIdRole, 0);
     row->setData(ColName, kPackageIdRole, id);
     row->setText(ColName, name);
     static const QIcon folder = skinIcon(QStringLiteral(":/icons/FolderOpen.ico"));
-    row->setIcon(ColName, folder);
+    // proxy packages: the toolbar's hoster icon, not a folder
+    static const QIcon hoster = skinIcon(QStringLiteral(":/icons/Hoster.ico"));
+    row->setIcon(ColName, proxy ? hoster : folder);
+    row->setData(ColName, kServedRole, proxy);
     row->setToolTip(ColName, name);   // starts collapsed
     m_packages[id] = row;
     return row;
@@ -1137,6 +1188,17 @@ void HosterPanel::updatePackage(qint64 id)
         delete m_packages.take(id);
         return;
     }
+    // "Proxy downloads" holds files and node packages: the files of both
+    QList<qint64> files;
+    for (int i = 0; i < row->childCount(); ++i) {
+        const QTreeWidgetItem* child = row->child(i);
+        if (const qint64 itemId = child->data(ColName, kItemIdRole).toLongLong(); itemId != 0) {
+            files << itemId;
+            continue;
+        }
+        for (int j = 0; j < child->childCount(); ++j)
+            files << child->child(j)->data(ColName, kItemIdRole).toLongLong();
+    }
     qint64 size = 0;
     qint64 done = 0;
     qint64 speed = 0;
@@ -1148,10 +1210,13 @@ void HosterPanel::updatePackage(qint64 id)
     qint64 left = 0;
     QStringList hosts;
     QList<std::pair<qint64, qint64>> parts;
+    int category = -1;       // of all items, 0 when they differ
     double moveWeight = 0;   // items being moved, by size
     double moveDone = 0;
-    for (int i = 0; i < row->childCount(); ++i) {
-        const QCborMap it = m_items.value(row->child(i)->data(ColName, kItemIdRole).toLongLong());
+    for (const qint64 itemId : std::as_const(files)) {
+        const QCborMap it = m_items.value(itemId);
+        const int itemCategory = int(it.value(QStringLiteral("category")).toInteger());
+        category = category < 0 || category == itemCategory ? itemCategory : 0;
         const qint64 itemSize = it.value(QStringLiteral("size")).toInteger();
         const int state = shownState(it);
         const bool gone = !missingFolder(it).isEmpty();
@@ -1175,7 +1240,7 @@ void HosterPanel::updatePackage(qint64 id)
             !host.isEmpty() && !hosts.contains(host))
             hosts << host;
     }
-    const int total = row->childCount();
+    const int total = int(files.size());
     const double pct = complete == total ? 100.0 : (size > 0 ? 100.0 * double(done) / double(size) : 0.0);
     row->setText(ColSize, size > 0 ? formatByteSize(size) : QString());
     row->setData(ColSize, Qt::UserRole, size);
@@ -1205,9 +1270,9 @@ void HosterPanel::updatePackage(qint64 id)
         status = tr("Files missing") + QStringLiteral(", ") + status;
     row->setText(ColStatus, status);
     row->setToolTip(ColStatus, status);
-    const int pkgPrio = int(m_items.value(row->child(0)->data(ColName, kItemIdRole).toLongLong())
-                                .value(QStringLiteral("packagePriority")).toInteger());
+    const int pkgPrio = int(m_items.value(files.value(0)).value(QStringLiteral("packagePriority")).toInteger());
     setPriorityCell(row, pkgPrio, pkgPrio);
+    setCategoryCell(row, category);
     syncPackageVisibility(row);
 }
 
@@ -1262,6 +1327,7 @@ void HosterPanel::fillRow(QTreeWidgetItem* row, const QCborMap& it)
     const int pkgPrio = int(it.value(QStringLiteral("packagePriority")).toInteger());
     setPriorityCell(row, prio, prio != 0 ? prio : pkgPrio,
                     prio == 0 && pkgPrio != 0 ? gui::hosterPriorityFollowsTip(pkgPrio) : QString());
+    setCategoryCell(row, int(it.value(QStringLiteral("category")).toInteger()));
     const bool known = it.value(QStringLiteral("verified")).toBool();
     if (it.value(QStringLiteral("proxyCache")).toBool()) {
         const QString served = servedStatusText(it);
@@ -1389,6 +1455,10 @@ void HosterPanel::showContextMenu(const QPoint& pos)
     // its own "Find links on ed3k": "Show more controls" only
     QActionGroup* findGroup = thePrefs.showExtControls()
         ? gui::addHosterFindMenu(menu, findNow, m_findOnEd3k, !prioPackages.isEmpty() || !prioItems.isEmpty()) : nullptr;
+    m_categoryTabBar->addAssignMenu(&menu, [this, ids](int category) {
+        sendValue({}, {}, ids, QStringLiteral("category"), category);
+    }, std::ranges::any_of(ids, [this](qint64 id) { return m_items.value(id).value(QStringLiteral("category")).toInteger() > 0; }))
+        ->setEnabled(!ids.isEmpty());
     // hoster proxies (proxy.md): only with the switch on, or for what uses them already
     QList<qint64> proxyIds;
     QList<qint64> proxyStopIds;
@@ -1424,6 +1494,12 @@ void HosterPanel::showContextMenu(const QPoint& pos)
     // what the archives of the item (its package) hold, from ed3k (hoster.md §6.1)
     QAction* contents = menu.addAction(menuIcon("FileInfo.ico"), tr("Archive Contents..."));
     contents->setEnabled(ids.size() == 1);
+    // codecs, languages, subtitles of what Preview plays
+    QAction* media = nullptr;
+    if (thePrefs.showExtControls()) {
+        media = menu.addAction(menuIcon("MediaInfo.ico"), tr("Media Info..."));
+        media->setEnabled(previewId != 0 && m_ipc && m_ipc->isConnected());
+    }
     // #187: items to another folder (out of disk space, mostly); done files go along, and
     // the rest of a package completes there
     QAction* move = nullptr;
@@ -1515,6 +1591,9 @@ void HosterPanel::showContextMenu(const QPoint& pos)
         copyLinks();
     } else if (chosen && chosen == move) {
         moveToFolder();
+    } else if (chosen && chosen == media) {
+        (new MediaInfoDialog(m_ipc, QStringLiteral("hoster"), QString::number(previewId),
+                             m_items.value(previewId).value(QStringLiteral("name")).toString(), this))->show();
     } else if (chosen == contents && ids.size() == 1) {
         const QCborMap it = m_items.value(ids.first());
         const QString pkgName = it.value(QStringLiteral("package")).toString();
@@ -1525,8 +1604,7 @@ void HosterPanel::showContextMenu(const QPoint& pos)
                                               title, this);
         dlg->show();
     } else if (chosen == folder && !folderDir.isEmpty()) {
-        if (!localCore() || requireLocalFile(this, folderNeeds))
-            QDesktopServices::openUrl(QUrl::fromLocalFile(folderDir));
+        openFolderOf(folderNeeds, folderDir, {});
     } else if (chosen == add) {
         promptAddLinks();
     } else if (chosen == dlc) {
@@ -1643,8 +1721,12 @@ void HosterPanel::act(const QString& op)
 {
     if (!m_ipc)
         return;
-    const QList<qint64> ids = selectedIds();
-    if (ids.isEmpty())
+    sendOp(selectedIds(), op);
+}
+
+void HosterPanel::sendOp(const QList<qint64>& ids, const QString& op)
+{
+    if (!m_ipc || ids.isEmpty())
         return;
     // one request for all: per item, a package of thousands took minutes, queued ones started meanwhile
     QCborArray list;
@@ -2037,9 +2119,17 @@ void HosterPanel::openRow(QTreeWidgetItem* row)
     if (!row)
         return;
     const QCborMap it = m_items.value(row->data(ColName, kItemIdRole).toLongLong());
-    if (it.value(QStringLiteral("state")).toInteger() == kStateComplete && !it.value(QStringLiteral("served")).toBool()
-        && (!localCore() || requireLocalFile(this, openTargetOf(it), it.value(QStringLiteral("name")).toString())))
-        QDesktopServices::openUrl(QUrl::fromLocalFile(folderOf(it)));
+    if (it.value(QStringLiteral("state")).toInteger() == kStateComplete && !it.value(QStringLiteral("served")).toBool())
+        openFolderOf(openTargetOf(it), folderOf(it), it.value(QStringLiteral("name")).toString());
+}
+
+void HosterPanel::openFolderOf(const QString& needs, const QString& folder, const QString& name)
+{
+    const auto open = [this, folder] { openLocal(this, folder); };
+    if (localCore())
+        whenLocalFile(this, needs, name, open);
+    else
+        open();
 }
 
 bool HosterPanel::localCore() const
@@ -2277,14 +2367,17 @@ void HosterPanel::applyAllFilters()
 
 void HosterPanel::applyFilter(QTreeWidgetItem* row)
 {
-    // A package name matches all its items
+    // A package name matches all its items, "Proxy downloads" those of its packages
     const auto textMatches = [&] {
         if (FilterEdit::matches(m_textTokens, row->text(m_textColumn)))
             return true;
-        const QTreeWidgetItem* pkg = row->parent();
-        return m_textColumn == ColName && pkg && FilterEdit::matches(m_textTokens, pkg->text(ColName));
+        for (const QTreeWidgetItem* p = row->parent(); p && m_textColumn == ColName; p = p->parent())
+            if (FilterEdit::matches(m_textTokens, p->text(ColName)))
+                return true;
+        return false;
     };
-    const bool hide = !matchesFilter(m_items.value(row->data(ColName, kItemIdRole).toLongLong()), m_filter)
+    const QCborMap item = m_items.value(row->data(ColName, kItemIdRole).toLongLong());
+    const bool hide = !matchesFilter(item, m_filter) || !inCategory(item, m_categoryTabBar->currentCategory())
                       || (!m_textTokens.isEmpty() && !textMatches());
     // only on a change: after a row was added, setHidden/setSelected sort all rows
     if (hide == row->isHidden())
@@ -2309,14 +2402,60 @@ void HosterPanel::syncPackageVisibility(QTreeWidgetItem* row)
 void HosterPanel::updateFilterCounts()
 {
     std::array<int, FilterCount> counts{};
-    for (const QCborMap& it : std::as_const(m_items))
+    const int category = m_categoryTabBar->currentCategory();
+    for (const QCborMap& it : std::as_const(m_items)) {
+        if (!inCategory(it, category))
+            continue;
         for (int f = 0; f < FilterCount; ++f)
             if (matchesFilter(it, f))
                 ++counts[std::size_t(f)];
+    }
     m_filterBar->setCounts(counts);
     // tab label: root rows = packages + loose links, as Link Grabber / Uploads
     if (m_tree)
         m_tabs->setTabText(0, tr("Downloads (%1)").arg(m_tree->topLevelItemCount()));
+}
+
+bool HosterPanel::inCategory(const QCborMap& item, int category) const
+{
+    CategoryRowFacts facts;
+    facts.category = int(item.value(QStringLiteral("category")).toInteger());
+    facts.fileName = item.value(QStringLiteral("name")).toString();
+    const auto state = shownState(item);
+    facts.unfinished = state != kStateComplete;
+    facts.state = state == kStatePaused       ? CategoryRowFacts::Paused
+                  : state > kStateComplete    ? CategoryRowFacts::Erroneous
+                  : item.value(QStringLiteral("speed")).toInteger() > 0 ? CategoryRowFacts::Transferring
+                  : state < kStateComplete    ? CategoryRowFacts::Waiting
+                                              : CategoryRowFacts::Other;
+    return categoryShowsRow(m_categoryTabBar->categories(), category, facts);
+}
+
+int HosterPanel::rowsInCategory(int category) const
+{
+    return int(std::ranges::count_if(m_items, [&](const QCborMap& it) { return inCategory(it, category); }));
+}
+
+void HosterPanel::populateCategoryMenu(QMenu* menu, int category)
+{
+    m_categoryTabBar->addViewFilterMenu(menu, category);
+    menu->addSeparator();
+    const auto addOp = [&](const char* icon, const QString& text, const QString& op) {
+        menu->addAction(menuIcon(icon), text, this, [this, category, op] {
+            QList<qint64> ids;
+            for (auto it = m_items.cbegin(); it != m_items.cend(); ++it)
+                if (!it->value(QStringLiteral("served")).toBool() && inCategory(*it, category))
+                    ids << it.key();
+            sendOp(ids, op);
+        });
+    };
+    addOp("Pause.ico", tr("&Pause"), QStringLiteral("pause"));
+    addOp("Start.ico", tr("&Resume"), QStringLiteral("resume"));
+}
+
+void HosterPanel::setCategoryCell(QTreeWidgetItem* row, int category)
+{
+    row->setText(ColCategory, category > 0 ? m_categoryTabBar->categoryTitle(category) : QString());
 }
 
 void HosterPanel::setHosterIcon(QTreeWidgetItem* row, const QString& host, bool force)
@@ -2343,14 +2482,14 @@ void HosterPanel::refreshHosterIcons(const QString& host)
     m_tree->viewport()->update();
 }
 
-bool HosterPanel::proxyCacheShown() const
+bool HosterPanel::proxyRowsShown() const
 {
     return m_showCache && m_showCache->isChecked() && thePrefs.showExtControls();
 }
 
 void HosterPanel::pollProxyCache()
 {
-    if (!proxyCacheShown() || !m_ipc || !m_ipc->isConnected())
+    if (!proxyRowsShown() || !m_ipc || !m_ipc->isConnected())
         return;
     m_ipc->sendRequest(IpcMessage(IpcMsgType::GetProxyCache), [self = QPointer(this)](const IpcMessage& r) {
         if (self && r.fieldBool(0))
@@ -2365,7 +2504,15 @@ void HosterPanel::applyProxyCache(const QCborArray& rows)
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     const bool bulk = m_bulkFill;
     m_bulkFill = true;   // counts once below
-    for (const QCborValue& v : proxyCacheShown() ? rows : QCborArray{}) {
+    // links fetched for nodes: pushed by themselves, only the switch adds or drops them here
+    const QMap<qint64, QCborMap> served = m_servedItems;   // upsert() writes to it
+    for (auto it = served.cbegin(); it != served.cend(); ++it) {
+        if (!proxyRowsShown() && m_rows.contains(it.key()))
+            dropRow(it.key());
+        else if (proxyRowsShown() && !m_rows.contains(it.key()))
+            upsert(it.value());
+    }
+    for (const QCborValue& v : proxyRowsShown() ? rows : QCborArray{}) {
         const QCborMap m = v.toMap();
         // a node's row shows it already
         if (m.value(QStringLiteral("served")).toBool())
@@ -2404,8 +2551,7 @@ void HosterPanel::applyProxyCache(const QCborArray& rows)
                         {QStringLiteral("proxyCache"), true},
                         {QStringLiteral("servedState"), whole ? 3 : fetching ? 1 : held > 0 ? 5 : 6},
                         {QStringLiteral("servedError"), error},
-                        {QStringLiteral("packageId"), kCacheBase},
-                        {QStringLiteral("package"), tr("Hoster proxy cache")}});
+                        {QStringLiteral("packageId"), kProxyRoot}});
     }
     for (auto it = m_cacheIds.begin(); it != m_cacheIds.end();) {
         if (keep.contains(it.value())) {
@@ -2415,10 +2561,7 @@ void HosterPanel::applyProxyCache(const QCborArray& rows)
         const qint64 id = it.value();
         m_cacheAt.remove(id);
         it = m_cacheIds.erase(it);
-        const qint64 pkg = m_items.take(id).value(QStringLiteral("packageId")).toInteger();
-        delete m_rows.take(id);
-        if (pkg != 0)
-            m_bulkPackages.insert(pkg);
+        dropRow(id);
     }
     m_bulkFill = bulk;
     if (!bulk)
@@ -2459,7 +2602,10 @@ void HosterPanel::updateBulkPackages()
 {
     if (m_bulkPackages.size() > 1 && sortedByLiveColumn())
         m_sortHold.hold();
-    for (const qint64 id : std::exchange(m_bulkPackages, {}))
+    // by id: "Proxy downloads" after the node packages in it
+    QList<qint64> ids = std::exchange(m_bulkPackages, {}).values();
+    std::ranges::sort(ids);
+    for (const qint64 id : std::as_const(ids))
         updatePackage(id);
 }
 

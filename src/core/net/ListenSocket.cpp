@@ -20,6 +20,7 @@
 
 #include <QHostAddress>
 
+#include <utility>
 
 namespace eMule {
 
@@ -31,6 +32,7 @@ ListenSocket::ListenSocket(QObject* parent)
     : QTcpServer(parent)
 {
     m_elapsedTimer.start();
+    watchAcceptErrors(*this);
 }
 
 ListenSocket::~ListenSocket()
@@ -105,6 +107,8 @@ bool ListenSocket::rebind(uint16 port)
 
 void ListenSocket::incomingConnection(qintptr socketDescriptor)
 {
+    m_acceptedSinceError = true;
+    m_acceptErrorLogged = false;
     // Only the hard limit: our own dialling must not lock inbound peers out. At the
     // limit MFC stops accepting and leaves callers in the backlog until there is room
     // (srchybrid/ListenSocket.cpp:2060-2073) — except during a server login, whose
@@ -207,6 +211,10 @@ void ListenSocket::process()
     if (m_acceptPaused
         && (openSockets() + 5 < thePrefs.maxConnections() || serverIsConnecting())) {
         m_acceptPaused = false;
+        resumeAll();
+    }
+    if (m_acceptFailed && !m_acceptPaused) {
+        m_acceptFailed = false;
         resumeAll();
     }
 
@@ -370,14 +378,15 @@ void ListenSocket::admitAccepted(ClientReqSocket* reqSocket)
     if (theApp.clientList && theApp.clientList->isBannedClient(peer)) {
         // MFC increments no counter on this branch — only the filter branch feeds
         // theStats.filteredclients.  Keep that split so the statistic keeps its meaning.
-        if (thePrefs.logBannedClients()) {
+        if (thePrefs.logBannedClients() && m_bannedLog.shouldLog(peer)) {
             // MFC logs the offending client's info via FindClientByIP (IP only, no port).
             // findByAddress() would need the port too, so use the IPv4 lookup and simply
             // omit the name for a v6 peer.
             const UpDownClient* banned =
                 peer.isIPv4() ? theApp.clientList->findByIP(peer.toNetworkUint32()) : nullptr;
-            logLeecher(QStringLiteral("Rejecting connection attempt of banned client %1 %2")
-                           .arg(ipstr(peer), banned ? banned->userName() : QString()));
+            logLeecher(QStringLiteral("Rejecting connection attempt of banned client %1%2; more from it are not logged for %3 min")
+                           .arg(ipstr(peer), banned ? u' ' + banned->userName() : QString(),
+                                QString::number(AddressLogLimiter::kWindowMs / 60000)));
         }
         reqSocket->safeDelete();
         return;
@@ -432,6 +441,7 @@ ListenAddressSet::BindResult ListenSocket::bindOne(const QHostAddress& address, 
     if (!isListening())
         return listenOn(*this, address, port, error);
     auto extra = std::make_unique<Extra>(*this);
+    watchAcceptErrors(*extra);
     const BindResult r = listenOn(*extra, address, port, error);
     if (r == BindResult::Ok)
         m_extras.push_back(std::move(extra));
@@ -482,6 +492,24 @@ void ListenSocket::resumeAll()
     resumeAccepting();
     for (const auto& e : m_extras)
         e->resumeAccepting();
+}
+
+void ListenSocket::watchAcceptErrors(QTcpServer& server)
+{
+    connect(&server, &QTcpServer::acceptError, this, [this, &server] {
+        // Qt keeps the first error: every emptied backlog reports it again. One that took
+        // a peer meanwhile is that echo, no new failure: go on at once.
+        if (std::exchange(m_acceptedSinceError, false)) {
+            if (!m_acceptPaused)
+                server.resumeAccepting();
+            return;
+        }
+        // a real one: process() tries again, not a busy loop
+        m_acceptFailed = true;
+        if (!std::exchange(m_acceptErrorLogged, true))
+            logWarning(QStringLiteral("ListenSocket: cannot accept incoming connections: %1. Trying again.")
+                           .arg(server.errorString()));
+    });
 }
 
 } // namespace eMule

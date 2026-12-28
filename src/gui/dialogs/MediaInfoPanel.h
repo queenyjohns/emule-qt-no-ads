@@ -5,13 +5,15 @@
 ///
 /// Shows General (Format, Length), Video (Codec, Bitrate, Resolution,
 /// Aspect Ratio, FPS) and Audio (Codec, Bitrate, Channels, Sample Rate,
-/// Language) — matching the MFC CFileInfoDialog reduced layout.
+/// Language) and all audio and subtitle tracks — matching the MFC CFileInfoDialog reduced layout.
 
 #include <QWidget>
 
 class QLabel;
 
 namespace eMule {
+
+struct MediaInfo;
 
 class MediaInfoPanel : public QWidget {
     Q_OBJECT
@@ -20,6 +22,12 @@ public:
 
     /// Set the file to analyze.  Triggers background extraction.
     void setFile(const QString& filePath, int64_t fileSize);
+
+    /// Show what was read elsewhere (the core, for a download).
+    void showInfo(const MediaInfo& info);
+
+    /// @p text in place of the values.
+    void showMessage(const QString& text);
 
     /// Clear all displayed values.
     void clear();
@@ -45,6 +53,11 @@ private:
     QLabel* m_aChannelsValue  = nullptr;
     QLabel* m_aSampleValue    = nullptr;
     QLabel* m_aLanguageValue  = nullptr;
+
+    // Every audio and subtitle track; the group hides without any
+    QWidget* m_tracksBox      = nullptr;
+    QLabel* m_audioTracks     = nullptr;
+    QLabel* m_subtitles       = nullptr;
 
     // No-info fallback
     QLabel* m_noInfoLabel     = nullptr;

@@ -168,11 +168,14 @@
     <ClCompile Include="dialogs\AddFriendDialog.cpp" />
     <ClCompile Include="dialogs\IntegrationsPage.cpp" />
     <ClCompile Include="dialogs\UploadsPage.cpp" />
+    <ClCompile Include="dialogs\AutomationPage.cpp" />
     <ClCompile Include="dialogs\Ed3kHosterUploadDialog.cpp" />
     <ClCompile Include="dialogs\Ed3kHosterUploadPage.cpp" />
     <ClCompile Include="dialogs\CategoryDialog.cpp" />
     <ClCompile Include="dialogs\AddSourceDialog.cpp" />
     <ClCompile Include="dialogs\ArchivePreviewPage.cpp" />
+    <ClCompile Include="dialogs\MediaInfoDialog.cpp" />
+    <ClCompile Include="dialogs\MediaInfoPage.cpp" />
     <ClCompile Include="dialogs\ArchivePreviewLoader.cpp" />
     <ClCompile Include="dialogs\ArchivePreviewPanel.cpp" />
     <ClCompile Include="dialogs\MediaInfoPanel.cpp" />
@@ -236,6 +239,7 @@
     <ClCompile Include="dialogs\CoreScriptDialog.cpp" />
     <ClCompile Include="dialogs\TextFileEditDialog.cpp" />
     <ClCompile Include="dialogs\PhonePairDialog.cpp" />
+    <ClCompile Include="dialogs\QrLinkDialog.cpp" />
     <ClCompile Include="utils\qrcodegen\qrcodegen.cpp" />
     <ClCompile Include="controls\CategoryFilterProxy.cpp" />
     <ClCompile Include="controls\CategoryTabBar.cpp" />
@@ -420,6 +424,7 @@
     <ClInclude Include="controls\Ed3kDownloadRows.h" />
     <ClInclude Include="controls\ListSortClick.h" />
     <ClInclude Include="dialogs\FileDetailsMerge.h" />
+    <ClInclude Include="dialogs\MediaTrackText.h" />
     <ClInclude Include="dialogs\CollectionCategory.h" />
     <ClInclude Include="dialogs\PortTest.h" />
     <ClInclude Include="dialogs\RouterPage.h" />
@@ -468,7 +473,6 @@
     <ClInclude Include="utils\DateTimeFormat.h" />
     <ClInclude Include="utils\FileTypeText.h" />
     <ClInclude Include="utils\TooltipDelayStyle.h" />
-    <ClInclude Include="utils\SharedDirState.h" />
     <ClInclude Include="utils\NotifierText.h" />
     <ClInclude Include="utils\SharedFilesFetch.h" />
     <ClInclude Include="utils\Smileys.h" />
@@ -532,6 +536,7 @@
     <QtMoc Include="dialogs\AddFriendDialog.h" />
     <QtMoc Include="dialogs\IntegrationsPage.h" />
     <QtMoc Include="dialogs\UploadsPage.h" />
+    <QtMoc Include="dialogs\AutomationPage.h" />
     <QtMoc Include="dialogs\Ed3kHosterUploadDialog.h" />
     <QtMoc Include="dialogs\Ed3kHosterUploadPage.h" />
     <QtMoc Include="dialogs\RememberedSizeDialog.h" />
@@ -539,6 +544,8 @@
     <QtMoc Include="dialogs\CategoryDialog.h" />
     <QtMoc Include="dialogs\AddSourceDialog.h" />
     <QtMoc Include="dialogs\ArchivePreviewPage.h" />
+    <QtMoc Include="dialogs\MediaInfoDialog.h" />
+    <QtMoc Include="dialogs\MediaInfoPage.h" />
     <QtMoc Include="dialogs\ArchivePreviewLoader.h" />
     <QtMoc Include="dialogs\ArchivePreviewPanel.h" />
     <QtMoc Include="dialogs\MediaInfoPanel.h" />
@@ -559,6 +566,7 @@
     <QtMoc Include="dialogs\CoreScriptDialog.h" />
     <QtMoc Include="dialogs\TextFileEditDialog.h" />
     <QtMoc Include="dialogs\PhonePairDialog.h" />
+    <QtMoc Include="dialogs\QrLinkDialog.h" />
     <QtMoc Include="controls\CategoryFilterProxy.h" />
     <QtMoc Include="controls\CategoryTabBar.h" />
     <QtMoc Include="controls\DownloadListModel.h" />

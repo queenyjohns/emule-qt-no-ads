@@ -79,6 +79,7 @@ SOURCES += \
     archive/ArchiveReader.cpp \
     archive/ArchiveListing.cpp \
     archive/ArchiveScan.cpp \
+    archive/SevenZipScan.cpp \
     archive/ArchiveContentsHook.cpp \
     archive/ExternalUnpacker.cpp \
     archive/ArchiveVolumeWriter.cpp \
@@ -242,6 +243,7 @@ SOURCES += \
     utils/BackgroundFileWriter.cpp \
     utils/BlockFileWriter.cpp \
     utils/DiskLoadLimiter.cpp \
+    utils/CompletionCommand.cpp \
     utils/HashReads.cpp \
     utils/ReadOnceHint.cpp \
     utils/StallWatchdog.cpp \
@@ -254,6 +256,11 @@ SOURCES += \
     utils/FileRelocate.cpp \
     utils/FolderList.cpp \
     utils/CandidateName.cpp \
+    utils/SearchMerge.cpp \
+    utils/RoomIdentity.cpp \
+    utils/LocalCaptchaOcr.cpp \
+    utils/FileTypeNames.cpp \
+    utils/OpenLocalPath.cpp \
     utils/PathUtils.cpp \
     utils/PerfLog.cpp \
     utils/SafeFile.cpp \
@@ -273,6 +280,7 @@ SOURCES += \
     webserver/WebServerUi.cpp \
     webserver/WebServerEd3k.cpp \
     webserver/WebServerIndexer.cpp \
+    webserver/WebServerMedia.cpp \
     webserver/WebServerArr.cpp \
     webserver/ArrCompat.cpp \
     webserver/ArrSearchBridge.cpp \
@@ -292,6 +300,7 @@ HEADERS += \
     archive/ArchiveReader.h \
     archive/ArchiveListing.h \
     archive/ArchiveScan.h \
+    archive/SevenZipScan.h \
     archive/ArchiveContentsHook.h \
     archive/ExternalUnpacker.h \
     archive/ArchiveVolumeWriter.h \
@@ -483,6 +492,7 @@ HEADERS += \
     utils/BlockFileWriter.h \
     utils/CounterRate.h \
     utils/DiskLoadLimiter.h \
+    utils/CompletionCommand.h \
     utils/HashReads.h \
     utils/ReadOnceHint.h \
     utils/StallWatchdog.h \
@@ -501,6 +511,13 @@ HEADERS += \
     utils/HosterLinkPrivacy.h \
     utils/FolderList.h \
     utils/CandidateName.h \
+    utils/SearchMerge.h \
+    utils/RoomIdentity.h \
+    utils/LocalCaptchaOcr.h \
+    utils/FileTypeNames.h \
+    utils/Base32.h \
+    utils/OfficialRooms.h \
+    utils/OpenLocalPath.h \
     utils/PathUtils.h \
     utils/SafeRemove.h \
     utils/FileTypeFilter.h \
@@ -522,6 +539,7 @@ HEADERS += \
     prefs/PreferenceSchema.h \
     webserver/ApiBackend.h \
     webserver/ApiRegistry.h \
+    webserver/ApiRowFilter.h \
     webserver/ApiTypes.h \
     webserver/OpenApiWriter.h \
     webserver/ApiEventHub.h \

@@ -135,6 +135,7 @@ QCborMap rowToCbor(const ed3k::Ed3kUploads::Row& r, qint64 nowMs)
         {QStringLiteral("buddy"), buddyOf(r.key, node)},
         // hoster proxy stream (proxy.md): the GUI shows the hoster icon second
         {QStringLiteral("proxy"), r.proxy},
+        {QStringLiteral("noCredits"), r.noCredits},
     };
     // Uploaded / Downloaded columns: file bytes with the node this daemon run, the running turn too
     if (s_uploads) {
@@ -1008,6 +1009,23 @@ bool jobJoined([[maybe_unused]] const QString& tag, [[maybe_unused]] const QStri
         return ed3k::Ed3kJoinBase::joinedAt(s_uploads->session(), tag, owner).value_or(false);
 #endif
     return false;
+}
+
+QStringList otherNetworks([[maybe_unused]] const QString& tag, [[maybe_unused]] const QString& owner)
+{
+#ifdef EMULE_HAVE_ED3K
+    static QHash<QString, QStringList> s_nets;
+    static QElapsedTimer s_read;
+    if (!s_uploads)
+        return {};
+    if (!s_read.isValid() || s_read.hasExpired(5000)) {
+        s_nets = ed3k::Ed3kJoinBase::otherNetworksAt(s_uploads->session());
+        s_read.start();
+    }
+    return s_nets.value(tag + u'|' + owner);
+#else
+    return {};
+#endif
 }
 
 std::optional<QCborMap> detailsByEd2kHash(const QByteArray& userHash)

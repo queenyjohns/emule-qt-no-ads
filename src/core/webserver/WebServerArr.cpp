@@ -614,8 +614,8 @@ QHttpServerResponse WebServer::qbitAdd(const QUrlQuery& args, const QHttpServerR
     if (!category.isEmpty()) {
         // qBittorrent creates a missing category on add
         categoryIndex = qbitCategoryIndex(category, true);
-        if (categoryIndex < 0)
-            categoryIndex = 0;
+        if (categoryIndex < 0)   // list full: without its category Arr never sees the download
+            return text("Fails.", QHttpServerResponse::StatusCode::Conflict);
     }
     const bool paused = truthy(arg(args, "paused")) || truthy(arg(args, "stopped"));
 
@@ -657,11 +657,14 @@ QHttpServerResponse WebServer::qbitAdd(const QUrlQuery& args, const QHttpServerR
     return text("Ok.");
 }
 
-int WebServer::qbitCategoryIndex(const QString& title, bool create)
+int WebServer::qbitCategoryIndex(const QString& title, bool create, Qt::CaseSensitivity cs)
 {
     const Preferences& prefs = m_preferences ? *m_preferences : thePrefs;
     for (int i = 1; i < prefs.categoryCount(); ++i) {
-        if (prefs.category(i).title.compare(title, Qt::CaseInsensitive) == 0)
+        // case matters to Arr, as in qBittorrent: Sonarr / Radarr look for their exact name in
+        // torrents/categories and ask torrents/info by it. A lookup in any case put downloads
+        // into "TV-Sonarr" that "tv-sonarr" then never found
+        if (prefs.category(i).title.compare(title, cs) == 0)
             return i;
     }
     if (!create || !m_apiBackend)
@@ -680,7 +683,7 @@ int WebServer::qbitCategoryIndex(const QString& title, bool create)
         return -1;
     }
     logInfo(QStringLiteral("Arr: created download category %1").arg(title));
-    return qbitCategoryIndex(title, false);
+    return qbitCategoryIndex(title, false, cs);
 }
 
 QJsonObject WebServer::qbitTorrentJson(const PartFile& file) const
@@ -1007,16 +1010,22 @@ QFuture<QHttpServerResponse> WebServer::handleTorznab(const QHttpServerRequest& 
     const int limit = std::clamp(arg(args, "limit").toInt() > 0 ? arg(args, "limit").toInt() : 100, 1, 100);
     const QString self = req.url().toString(QUrl::RemoveQuery);
     QString query = arg(args, "q").trimmed();
-    if (t == L("tvsearch"))
+    std::optional<arr::WantedTerm> term;
+    const bool episode = t == L("tvsearch")
+        && (term = arr::termForEpisode(query, arg(args, "season"), arg(args, "ep"))).has_value();
+    if (episode)
+        query = arr::searchExpression(*term);   // S01E05 or 1x05
+    else if (t == L("tvsearch"))
         query = arr::tvQuery(query, arg(args, "season"), arg(args, "ep"));
-    // one page only: eD2K has no paging
-    if (arg(args, "offset").toInt() > 0)
-        return done(xml(arr::torznabFeed({}, self), "application/rss+xml"));
+    else if (t == L("movie") || (!cats.isEmpty() && std::ranges::all_of(cats, [](int c) { return c / 1000 == 2; })))
+        term = arr::termForMovie(query);
+    const int offset = std::max(0, arg(args, "offset").toInt());
 
     if (query.isEmpty() || (t == L("tvsearch") && arg(args, "q").trimmed().isEmpty())) {
         // the synthetic feed (Arr RSS sync)
-        QList<arr::TorznabItem> items = m_arrBridge ? m_arrBridge->feed(cats, limit) : QList<arr::TorznabItem>{};
-        if (items.isEmpty()) {
+        const QList<arr::TorznabItem> all = m_arrBridge ? m_arrBridge->feed(cats) : QList<arr::TorznabItem>{};
+        QList<arr::TorznabItem> items = all.mid(offset, limit);
+        if (all.isEmpty() && offset == 0) {
             // Sonarr's indexer test fails on an empty feed: one row it cannot parse
             arr::TorznabItem placeholder;
             placeholder.title = QStringLiteral("eMule Qt feed - no eD2K hits yet");
@@ -1027,15 +1036,17 @@ QFuture<QHttpServerResponse> WebServer::handleTorznab(const QHttpServerRequest& 
             placeholder.published = QDateTime::currentDateTimeUtc();
             items.append(placeholder);
         }
-        return done(xml(arr::torznabFeed(items, self), "application/rss+xml"));
+        return done(xml(arr::torznabFeed(items, self, offset, int(std::max(all.size(), items.size()))),
+                        "application/rss+xml"));
     }
 
-    if (!m_arrBridge)
+    // a search answers in one page: eD2K has no paging
+    if (!m_arrBridge || offset > 0)
         return done(xml(arr::torznabFeed({}, self), "application/rss+xml"));
     auto promise = std::make_shared<QPromise<QHttpServerResponse>>();
     promise->start();
     QFuture<QHttpServerResponse> future = promise->future();
-    m_arrBridge->search({query, cats, limit}, m_config.arrSearchWaitSeconds,
+    m_arrBridge->search({query, cats, limit, term, episode}, m_config.arrSearchWaitSeconds,
                         [promise, self](const QList<arr::TorznabItem>& items) {
                             promise->addResult(xml(arr::torznabFeed(items, self), "application/rss+xml"));
                             promise->finish();

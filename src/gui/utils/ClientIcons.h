@@ -9,6 +9,7 @@
 #include <QIcon>
 #include <QList>
 #include <QString>
+#include <QStringList>
 
 #include <optional>
 
@@ -27,6 +28,8 @@ enum class Ed3kJoin { None, Torrent, Usenet, Hoster };
 /// @p anonymous: the transfer runs on our anonymous key (hops.md §1), drawn as a grey
 /// shadow. Says nothing about the peer's key. @p join: that network's icon as a badge.
 [[nodiscard]] QIcon ed3kClientIcon(bool anonymous = false, Ed3kJoin join = Ed3kJoin::None);
+/// The eD2K network's blue globe (the Kad window's icon); eD2K's Kad has the same.
+[[nodiscard]] QIcon ed2kNetworkIcon();
 /// The ed3k network's red globe; @p anonymous: greyed. Not cached.
 [[nodiscard]] QIcon ed3kNetworkIcon(bool anonymous = false);
 
@@ -130,15 +133,20 @@ struct TransferCandidate {
 
 /// One network a transfer runs on (Networks column of Transfers and Torrents, #261).
 /// Public/I2p: the transports a torrent may use; Ed3kAnon: ed3k under our anonymous key.
-/// Cand*: a candidate file of that network feeds it (#320).
+/// Cand*: a candidate file of that network feeds it (#320), proven; Cand*Test: under test.
 enum class TransferNet : quint8 { Ed2k, Ed3k, Ed3kAnon, Torrent, Usenet, Hoster, Public, I2p, CandEd2k, CandEd3k, CandTorrent,
-                                 Kad, Web };   // the last two: search results only
+                                 CandEd2kTest, CandEd3kTest, CandTorrentTest, Kad, Web };   // the last two: search results only
 /// The Networks column entry of a candidate.
-[[nodiscard]] TransferNet transferNetOf(CandidateNet net);
-/// @p nets with one entry per candidate network of @p list not in there yet.
+[[nodiscard]] TransferNet transferNetOf(CandidateNet net, bool proven);
+/// @p nets with one entry per candidate network of @p list, proven if one of them is. An ed3k
+/// candidate is the joint root itself: takes the place of the plain ed3k entry.
 void appendCandidateNets(QList<TransferNet>& nets, const QList<TransferCandidate>& list);
 /// The network of a torrent/usenet/hoster job; None: nullopt.
 [[nodiscard]] std::optional<TransferNet> transferNetOf(Ed3kJoin network);
+/// Network tags ("ed2k", "torrent", ...) of a core row's list.
+[[nodiscard]] QStringList networkTags(const QCborArray& list);
+/// @p nets with the networks of @p tags not in there yet: eD2K, BitTorrent, Usenet, hoster.
+void appendNetworks(QList<TransferNet>& nets, const QStringList& tags);
 /// @p nets side by side, 16 px each (cached). Empty: a null icon.
 [[nodiscard]] QIcon transferNetsIcon(const QList<TransferNet>& nets);
 /// "eD2K, ed3k": tooltip and sort text of the same.

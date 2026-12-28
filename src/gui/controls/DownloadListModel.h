@@ -197,7 +197,7 @@ struct DownloadRow {
     QString ed3kPath;   ///< ed3k: the part file, or the file once complete (a local GUI opens it)
     QString ed3kKey;    ///< ed3k: "Node" / "Anonymous" (hops.md §1); eD2K rows: empty
     QStringList ed3kAliases;   ///< ed3k: other names of the root known here (ed3kAliasText lines)
-    QStringList ed3kAliasNets; ///< ed3k: their networks ("ed2k", "torrent", ...): Networks column
+    QStringList ed3kAliasNets; ///< other networks with the same file ("ed2k", "torrent", ...): Networks column
     QList<TransferCandidate> candidates;   ///< candidate files feeding it (#320): Networks column
     int ed3kWebDropped = 0;    ///< ed3k: HTTP sources not used under the anonymous key (hops.md §1)
     bool ed3kWaitingHashes = false;   ///< ed3k: sources answered, none gave the block hashes yet
@@ -211,6 +211,9 @@ struct DownloadRow {
     [[nodiscard]] QString networkId() const { return hash.section(u'|', 1); }
     /// The row of an ed3k folder (a set): hash "set|<id>", its members are child rows
     [[nodiscard]] bool isFolder() const { return isEd3k() && ed3kNetwork == QLatin1String("set"); }
+    /// "Pause when preview is possible" applies: an unfinished eD2K video or archive.
+    /// One that has it set stays in, so it can be taken off after a rename.
+    [[nodiscard]] bool canPauseOnPreview() const;
     [[nodiscard]] bool isNetworkJob() const { return isEd3k() && !ed3kNetwork.isEmpty() && !isFolder(); }
     int folderFiles = 0;      ///< folder: files taken of it
     int folderList = 0;       ///< folder: its list of files: 0 here, 1 searched for, 2 not found yet

@@ -97,7 +97,7 @@ QList<TransferNet> clientNetworks(const ClientRow& c)
     case ClientNetwork::Usenet: return {TransferNet::Usenet};
     case ClientNetwork::Hoster: return {TransferNet::Hoster};
     case ClientNetwork::Candidate:
-        return c.candidate ? QList<TransferNet>{transferNetOf(*c.candidate)} : QList<TransferNet>{};
+        return c.candidate ? QList<TransferNet>{transferNetOf(*c.candidate, c.candidateProven)} : QList<TransferNet>{};
     case ClientNetwork::Ed3k:   break;
     }
     QList<TransferNet> nets{c.anonymous ? TransferNet::Ed3kAnon : TransferNet::Ed3k};
@@ -181,8 +181,12 @@ QVariant ClientListModel::data(const QModelIndex& index, int role) const
     // ed3k upload queue rows: the place instead of a score
     if (c.network == ClientNetwork::Ed3k && role == Qt::DisplayRole) {
         // was: "name (ed3k)" / "anonymous (ed3k)"; now the Networks column (#261)
-        if (index.column() == 0)
-            return c.anonymous ? tr("anonymous") : clientNameText(c.userName);
+        if (index.column() == 0) {
+            const QString name = c.anonymous ? tr("anonymous") : clientNameText(c.userName);
+            // On Queue has no state column
+            return m_mode == ClientListMode::OnQueue && c.ed3kNoCredits
+                ? tr("%1 (waiting for buyer's credits)").arg(name) : name;
+        }
         if (m_mode == ClientListMode::OnQueue && index.column() == 4)
             return c.remoteQueueRank > 0 ? tr("place %1").arg(c.remoteQueueRank) : QString();
         // was: sourceFrom -1 → "?"; the network instead, as BT/Usenet/Hoster rows
@@ -205,7 +209,7 @@ QVariant ClientListModel::data(const QModelIndex& index, int role) const
             return text;
         }
         if (m_mode == ClientListMode::Downloading && index.column() == 7 && role == Qt::DisplayRole)
-            return transferNetsText({transferNetOf(*c.candidate)});
+            return transferNetsText({transferNetOf(*c.candidate, c.candidateProven)});
         if (m_mode == ClientListMode::Downloading && index.column() == 7 && role == Qt::UserRole)
             return 110;   // after the other networks (100 + Ed3kJoin)
         if (role == FileSizeRole)
@@ -269,6 +273,9 @@ QVariant ClientListModel::data(const QModelIndex& index, int role) const
         QString net = ed3kNetworkText(c.anonymous, ed3kJoinOf(c.ed3kJoin));
         if (c.ed3kProxy)
             net += u'\n' + tr("Hoster proxy: we fetch this file from its hoster for this node");
+        if (m_mode == ClientListMode::OnQueue && c.ed3kNoCredits)
+            net += u'\n' + tr("Waiting for buyer's credits: the user's balance is too low to pay for more at your "
+                              "lowest price.\nThe upload goes on by itself once the user has enough credits.");
         if (c.buddy != BuddyRole::None)
             net += u'\n' + buddyText(c.buddy, true);
         return c.cc.isEmpty() ? net : net + u'\n' + CountryFlags::tooltip(c.cc);

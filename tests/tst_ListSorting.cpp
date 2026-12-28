@@ -187,6 +187,7 @@ private slots:
     void searchResultsShadeByAvailability();
     void searchResultsSortByConfidence();
     void indexerResultsShowConfidence();
+    void indexerTorrentsKnownById();
     void failingServersAreDimmed();
 
     // --- MFC column text ----------------------------------------------------
@@ -208,6 +209,7 @@ private slots:
     void remainingAndSeenCompleteFollowMfc();
     void knownClientsFollowMfc();
     void knownClientsShowScoreFactors();
+    void queueTellsABuyerWithoutCredits();
     void uploadStateIsWordedAndSortedByState();
     void removingASearchNameKeepsTheFile();
     void downloadingClientsCarryThePartBar();
@@ -751,6 +753,30 @@ void tst_ListSorting::indexerResultsShowConfidence()
              QString());
 }
 
+void tst_ListSorting::indexerTorrentsKnownById()
+{
+    // #354: a torrent row goes by its info hash, never by a Usenet release's title
+    const QString id = QStringLiteral("bt:v1:") + QString(40, u'A');
+    IndexerResultsModel model;
+    std::vector<IndexerResultRow> rows(3);
+    for (auto& r : rows)
+        r.title = QStringLiteral("Same.Title");
+    rows[1].torrentId = id;
+    rows[2].torrentId = QStringLiteral("bt:v1:") + QString(40, u'B');
+    model.addResults(rows);
+
+    model.updateKnownTypes({{QStringLiteral("Same.Title"), 4}});
+    QCOMPARE(model.resultAt(0)->knownType, 4);
+    QCOMPARE(model.resultAt(1)->knownType, 0);
+
+    model.updateTorrentKnownTypes({{id, 3}});
+    QCOMPARE(model.resultAt(0)->knownType, 4);
+    QCOMPARE(model.resultAt(1)->knownType, 3);
+    QCOMPARE(model.resultAt(2)->knownType, 0);
+    QCOMPARE(model.index(1, IndexerResultsModel::ColKnown).data().toString(), knownTypeString(3));
+    QVERIFY(model.index(1, IndexerResultsModel::ColTitle).data(Qt::ForegroundRole).value<QColor>().isValid());
+}
+
 void tst_ListSorting::searchResultsShadeByAvailability()
 {
     // MFC SearchListCtrl.cpp:1381-1417: known type first, then spam in grey, then
@@ -1232,6 +1258,27 @@ void tst_ListSorting::knownClientsFollowMfc()
     QCOMPARE(text(4), QString());                 // no credits: blank
     QCOMPARE(text(5), QStringLiteral("Unknown"));
     QCOMPARE(text(6), QStringLiteral("No"));
+}
+
+// a hoster proxy buyer that waits because its balance is too low
+void tst_ListSorting::queueTellsABuyerWithoutCredits()
+{
+    ClientRow c;
+    c.network = ClientNetwork::Ed3k;
+    c.ed3kProxy = true;
+    c.userName = QStringLiteral("bob");
+    c.remoteQueueRank = 1;
+    const auto name = [](ClientListMode mode, const ClientRow& row, int role) {
+        ClientListModel model(mode);
+        model.setClients({row});
+        return model.index(0, 0).data(role).toString();
+    };
+    QCOMPARE(name(ClientListMode::OnQueue, c, Qt::DisplayRole), QStringLiteral("bob"));
+    c.ed3kNoCredits = true;
+    QCOMPARE(name(ClientListMode::OnQueue, c, Qt::DisplayRole), QStringLiteral("bob (waiting for buyer's credits)"));
+    QVERIFY(name(ClientListMode::OnQueue, c, Qt::ToolTipRole).contains(QStringLiteral("balance is too low")));
+    QCOMPARE(name(ClientListMode::OnQueue, c, Qt::UserRole), QStringLiteral("bob"));   // sorted by name
+    QCOMPARE(name(ClientListMode::Uploading, c, Qt::DisplayRole), QStringLiteral("bob"));
 }
 
 // The score factors of Client Details, with ext controls only; unknown is blank, not 1

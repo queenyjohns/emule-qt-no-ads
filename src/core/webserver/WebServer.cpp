@@ -22,6 +22,7 @@
 #include "friends/Friend.h"
 #include "friends/FriendList.h"
 #include "media/ContainerSniffer.h"
+#include "media/PreviewGapFiller.h"
 #include "prefs/Preferences.h"
 #include "protocol/ED2KLink.h"
 #include "search/ConfidenceText.h"
@@ -129,10 +130,17 @@ constexpr int kStreamWaitMs = 15000;
 /// costs more wake-ups than the scheduler it is waiting on.
 constexpr int kStreamPollMs = 250;
 
+/// How old the size of a file still growing may be (cachedFileSize)
+constexpr qint64 kSizeFreshMs = 1000;
+
 /// The same wait for an eD2K/ed3k/BitTorrent/hoster download with seeking on. Longer: a seek
 /// starts a part from scratch, and its first block comes from a peer that may
 /// first have to be asked.
 constexpr int kDownloadStreamWaitMs = 60000;
+
+/// Nobody sent for this long: a player gets the holes made passable instead of waiting
+/// (IdleHoles)
+constexpr int kIdleFillMs = 3000;
 
 /// Parse a single-range `bytes=N-[M]` header.
 ///
@@ -205,18 +213,19 @@ QByteArray readPieces(const QList<UsenetStreamPiece>& pieces, qint64 from, qint6
     return data;
 }
 
-/// A file as it is on disk, holes read as zeros; not found when it is missing or empty
+/// A file as it is on disk, holes read as zeros; not found when it is missing or empty.
+/// Slow drive not heard from yet: found with nothing available, the caller polls again
 UsenetStreamSource wholeFileSource(const QString& path, const QString& fileName)
 {
     UsenetStreamSource src;
     if (path.isEmpty())
         return src;
-    const QFileInfo fi(path);
-    if (!fi.exists() || fi.size() <= 0)
+    const auto size = cachedFileSize(path);
+    if (size && *size <= 0)
         return src;
     src.found = true;
     src.fileName = fileName;
-    src.totalSize = fi.size();
+    src.totalSize = size.value_or(0);   // 0: a piece to the end of the file
     src.availableEnd = src.totalSize;
     src.pieces = {{path, 0, 0, src.totalSize}};
     return src;
@@ -231,6 +240,10 @@ UsenetStreamSource wholeFileSource(const QString& path, const QString& fileName)
 /// or a Usenet boost) and hands out more once it is there. No bytes for @p waitMs
 /// while the download gains none either, or the file gone: ends short and calls
 /// @p giveUp, which drops the connection.
+/// The last kReserve bytes before a hole go out one per poll: VLC reads ahead in a
+/// thread that takes a seek only between two reads, so a read held at the hole hung
+/// every later seek, into downloaded parts too.
+/// With idleGaps from the probe the holes are read through a PreviewGapFiller.
 /// Not sequential: QHttpServerResponder sends size() as Content-Length and waits
 /// for readyRead while a read returns 0.
 class PreviewStreamDevice : public QIODevice     // no Q_OBJECT: adds no signals
@@ -240,6 +253,7 @@ public:
 
     static constexpr qint64 kChunk = 256 * 1024;
     static constexpr qint64 kAhead = 1024 * 1024;
+    static constexpr qint64 kReserve = 64 * 1024;   ///< 4.5 h at one byte per poll
 
     PreviewStreamDevice(Probe probe, UsenetStreamSource now, qint64 start, qint64 length,
                         qint64 fileSize, int waitMs, QString what, std::function<void()> giveUp)
@@ -262,7 +276,7 @@ public:
     /// The window, sent as Content-Length
     qint64 size() const override { return m_length; }
     bool isSequential() const override { return false; }
-    qint64 bytesAvailable() const override { return m_buf.size() - m_bufPos; }
+    qint64 bytesAvailable() const override { return qBound<qint64>(0, giveEnd() - givePos(), buffered()); }
     bool atEnd() const override { return (m_failed && bytesAvailable() == 0) || pos() >= m_length; }
 
     /// Forward only: nothing behind is kept
@@ -286,6 +300,19 @@ protected:
 
 private:
     [[nodiscard]] qint64 readHead() const { return m_start + m_fetched; }
+    [[nodiscard]] qint64 buffered() const { return m_buf.size() - m_bufPos; }
+
+    /// Next byte of the file to hand out
+    [[nodiscard]] qint64 givePos() const { return readHead() - buffered(); }
+
+    /// Handed out up to here: all that is read, less the reserve before a hole
+    [[nodiscard]] qint64 giveEnd() const
+    {
+        const qint64 end = contentEnd();
+        if (m_failed || end >= m_start + m_length)
+            return readHead();
+        return qMin(readHead(), qMax(end - kReserve, m_trickledTo));
+    }
 
     /// Where the content stops as last probed; 0 = the caller tracks no holes
     [[nodiscard]] qint64 contentEnd() const
@@ -295,7 +322,7 @@ private:
 
     void requestMore()
     {
-        if (m_reading || m_failed || m_fetched >= m_length || bytesAvailable() >= kAhead)
+        if (m_reading || m_failed || m_fetched >= m_length || buffered() >= kAhead)
             return;
         // renew the stream focus / boost while the player reads
         if (m_sinceProbe.hasExpired(kStreamPollMs) && !reprobe())
@@ -308,9 +335,14 @@ private:
         m_poll.stop();
         m_reading = true;
         const qint64 want = qMin(qMin(kChunk, contentEnd() - at), m_length - m_fetched);
+        if (m_src.idleGaps.isEmpty() || m_src.pieces.size() != 1)
+            m_filler.reset();
+        else if (!m_filler || m_filler->gaps() != m_src.idleGaps || m_filler->path() != m_src.pieces.first().path)
+            m_filler = std::make_shared<PreviewGapFiller>(m_src.pieces.first().path, m_fileSize, m_src.idleGaps);
+        // one read at a time (m_reading), so the filler is never shared
         QThreadPool::globalInstance()->start([self = QPointer<QObject>(&m_poll), pieces = m_src.pieces,
-                                              at, want] {
-            QByteArray data = readPieces(pieces, at, want);
+                                              filler = m_filler, at, want] {
+            QByteArray data = filler ? filler->read(at, want) : readPieces(pieces, at, want);
             QMetaObject::invokeMethod(QCoreApplication::instance(), [self, data = std::move(data)] {
                 if (self)
                     static_cast<PreviewStreamDevice*>(self->parent())->onRead(data);
@@ -378,6 +410,13 @@ private:
         if (readHead() < contentEnd()) {
             m_poll.stop();
             requestMore();
+        } else if (buffered() > 0) {
+            // at a hole with some reserve left: no stall yet
+            m_stall = QDeadlineTimer(m_waitMs);
+            if (bytesAvailable() == 0) {
+                m_trickledTo = givePos() + 1;
+                emit readyRead();
+            }
         } else if (m_stall.hasExpired()) {
             fail(QStringLiteral("timed out waiting for byte %1 (have %2)")
                      .arg(argStr(readHead()), argStr(m_src.availableEnd)));
@@ -392,6 +431,8 @@ private:
                        .arg(argStr(m_what), argStr(readHead()), argStr(m_start + m_length), argStr(why)); });
         m_failed = true;
         m_poll.stop();
+        if (bytesAvailable() > 0)
+            emit readyRead();   // the reserve
         emit readChannelFinished();
         if (m_giveUp)
             m_giveUp();
@@ -405,9 +446,11 @@ private:
     int m_waitMs;
     QString m_what;
     std::function<void()> m_giveUp;
+    std::shared_ptr<PreviewGapFiller> m_filler;   ///< nobody sends: reads the holes
     QByteArray m_buf;
     qint64 m_bufPos = 0;
     qint64 m_fetched = 0;            ///< bytes of the window read so far
+    qint64 m_trickledTo = 0;         ///< file offset the reserve is handed out to
     QTimer m_poll{this};             ///< polls at the write head; parent of pool replies
     QElapsedTimer m_sinceProbe;
     QDeadlineTimer m_stall;
@@ -465,6 +508,47 @@ QFuture<QHttpServerResponse> finishedResponse(QHttpServerResponse&& response)
 }
 
 } // anonymous namespace
+
+// ---------------------------------------------------------------------------
+// Unfinished downloads as a player reads them
+// ---------------------------------------------------------------------------
+
+void IdleHoles::apply(const QString& key, UsenetStreamSource& src, bool on)
+{
+    if (src.idleGaps.isEmpty()) {
+        m_idle.remove(key);
+        return;
+    }
+    Idle& idle = m_idle[key];
+    if (!idle.since.isValid() || idle.progress != src.progress) {
+        idle.since.start();
+        idle.progress = src.progress;
+    }
+    if (on && idle.since.hasExpired(kIdleFillMs))
+        src.availableEnd = src.totalSize;
+    else
+        src.idleGaps.clear();
+}
+
+UsenetStreamSource ed2kStreamSource(PartFile& f, qint64 offset, bool steer)
+{
+    UsenetStreamSource src;
+    // part file moved or deleted: 404, the GUI tells it
+    if (!cachedFileExists(f.dataFilePath()))
+        return src;
+    src.found = true;
+    src.fileName = f.fileName();
+    src.totalSize = static_cast<qint64>(static_cast<uint64>(f.fileSize()));
+    src.complete = f.status() == PartFileStatus::Complete;
+    src.progress = static_cast<qint64>(static_cast<uint64>(f.completedSize()));
+    src.availableEnd = static_cast<qint64>(f.playFrom(static_cast<uint64>(qMax<qint64>(0, offset)), steer));
+    src.pieces = {{f.dataFilePath(), 0, 0, src.totalSize}};
+    if (!src.complete && f.transferringSrcCount() == 0 && !(theApp.jointDatarate && theApp.jointDatarate(f))) {
+        for (const Gap& g : f.missingOnDisk())
+            src.idleGaps << static_cast<qint64>(g.start) << static_cast<qint64>(g.end);
+    }
+    return src;
+}
 
 // ---------------------------------------------------------------------------
 // Lifecycle
@@ -943,6 +1027,14 @@ QString WebServer::localHost() const
     return addr.toString();
 }
 
+std::pair<QByteArray, QByteArray> WebServer::issueLoginTicket()
+{
+    if (!isRunning() || !m_config.webUiEnabled || !m_sessionManager)
+        return {};
+    const auto t = m_sessionManager->issueTicket(QDateTime::currentMSecsSinceEpoch());
+    return {t.id, t.secret};
+}
+
 int WebServer::sessionCount() const
 {
     return m_sessionManager ? m_sessionManager->activeCount() : 0;
@@ -1010,6 +1102,17 @@ void WebServer::registerRoutes()
             [] { return webManifest(); });
         m_server->route(QStringLiteral("/ui/status"), QHttpServerRequest::Method::Get,
             [this](const QHttpServerRequest& req) { return handleUiStatus(req); });
+        m_server->route(QStringLiteral("/ui/hello"), QHttpServerRequest::Method::Get,
+            [this](const QHttpServerRequest& req) {
+                const QUrlQuery q(req.url());
+                const QByteArray proof = m_sessionManager
+                    ? m_sessionManager->ticketProof(q.queryItemValue(QStringLiteral("id")).toLatin1(),
+                                                    q.queryItemValue(QStringLiteral("n")).left(64).toLatin1(),
+                                                    QDateTime::currentMSecsSinceEpoch())
+                    : QByteArray();
+                return proof.isEmpty() ? QHttpServerResponse(QHttpServerResponse::StatusCode::NotFound)
+                                       : QHttpServerResponse(QByteArrayLiteral("text/plain"), proof);
+            });
         registerBridgeRoutes();
         m_server->route(QStringLiteral("/remotegui/script"), QHttpServerRequest::Method::Get,
             [this](const QHttpServerRequest& req) { return handleRemoteGuiScript(req); });
@@ -1250,6 +1353,7 @@ void WebServer::handlePreviewStream(const QString& hash, const QHttpServerReques
             QString fileName;
             if (!src.found && m_ed3kFileResolver && m_ed3kFileResolver(hash, path, fileName))
                 return wholeFileSource(path, fileName);
+            passHoles(hash, src);
             return src;
         };
         serveWhenAvailable(std::move(pending), std::move(probe), rangeHeader, kDownloadStreamWaitMs,
@@ -1287,20 +1391,11 @@ void WebServer::handlePreviewStream(const QString& hash, const QHttpServerReques
     if (const auto* download = m_downloadQueue->fileByID(hashBytes.data());
         seeking && download && download->status() != PartFileStatus::Complete) {
         auto probe = [this, hashBytes, hash, claim = claimPlayer(hash)](qint64 offset) {
-            UsenetStreamSource src;
             PartFile* f = m_downloadQueue ? m_downloadQueue->fileByID(hashBytes.data()) : nullptr;
-            // part file moved or deleted: 404, the GUI tells it
-            if (!f || !QFileInfo::exists(f->dataFilePath()))
-                return src;
-            const bool complete = f->status() == PartFileStatus::Complete;
-            src.found = true;
-            src.fileName = f->fileName();
-            src.totalSize = static_cast<qint64>(static_cast<uint64>(f->fileSize()));
-            src.complete = complete;
-            src.progress = static_cast<qint64>(static_cast<uint64>(f->completedSize()));
-            src.availableEnd = static_cast<qint64>(f->playFrom(static_cast<uint64>(qMax<qint64>(0, offset)),
-                                                                steersPlayer(hash, claim.get())));
-            src.pieces = {{f->dataFilePath(), 0, 0, src.totalSize}};
+            if (!f)
+                return UsenetStreamSource{};
+            UsenetStreamSource src = ed2kStreamSource(*f, offset, steersPlayer(hash, claim.get()));
+            passHoles(hash, src);
             return src;
         };
         serveWhenAvailable(std::move(pending), std::move(probe), rangeHeader, kDownloadStreamWaitMs,
@@ -1506,6 +1601,12 @@ void WebServer::serveWhenAvailable(PendingResponder responder,
             (*responder)->sendResponse(jsonError(406, now.notSeekableReason));
             return true;
         }
+        // sized from disk (planRange): the size may lag behind on a slow drive
+        if (!timedOut && now.pieces.size() == 1 && now.pieces.first().length <= 0 && now.availableEnd > wantStart) {
+            const auto onDisk = cachedFileSize(now.pieces.first().path, kSizeFreshMs);
+            if (!onDisk || (*onDisk >= 0 && *onDisk <= wantStart && onSlowVolume(now.pieces.first().path)))
+                return false;
+        }
         const bool pastEnd = now.totalSize > 0 && wantStart >= now.totalSize;
         if (now.availableEnd > wantStart || pastEnd) {
             streamWindow(**responder, now, probe, rangeHeader, waitMs, what, conn);
@@ -1650,7 +1751,7 @@ WebServer::PreviewWindow WebServer::planRange(const QList<UsenetStreamPiece>& pi
     w.pieces = piecesIn;
     const bool lengthFromDisk = w.pieces.size() == 1 && w.pieces.first().length <= 0;
     if (lengthFromDisk) {
-        const qint64 onDisk = QFileInfo(w.pieces.first().path).size();
+        const qint64 onDisk = cachedFileSize(w.pieces.first().path, kSizeFreshMs).value_or(0);
         w.pieces[0].length = qMax<qint64>(0, onDisk - w.pieces.first().fileOffset);
     }
 
@@ -1838,6 +1939,11 @@ StreamConnection WebServer::streamConnection(const QHttpServerRequest& req)
         }, Qt::QueuedConnection);
     };
     return conn;
+}
+
+void WebServer::passHoles(const QString& key, UsenetStreamSource& src)
+{
+    m_idleHoles.apply(key, src, m_preferences && m_preferences->previewSkipsGaps());
 }
 
 std::shared_ptr<const int> WebServer::claimPlayer(const QString& key)
@@ -3001,6 +3107,27 @@ QHttpServerResponse WebServer::handleLogin(const QHttpServerRequest& request, co
     return resp;
 }
 
+QHttpServerResponse WebServer::handleTicket(const QByteArray& ticket)
+{
+    const qsizetype dot = ticket.indexOf('.');
+    const QString session = dot > 0 ? m_sessionManager->loginByTicket(ticket.left(dot), ticket.mid(dot + 1),
+                                                                      QDateTime::currentMSecsSinceEpoch())
+                                    : QString();
+    if (session.isEmpty())
+        return loginPage({});   // used or too old: the password it is
+    // a page that goes on by itself, not a redirect: after a hop from another app the browser
+    // keeps the SameSite=Strict cookie at home
+    QHttpServerResponse resp(QByteArrayLiteral("text/html"),
+        QByteArrayLiteral("<!DOCTYPE html><html><head><meta http-equiv=\"refresh\" content=\"0;url=?w=transfer\">"
+                          "<title>eMule Qt</title></head><body></body></html>"));
+    QHttpHeaders hdrs = resp.headers();
+    hdrs.append(QHttpHeaders::WellKnownHeader::SetCookie, sessionCookie(session, isHttps()));
+    hdrs.append(QHttpHeaders::WellKnownHeader::CacheControl, QByteArrayLiteral("no-store"));
+    hdrs.append(QByteArrayLiteral("Referrer-Policy"), QByteArrayLiteral("no-referrer"));
+    resp.setHeaders(std::move(hdrs));
+    return resp;
+}
+
 // ---------------------------------------------------------------------------
 // Template web interface — Page dispatch
 // ---------------------------------------------------------------------------
@@ -3015,6 +3142,8 @@ QHttpServerResponse WebServer::handlePage(const QHttpServerRequest& request)
 
     const QUrlQuery query(request.url());
     const QString page = query.queryItemValue(QStringLiteral("w"));
+    if (query.hasQueryItem(QStringLiteral("ticket")))
+        return handleTicket(query.queryItemValue(QStringLiteral("ticket")).toLatin1());
 
     // The session comes from the cookie alone; an id in the URL is not one.
     const QString ses = webSession(request).id;
@@ -4751,7 +4880,7 @@ void WebServer::webHosterAction(const QUrlQuery& form, const QList<WebUpload>& u
         notices().hoster.clear();
         if (!links.isEmpty()) {
             const int added = m_hosterBackend->addLinks(
-                links.join(QLatin1Char('\n')), form.queryItemValue(QStringLiteral("package"), QUrl::FullyDecoded).trimmed());
+                links.join(QLatin1Char('\n')), form.queryItemValue(QStringLiteral("package"), QUrl::FullyDecoded).trimmed(), 0);
             notices().hosterFailed = added == 0;
             notices().hoster = tr("%n download(s) added", nullptr, added);
         }
@@ -5210,26 +5339,6 @@ namespace {
             return pf;
     }
     return {};
-}
-
-/// The largest previewable file, or -1 and the first note saying why not.
-[[nodiscard]] std::pair<int, QString> usenetPreviewTarget(const QCborMap& row)
-{
-    int bestIndex = -1;
-    qint64 bestSize = -1;
-    QString note;
-    for (const auto& v : row.value(QStringLiteral("files")).toArray()) {
-        const QCborMap f = v.toMap();
-        if (note.isEmpty())
-            note = f.value(QStringLiteral("previewNote")).toString();
-        if (!f.value(QStringLiteral("previewable")).toBool())
-            continue;
-        if (const qint64 size = f.value(QStringLiteral("size")).toInteger(); size > bestSize) {
-            bestSize = size;
-            bestIndex = int(f.value(QStringLiteral("index")).toInteger(-1));
-        }
-    }
-    return {bestIndex, bestIndex >= 0 ? QString() : note};
 }
 
 /// Whether Open plays rather than downloads — the incoming route's own split.

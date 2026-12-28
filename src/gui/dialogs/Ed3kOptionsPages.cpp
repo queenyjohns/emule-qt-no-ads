@@ -291,6 +291,17 @@ QString uploadKeyHint(const QString& host, const QSet<QString>& keyHosts)
     if (is("download.ru"))
         return Ed3kOptionsPages::tr("Download.ru: <app id>:<secret> of an app of your own (download.ru/api), next to the "
                                     "user and password above.");
+    if (is("transfernow.net"))
+        return Ed3kOptionsPages::tr("TransferNow: the API key from developers.transfernow.net. TransferNow bills API "
+                                    "transfers after its trial.");
+    if (is("hidrive.com"))
+        return Ed3kOptionsPages::tr("HiDrive: <client id>:<client secret>:<refresh token> of an app of your own "
+                                    "(developer.hidrive.com; scope user,rw). The refresh token ends after 3 months.");
+    if (is("sugarsync.com"))
+        return Ed3kOptionsPages::tr("SugarSync: <app id>:<access key id>:<private access key> of an app of your own "
+                                    "(SugarSync Developer Console), next to the user and password above.");
+    if (is("mirrorace.org") || is("mirrorace.com"))
+        return Ed3kOptionsPages::tr("MirrorAce: <API key>:<API token> from the account's API page.");
     if (keyHosts.contains(host))
         return Ed3kOptionsPages::tr("This hoster uploads with an API key from its account page (on most of these "
                                     "sites: My Account › API key).");
@@ -381,6 +392,7 @@ void Ed3kOptionsPages::load(const QCborMap& p)
     m_extTree->setChecked(m_lanItem, p.value(QStringLiteral("ed3kLan")).toBool(false));
     m_extTree->setChecked(m_autoIndexItem, p.value(QStringLiteral("ed3kAutoIndexNode")).toBool(false));
     m_extTree->setChecked(m_forceOpenItem, p.value(QStringLiteral("ed3kForceOpen")).toBool(false));
+    m_extTree->setChecked(m_kadProofItem, p.value(QStringLiteral("ed3kKadOpenProof")).toBool(true));
     m_extTree->setChecked(m_lanUnlimitedItem, p.value(QStringLiteral("ed3kLanUnlimited")).toBool(true));
     m_extTree->setChecked(m_roomStoreItem, p.value(QStringLiteral("ed3kRoomHistoryStore")).toBool(true));
     m_extTree->setValue(m_roomMaxItem, int(p.value(QStringLiteral("ed3kRoomHistoryMax")).toInteger(5000)));
@@ -498,6 +510,7 @@ void Ed3kOptionsPages::load(const QCborMap& p)
     m_proxyDirEdit->setText(h.proxyCacheDir);
     m_proxyDenyEdit->setText(h.proxyDeny);
     m_solversCheck->setChecked(h.solversEnabled);
+    m_localOcrCheck->setChecked(h.localOcr);
     m_solverAccounts.rows.clear();
     for (const Ed3kHosterAccount& a : h.solvers)
         m_solverAccounts.rows.append({a.host, a.user});
@@ -533,6 +546,7 @@ void Ed3kOptionsPages::appendTo(IpcMessage& req) const
     put("ed3kLan", m_extTree->isChecked(m_lanItem));
     put("ed3kAutoIndexNode", m_extTree->isChecked(m_autoIndexItem));
     put("ed3kForceOpen", m_extTree->isChecked(m_forceOpenItem));
+    put("ed3kKadOpenProof", m_extTree->isChecked(m_kadProofItem));
     put("ed3kLanUnlimited", m_extTree->isChecked(m_lanUnlimitedItem));
     put("ed3kRoomHistoryStore", m_extTree->isChecked(m_roomStoreItem));
     put("ed3kRoomHistoryMax", qint64(m_extTree->value(m_roomMaxItem)));
@@ -609,6 +623,7 @@ void Ed3kOptionsPages::appendTo(IpcMessage& req) const
     put("ed3kHosterAutoUpdate", h.autoUpdate);
     put("ed3kHosterAccounts", accountRows(m_hosterAccounts));
     put("ed3kHosterSolversEnabled", h.solversEnabled);
+    put("ed3kHosterLocalOcr", h.localOcr);
     put("ed3kHosterSolvers", accountRows(m_solverAccounts));
     put("ed3kHosterDebridEnabled", h.debridEnabled);
     put("ed3kHosterDebrid", accountRows(m_debridAccounts));
@@ -640,6 +655,7 @@ void Ed3kOptionsPages::saveLocal() const
     thePrefs.setEd3kLan(m_extTree->isChecked(m_lanItem));
     thePrefs.setEd3kAutoIndexNode(m_extTree->isChecked(m_autoIndexItem));
     thePrefs.setEd3kForceOpen(m_extTree->isChecked(m_forceOpenItem));
+    thePrefs.setEd3kKadOpenProof(m_extTree->isChecked(m_kadProofItem));
     thePrefs.setEd3kLanUnlimited(m_extTree->isChecked(m_lanUnlimitedItem));
     thePrefs.setEd3kRoomHistoryStore(m_extTree->isChecked(m_roomStoreItem));
     thePrefs.setEd3kRoomHistoryMax(m_extTree->value(m_roomMaxItem));
@@ -2059,6 +2075,7 @@ void Ed3kOptionsPages::applyHosterStatus(const QCborMap& h)
 {
     if (!m_resolverLabel || h.isEmpty())
         return;
+    m_localOcrCheck->setVisible(h.value(QStringLiteral("localOcr")).toBool());
     if (!h.value(QStringLiteral("compiled")).toBool())
         return;
     const QCborMap r = h.value(QStringLiteral("resolver")).toMap();
@@ -2238,7 +2255,18 @@ void Ed3kOptionsPages::buildSolvers(QVBoxLayout* layout, QWidget* parent)
     buildAccountList(m_solverAccounts, {tr("Service"), tr("User"), tr("Status")}, QStringLiteral("ed3kSolverAccounts"),
                      groupLayout, m_solversGroup);
     layout->addWidget(m_solversGroup);
+    // only when the core has it (EMULE_LOCAL_OCR): applyHosterStatus() shows it
+    m_localOcrCheck = new QCheckBox(tr("Read image puzzles with the local OCR first"), parent);
+    m_localOcrCheck->setToolTip(tr("A small text recognizer on this computer reads image puzzles before the puzzle "
+                                   "window comes: free, nothing leaves the computer. Its answer can be wrong; "
+                                   "a refused one brings the puzzle window."));
+    m_localOcrCheck->setVisible(false);
+    layout->addWidget(m_localOcrCheck);
     layout->addStretch();
+    connect(m_localOcrCheck, &QCheckBox::toggled, this, [this] {
+        if (!m_loading)
+            emit changed();
+    });
     connect(m_solversCheck, &QCheckBox::toggled, this, [this](bool on) {
         m_solversGroup->setEnabled(on);
         if (!m_loading)
@@ -2564,6 +2592,9 @@ void Ed3kOptionsPages::buildProxy(QVBoxLayout* layout, QWidget* parent)
     auto* dirRow = new QHBoxLayout;
     m_proxyDirEdit = new QLineEdit(cacheGroup);
     m_proxyDirEdit->setPlaceholderText(QDir::toNativeSeparators(thePrefs.hosterProxyTempDir()));
+    m_proxyDirEdit->setToolTip(tr("When you change the folder, the files already cached move there in the background. "
+                                  "On another drive they need enough space, with 10 GiB left free; without it they "
+                                  "stay in the old folder and are still used."));
     auto* browse = new QPushButton(tr("Browse..."), cacheGroup);
     connect(browse, &QPushButton::clicked, this, [this] {
         const QString dir = QFileDialog::getExistingDirectory(m_parent, tr("Proxy cache folder"), m_proxyDirEdit->text());
@@ -2795,6 +2826,7 @@ Ed3kHosterPrefs Ed3kOptionsPages::hosterPrefs() const
     h.proxyCacheDir = m_proxyDirEdit->text().trimmed();
     h.proxyDeny = m_proxyDenyEdit->text().trimmed();
     h.solversEnabled = m_solversCheck->isChecked();
+    h.localOcr = m_localOcrCheck->isChecked();
     h.solvers.clear();
     for (const HosterAccountRow& a : m_solverAccounts.rows)
         h.solvers.append({a.host, a.user, a.passwordSet ? a.password : QString()});
@@ -2860,6 +2892,11 @@ QWidget* Ed3kOptionsPages::buildExtended(QWidget* parent)
     m_forceOpenItem->setToolTip(0, tr("Only when the UDP port is forwarded or the computer has a public address. "
                                       "The node then counts as open without reach tests and serves as a router. "
                                       "Helps a small ed3k network where reach tests find no prober."));
+    m_kadProofItem = m_extTree->addCheck(connection, tr("Accept an open port in eD2K Kad as proof"));
+    m_kadProofItem->setToolTip(0, tr("When eD2K Kad found its UDP port open, ed3k counts as open too and serves as a "
+                                     "router. Only when both networks use the same UDP port and have the same public "
+                                     "IPv4 address."));
+    m_extTree->setChecked(m_kadProofItem, true);
     m_lanUnlimitedItem = m_extTree->addCheck(connection, tr("No speed limits for ed3k peers in the local network"));
     m_lanUnlimitedItem->setToolTip(0, tr("Uploads to and downloads from ed3k peers on this computer's local networks "
                                          "do not count against the upload and download limits, since they do not "

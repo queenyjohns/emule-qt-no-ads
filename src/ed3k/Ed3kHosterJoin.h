@@ -229,6 +229,8 @@ public:
         /// the folder of its files that is not available (disk unplugged), empty: there. Nothing
         /// is done with the item meanwhile; it goes on by itself once back. Not saved
         QString missing;
+        /// download category (Preferences::categories() index), 0 none: a label, the folder stays
+        int category = 0;
     };
 
     /// What a link check found. Values are sent over IPC: append only.
@@ -313,6 +315,9 @@ public:
     /// Called with files that landed in incoming (a download or what an archive held): the
     /// daemon shares them on eD2K (and so ed3k), also in a package's subfolder.
     void setPublishedHook(std::function<void(const QStringList&)> hook) { m_published = std::move(hook); }
+    /// Gets the hash of each done file that is shared, made from its stream: kept for the share
+    /// list (Ed3kShared::keepHash), which read the whole file again otherwise.
+    void setHashHook(std::function<void(const QString& path, const FileHash& hashed)> hook) { m_hashed = std::move(hook); }
     /// Tests: caps Busy/EndedEarly retry waits at @p seconds (0: none); hoster-told waits stay.
     void setRetryCapForTests(int seconds) { m_retryCap = seconds; }
     /// Tests: unfinished downloads are looked up again after @p ms.
@@ -426,6 +431,9 @@ public:
     static constexpr int kMaxPriority = 3;    ///< JD's Priority.HIGHEST
     /// JD's link priority of @p id (clamped); started or running items keep going.
     void setPriority(quint32 id, int priority);
+    bool setCategory(quint32 id, int category);
+    /// The category list was reordered or trimmed (remapCategoryIndex)
+    void remapCategories(const QHash<uint32, uint32>& oldToNew);
     /// JD's package priority: its items at 0 follow it, items added to it later too.
     void setPackagePriority(quint32 packageId, int priority);
     /// "Find links on ed3k" of @p id alone: 1 on, -1 off, 0 as its package, else as the switch.
@@ -586,6 +594,9 @@ public:
 signals:
     void itemChanged(quint32 id);
     void itemRemoved(quint32 id);
+    /// A download is done: @p files landed (an archive set once unpacked: its files, one signal
+    /// for all volumes, @p id the first of them)
+    void downloadFinished(quint32 id, const QStringList& files);
     /// A puzzle for @p id (0: a check no item started). Answer with answerPuzzle(). No image but
     /// @p page: a captcha page that shows the response to paste. @p user: the login an account
     /// check needs it for.
@@ -1192,6 +1203,8 @@ private:
     /// @p landed: where its file was being moved when the core went (m_landing).
     [[nodiscard]] static std::unique_ptr<Entry> readMet(const QString& metPath, const QString& landed = {});
     void writeMet(Entry& e);
+    /// What of a .met a restart goes by, with its @p path: equal, no write is needed.
+    [[nodiscard]] static QByteArray metSumOf(const QString& path, QJsonObject o);
     /// The part file of a new item: <temp dir on the disk of its dest folder>/<key>.hoster.part.
     [[nodiscard]] QString partPathFor(const Entry& e) const;
     [[nodiscard]] static QString metPathOf(const Entry& e);
@@ -1206,6 +1219,8 @@ private:
     [[nodiscard]] QString workDir(quint32 id) const;
     /// an ask's jd-/tail-/sample- dir, then its item's work dir when that is empty
     static void dropAskDir(const QString& dir, bool whenFree = false);
+    /// The same on a worker when @p dir is on a slow drive.
+    static void dropAskDirAtStop(const QString& dir);
     void rememberRemoved(const Item& it, bool complete);
     /// added again: no longer "removed"
     void forgetRemoved(const QStringList& urls);
@@ -1229,6 +1244,7 @@ private:
     std::map<const void*, std::function<int(const QString&)>> m_foreignOpens;   ///< setForeignOpensOf
     std::function<qint64(const QString&, const QString&, qint64)> m_trafficPeak;   ///< setTrafficPeak
     std::function<void(const QStringList&)> m_published;
+    std::function<void(const QString&, const FileHash&)> m_hashed;
     Ed3kHosterPrefs m_prefs;
     QStringList m_tempDirs;
     enum class StartState : std::uint8_t { None, Scanning };
@@ -1236,6 +1252,8 @@ private:
     StartState m_startState = StartState::None;
     bool m_scanRunning = false;
     bool m_scanAgain = false;   ///< asked while one ran
+    bool m_scannedOnce = false;
+    PendingCategoryRemaps m_categoryRemaps;   ///< for the .met files not read yet
     bool m_scanFull = false;    ///< the list filled during the scan: the rest left alone
     std::optional<TakenUp> m_scanKnown;   ///< per scan batch
     std::vector<quint32> m_scanStart;     ///< taken up in this batch, not started yet

@@ -55,6 +55,8 @@ private slots:
     void addCancelledFileID_and_check();
     void isCancelledFileByID_notCancelled();
     void saveLoadRoundTrip();
+    void categorySurvivesARestart();
+    void remapCategories_renumbersButSkips();
     void initAsync_readsOnAWorker();
     void load_fallsBackToTheBackup_data();
     void load_fallsBackToTheBackup();
@@ -67,6 +69,8 @@ private slots:
     void sameFileDate_rules();
     void findKnownFile_toleratesAShiftedDate();
     void load_dropsMorphXTSpreadbarTags();
+    void unknownTagDoesNotCostTheRecordsBehindIt();
+    void load_skipsOnlyTheRecordWithABadHashset();
     void purgeUnseen_dropsOldRecordsAndStampsUndated();
 };
 
@@ -328,6 +332,63 @@ void tst_KnownFileList::isCancelledFileByID_notCancelled()
     std::memset(hash, 0xBB, 16);
 
     QVERIFY(!list.isCancelledFileByID(hash));
+}
+
+namespace {
+KnownFile* addRecord(KnownFileList& list, char seed, uint64 size)
+{
+    auto* file = new KnownFile();
+    file->setFileHash(reinterpret_cast<const uint8*>(QByteArray(16, seed).constData()));
+    file->setFileName(QStringLiteral("cat%1.bin").arg(size));
+    file->setFileSize(size);
+    list.safeAddKFile(file);
+    return file;
+}
+KnownFile* recordOf(const KnownFileList& list, char seed)
+{
+    return list.findKnownFileByID(reinterpret_cast<const uint8*>(QByteArray(16, seed).constData()));
+}
+} // namespace
+
+// a complete file keeps its category; one taken out of it is not filed again
+void tst_KnownFileList::categorySurvivesARestart()
+{
+    eMule::testing::TempDir tmpDir;
+    {
+        KnownFileList list;
+        list.init(tmpDir.path());
+        addRecord(list, 'a', 1000)->setCategory(3);
+        QVERIFY(addRecord(list, 'b', 1001)->adoptCategory(2));
+        recordOf(list, 'b')->setCategory(0);
+        addRecord(list, 'c', 1002);
+        list.save();
+        BackgroundFileWriter::instance().flush();
+    }
+    KnownFileList list;
+    QVERIFY(list.init(tmpDir.path()));
+    QCOMPARE(list.count(), size_t{3});
+    QCOMPARE(recordOf(list, 'a')->category(), 3u);
+    QVERIFY(!recordOf(list, 'a')->adoptCategory(1));
+    QCOMPARE(recordOf(list, 'b')->category(), 0u);
+    QVERIFY(!recordOf(list, 'b')->adoptCategory(2));
+    QVERIFY(recordOf(list, 'c')->adoptCategory(2));
+    QVERIFY(!recordOf(list, 'c')->adoptCategory(1));
+}
+
+void tst_KnownFileList::remapCategories_renumbersButSkips()
+{
+    KnownFileList list;
+    KnownFile* moved = addRecord(list, 'a', 1000);
+    KnownFile* removed = addRecord(list, 'b', 1001);
+    KnownFile* queued = addRecord(list, 'c', 1002);
+    moved->setCategory(2);
+    removed->setCategory(1);
+    queued->setCategory(2);
+    // category 1 deleted, 2 is 1 now
+    list.remapCategories({{0, 0}, {2, 1}}, [queued](const KnownFile* f) { return f == queued; });
+    QCOMPARE(moved->category(), 1u);
+    QCOMPARE(removed->category(), 0u);
+    QCOMPARE(queued->category(), 2u);
 }
 
 void tst_KnownFileList::saveLoadRoundTrip()
@@ -804,6 +865,71 @@ void tst_KnownFileList::load_dropsMorphXTSpreadbarTags()
     QCOMPARE(static_cast<uint64>(file.fileSize()), uint64{12345});
     QCOMPARE(file.tags().size(), size_t{1});
     QCOMPARE(file.tags().front().name(), QByteArray("ZZUL_POWERSHARE"));
+}
+
+// A tag that cannot be written back must not be counted: the next start took the
+// following record's bytes for it and lost all records behind (rehash at every start).
+void tst_KnownFileList::unknownTagDoesNotCostTheRecordsBehindIt()
+{
+    eMule::testing::TempDir tmpDir;
+    constexpr int kFiles = 50;
+    {
+        SafeFile file(tmpDir.path() + QStringLiteral("/known.met"), QIODevice::WriteOnly);
+        file.writeUInt8(MET_HEADER_I64TAGS);
+        file.writeUInt32(kFiles);
+        for (int i = 0; i < kFiles; ++i) {
+            file.writeUInt32(1700000000u + static_cast<uint32>(i));
+            uint8 hash[16];
+            std::memset(hash, i + 1, 16);
+            file.writeHash16(hash);
+            file.writeUInt16(0);
+            file.writeUInt32(3);
+            Tag(FT_FILENAME, QStringLiteral("file%1.bin").arg(i)).writeTagToFile(file, UTF8Mode::OptBOM);
+            Tag(FT_FILESIZE, uint32{1000}).writeTagToFile(file);
+            file.writeUInt8(TAGTYPE_BOOL | 0x80);   // read, but never written back
+            file.writeUInt8(0xEE);
+            file.writeUInt8(1);
+        }
+    }
+    for (int start = 0; start < 3; ++start) {
+        KnownFileList list;
+        QVERIFY(list.init(tmpDir.path()));
+        QCOMPARE(list.count(), static_cast<size_t>(kFiles));
+        for (int i = 0; i < kFiles; ++i)
+            QVERIFY(list.findKnownFile(QStringLiteral("file%1.bin").arg(i), 1700000000 + i, 1000, false));
+        list.save();
+        BackgroundFileWriter::instance().flush();
+    }
+}
+
+// MFC goes on behind a record whose part hashes do not fit its hash
+void tst_KnownFileList::load_skipsOnlyTheRecordWithABadHashset()
+{
+    eMule::testing::TempDir tmpDir;
+    {
+        SafeFile file(tmpDir.path() + QStringLiteral("/known.met"), QIODevice::WriteOnly);
+        file.writeUInt8(MET_HEADER_I64TAGS);
+        file.writeUInt32(3);
+        for (int i = 0; i < 3; ++i) {
+            file.writeUInt32(1700000000);
+            uint8 hash[16];
+            std::memset(hash, i + 1, 16);
+            file.writeHash16(hash);
+            const uint16 parts = i == 1 ? 2 : 0;
+            file.writeUInt16(parts);
+            for (uint16 p = 0; p < parts; ++p)
+                file.writeHash16(hash);
+            file.writeUInt32(2);
+            Tag(FT_FILENAME, QStringLiteral("file%1.bin").arg(i)).writeTagToFile(file, UTF8Mode::OptBOM);
+            Tag(FT_FILESIZE, uint32{1000}).writeTagToFile(file);
+        }
+    }
+    KnownFileList list;
+    QVERIFY(list.init(tmpDir.path()));
+    QCOMPARE(list.count(), size_t{2});
+    QVERIFY(list.findKnownFile(QStringLiteral("file0.bin"), 1700000000, 1000, false));
+    QVERIFY(!list.findKnownFile(QStringLiteral("file1.bin"), 1700000000, 1000, false));
+    QVERIFY(list.findKnownFile(QStringLiteral("file2.bin"), 1700000000, 1000, false));
 }
 
 #include "tst_KnownFileList.moc"

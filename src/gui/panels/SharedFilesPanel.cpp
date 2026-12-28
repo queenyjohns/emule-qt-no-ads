@@ -14,6 +14,7 @@
 #include "app/UiState.h"
 #include "app/SkinColors.h"
 #include "controls/AbstractListView.h"
+#include "controls/CategoryTabBar.h"
 #include "controls/FilterEdit.h"
 #include "controls/HashProgressBar.h"
 #include "controls/TreeLoadSpinner.h"
@@ -246,6 +247,7 @@ void SharedFilesPanel::setIpcClient(IpcClient* client)
     m_ownSetsView->setIpcClient(client);
     m_proxyCacheView->setIpcClient(client);
     m_hashingView->setIpcClient(client);
+    m_categoryTabBar->setIpcClient(client);
     if (client && MenuDump::level() > 0 && !findChild<QTimer*>(QStringLiteral("menuDump"))) {
         auto* dump = new QTimer(this);
         dump->setObjectName(QStringLiteral("menuDump"));
@@ -270,9 +272,9 @@ void SharedFilesPanel::setIpcClient(IpcClient* client)
     connect(m_ipc, &IpcClient::connected, this, [this]() {
         resetFilesystemTree();
         m_poller->setEnabled(true);
-        requestCategoryNodes();
+        m_categoryTabBar->requestCategories();
     });
-    connect(m_ipc, &IpcClient::categoriesChanged, this, [this] { requestCategoryNodes(); });
+    connect(m_ipc, &IpcClient::categoriesChanged, this, [this] { m_categoryTabBar->requestCategories(); });
     connect(m_ipc, &IpcClient::disconnected, this, [this]() {
         m_poller->setEnabled(false);
         m_haveSnapshot = false;
@@ -295,7 +297,7 @@ void SharedFilesPanel::setIpcClient(IpcClient* client)
 
     m_poller->setEnabled(m_ipc->isConnected());
     if (m_ipc->isConnected())
-        requestCategoryNodes();
+        m_categoryTabBar->requestCategories();
 }
 
 QString SharedFilesPanel::dropSharePath(const QTreeWidgetItem* dragged, const QTreeWidgetItem* target) const
@@ -310,6 +312,12 @@ QString SharedFilesPanel::dropSharePath(const QTreeWidgetItem* dragged, const QT
         || !thePrefs.isShareableDirectory(path))
         return {};
     return path;
+}
+
+void SharedFilesPanel::setStreamToken(const QString& token)
+{
+    m_streamToken = token;
+    m_categoryTabBar->setStreamToken(token);   // Open Incoming Folder against a remote core
 }
 
 bool SharedFilesPanel::eventFilter(QObject* watched, QEvent* event)
@@ -351,24 +359,6 @@ bool SharedFilesPanel::eventFilter(QObject* watched, QEvent* event)
     default:
         return QWidget::eventFilter(watched, event);
     }
-}
-
-void SharedFilesPanel::requestCategoryNodes()
-{
-    if (!m_ipc || !m_ipc->isConnected())
-        return;
-    QPointer<SharedFilesPanel> self(this);
-    m_ipc->sendRequest(IpcMessage(IpcMsgType::GetCategories), [self](const IpcMessage& resp) {
-        if (!self || !resp.fieldBool(0))
-            return;
-        QList<std::pair<QString, QString>> categories;
-        for (const auto& value : resp.fieldArray(1)) {
-            const QCborMap m = value.toMap();
-            categories.append({m.value(QStringLiteral("title")).toString(),
-                               m.value(QStringLiteral("incoming")).toString()});
-        }
-        self->rebuildCategoryNodes(categories);
-    });
 }
 
 void SharedFilesPanel::rebuildCategoryNodes(const QList<std::pair<QString, QString>>& categories)
@@ -555,9 +545,9 @@ void SharedFilesPanel::onFileContextMenu(const QPoint& pos)
     {
         auto* act = m_contextMenu->addAction(menuIcon("FolderOpen.ico"), tr("Open Folder"), this,
                                              [this, hashes]() {
-            if (const SharedFileRow* f = m_model->findByHash(hashes.value(0));
-                f && requireLocalFile(this, f->filePath, f->fileName))
-                QDesktopServices::openUrl(QUrl::fromLocalFile(f->path));
+            if (const SharedFileRow* f = m_model->findByHash(hashes.value(0)))
+                whenLocalFile(this, f->filePath, f->fileName,
+                              [this, folder = f->path] { openLocal(this, folder); });
         });
         act->setEnabled(singleSel && single && !single->isPartFile && localConn);
     }
@@ -638,6 +628,18 @@ void SharedFilesPanel::onFileContextMenu(const QPoint& pos)
             if (std::ranges::all_of(sel, &SharedFileRow::isAutoUpPriority))
                 autoAct->setCheckable(true), autoAct->setChecked(true);
         }
+    }
+
+    // Assign To Category — advanced mode only; shared files, part files too
+    if (thePrefs.showExtControls()) {
+        QStringList filed;   // a browsed file that is not shared has no hash
+        for (const SharedFileRow* f : sel)
+            if (!f->hash.isEmpty())
+                filed << f->hash;
+        m_categoryTabBar->addAssignMenu(m_contextMenu, [this, filed](int category) {
+            sendSetCategoryBatch(filed, category);
+        }, std::ranges::any_of(sel, [](const SharedFileRow* f) { return f->category > 0; }))
+            ->setEnabled(!filed.isEmpty() && m_ipc && m_ipc->isConnected());
     }
 
     // PowerShare submenu — advanced mode only; complete eD2K and ed3k files
@@ -990,6 +992,29 @@ QWidget* SharedFilesPanel::createTopSection()
     connect(m_networkBar, &StatusFilterBar::filterChanged, this, &SharedFilesPanel::onNetworkFilterChanged);
     headerRow->addWidget(m_networkBar);
 
+    // Files by category, "Show more controls" only. The list, its editing and the drop-down
+    // are the other windows'.
+    m_categoryTabBar = new CategoryTabBar;
+    m_categoryTabBar->setViewFiltersShown(false);
+    m_categoryTabBar->setVisible(thePrefs.showExtControls());
+    m_categoryTabBar->setRowCounter([this](int category) { return m_proxy->rowsInCategory(category); });
+    connect(m_categoryTabBar, &CategoryTabBar::currentCategoryChanged, this, [this](int category) {
+        const ViewSelection selection = saveSelection();
+        m_proxy->setCategoryFilter(thePrefs.showExtControls() ? category : 0);
+        m_networkCountTimer->start();
+        restoreSelection(selection);
+        onFileSelectionChanged();
+    });
+    connect(m_categoryTabBar, &CategoryTabBar::categoriesReloaded, this, [this] {
+        m_model->setCategoryNames(m_categoryTabBar->categoryNames());
+        QList<std::pair<QString, QString>> nodes;
+        for (const DownloadCategory& c : m_categoryTabBar->categories())
+            nodes.append({c.title, c.incomingPath});
+        rebuildCategoryNodes(nodes);
+    });
+    headerRow->addWidget(m_categoryTabBar);
+    headerRow->addWidget(m_categoryTabBar->listButton());
+
     // whatever changes the listed rows: at most one recount per 200 ms
     m_networkCountTimer = new QTimer(this);
     m_networkCountTimer->setSingleShot(true);
@@ -1234,7 +1259,9 @@ QWidget* SharedFilesPanel::createTopSection()
         // + ed3k Key (batch 15, shown by default: hops.md §1 MUST)
         {260, 65, 60, 60, 100, 120, 170, 60, 100, 260, 220, 100, 100, 100, 100, 50, 65, 50, 50, 80, 120, 80,
          // PowerShare's 5 source counts
-         110, 110, 110, 90, 90},
+         110, 110, 110, 90, 90,
+         // Category
+         100},
         {SharedFilesModel::ColFolder, SharedFilesModel::ColFileId, SharedFilesModel::ColAccepted,
          SharedFilesModel::ColArtist, SharedFilesModel::ColAlbum, SharedFilesModel::ColTitle,
          SharedFilesModel::ColLength, SharedFilesModel::ColBitrate, SharedFilesModel::ColCodec,
@@ -1246,7 +1273,8 @@ QWidget* SharedFilesPanel::createTopSection()
     fileView->setExtColumns({SharedFilesModel::ColRatio, SharedFilesModel::ColSessionRatio,
                              SharedFilesModel::ColLastRequest, SharedFilesModel::ColCompleteEstimate,
                              SharedFilesModel::ColLocalComplete, SharedFilesModel::ColServerComplete,
-                             SharedFilesModel::ColKadSources, SharedFilesModel::ColEd3kSources},
+                             SharedFilesModel::ColKadSources, SharedFilesModel::ColEd3kSources,
+                             SharedFilesModel::ColCategory},
                             thePrefs.showExtControls());
 
     // MFC SharedFilesCtrl.cpp:1093-1134: the numeric columns start descending, and four
@@ -1838,6 +1866,7 @@ void SharedFilesPanel::requestBrowseDirectory(const QString& dirPath)
             row.containerExpected = m.value(QStringLiteral("containerExpected")).toString();
             row.containerActual   = m.value(QStringLiteral("containerActual")).toString();
             row.path            = dirPath;
+            row.category        = static_cast<int>(m.value(QStringLiteral("category")).toInteger());
             readOrigin(row, m);
             if (row.shareChecked)
                 ++sharedCount;
@@ -1911,6 +1940,24 @@ void SharedFilesPanel::sendPowerShareBatch(const QStringList& hashes, int mode)
         msg.append(static_cast<qint64>(mode));
         return msg;
     }, this, [this]() { requestSharedFiles(); });
+}
+
+void SharedFilesPanel::sendSetCategoryBatch(const QStringList& hashes, int category)
+{
+    if (!m_ipc)
+        return;
+
+    m_ipc->sendBatchRequest(hashes, [category](const QString& hash) {
+        IpcMessage msg(IpcMsgType::SetSharedFileCategory);
+        msg.append(hash);
+        msg.append(static_cast<qint64>(category));
+        return msg;
+    }, this, [this] {
+        if (m_browseDir.isEmpty())
+            requestSharedFiles();
+        else
+            requestBrowseDirectory(m_browseDir);
+    });
 }
 
 void SharedFilesPanel::sendDeleteFilesBatch(const QStringList& hashes)
@@ -2208,7 +2255,8 @@ bool SharedFilesPanel::isArchiveFile(const QString& fileType, const QString& fil
         QStringLiteral("zip"), QStringLiteral("rar"), QStringLiteral("7z"),
         QStringLiteral("iso"), QStringLiteral("ace"), QStringLiteral("tar"),
         QStringLiteral("gz"),  QStringLiteral("bz2"), QStringLiteral("cab"),
-        QStringLiteral("nrg"),
+        QStringLiteral("nrg"), QStringLiteral("tgz"), QStringLiteral("tbz"),
+        QStringLiteral("tbz2"), QStringLiteral("txz"), QStringLiteral("tzst"),
     };
     return archiveExts.contains(ext);
 }
@@ -2502,8 +2550,8 @@ void SharedFilesPanel::onFolderContextMenu(const QPoint& pos)
 
     // Open Folder (local only)
     auto* openAct = menu.addAction(skinIcon(QStringLiteral(":/icons/FolderOpen.ico")),
-                                    tr("Open Folder"), this, [path]() {
-        QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+                                    tr("Open Folder"), this, [this, path]() {
+        openLocal(this, path);
     });
     openAct->setEnabled(m_ipc && m_ipc->isLocalConnection());
 
@@ -2533,10 +2581,12 @@ void SharedFilesPanel::onFolderContextMenu(const QPoint& pos)
         if (!m_ipc || !m_ipc->isConnected())
             return;
         // the core's disk walked where it is (IPC ListFolders for a remote one)
-        FolderLister::tree(m_ipc, path, this, [this](const QStringList& tree) {
+        FolderLister::tree(m_ipc, path, this, [this, path](const QStringList& tree) {
             QStringList refused = thePrefs.tempDirs();
             refused << thePrefs.configDir() << thePrefs.incomingDir();
-            sendShareDirsUpdate(SharedDirState::withTree(thePrefs.sharedDirs(), tree, refused));
+            // new subfolders too from now on, unless the walk was cut: the core would add the rest
+            sendShareDirsUpdate(SharedDirState::withTree(thePrefs.sharedDirs(), tree, refused),
+                                tree.size() < kFolderTreeCap ? QStringList{path} : QStringList{});
         });
     });
     // Incoming is shared on its own and refused as a list entry, but its subfolders
@@ -2544,9 +2594,8 @@ void SharedFilesPanel::onFolderContextMenu(const QPoint& pos)
     // the incoming tree shares them anyway
     const bool isIncoming = SharedDirState::dirKey(path) == SharedDirState::dirKey(thePrefs.incomingDir());
     const bool treeCovers = inTree || isIncoming;
-    const bool hasSubfolders = item->childCount() > 0
-        || item->childIndicatorPolicy() == QTreeWidgetItem::ShowIndicator;
-    shareSubAct->setEnabled((shareable || isIncoming) && !treeCovers && hasSubfolders);
+    // without subfolders too: later ones are shared
+    shareSubAct->setEnabled((shareable || isIncoming) && !treeCovers);
 
     menu.addSeparator();
 
@@ -2663,8 +2712,8 @@ void SharedFilesPanel::openSharedFile(const QString& hash)
 
     // Local core: the daemon's host is this host, so the recorded path is ours to open.
     if (m_ipc && m_ipc->isLocalConnection()) {
-        if (requireLocalFile(this, file->filePath, file->fileName))
-            QDesktopServices::openUrl(QUrl::fromLocalFile(file->filePath));
+        whenLocalFile(this, file->filePath, file->fileName,
+                      [this, path = file->filePath] { openLocal(this, path); });
         return;
     }
 
@@ -2722,15 +2771,14 @@ DetailWalker SharedFilesPanel::makeSharedFileWalker(const QString& hash)
 // Folder share helpers
 // ---------------------------------------------------------------------------
 
-void SharedFilesPanel::sendShareDirsUpdate(const QStringList& dirs)
+void SharedFilesPanel::sendShareDirsUpdate(const QStringList& dirs, const QStringList& recursive)
 {
-    thePrefs.setSharedDirs(dirs);
+    // as a change to the list shown: the core may have added new subfolders since
+    const SharedDirsEdit edit{.dirs = dirs, .base = thePrefs.sharedDirs(), .recursive = recursive, .unshared = {}};
+    thePrefs.editSharedDirs(edit);
     IpcMessage req(IpcMsgType::SetPreferences);
-    req.append(QStringLiteral("sharedDirs"));
-    QCborArray arr;
-    for (const auto& d : dirs)
-        arr.append(d);
-    req.append(arr);
+    req.append(QStringLiteral("sharedDirsEdit"));
+    req.append(edit.toCbor());
     ++m_dirStateFetchId;   // a reply still on its way describes the old list
     refreshSharedDirs();
     m_ipc->sendRequest(std::move(req), [this](const IpcMessage&) {
@@ -2899,6 +2947,9 @@ void SharedFilesPanel::applyDisplayOptions()
     if (auto* view = dynamic_cast<ListTreeView*>(m_fileView))
         view->applyExtColumns(thePrefs.showExtControls());
     m_networkBar->setRowOn(thePrefs.showExtControls());   // off: all files
+    m_categoryTabBar->setVisible(thePrefs.showExtControls());
+    m_categoryTabBar->applyDisplayOptions();
+    m_proxy->setCategoryFilter(thePrefs.showExtControls() ? m_categoryTabBar->currentCategory() : 0);
     if (m_ed2kMediaInfoCheck)
         m_ed2kMediaInfoCheck->setVisible(thePrefs.showExtControls());
 }
@@ -2939,9 +2990,15 @@ void SharedFilesPanel::syncSharedDirState()
         for (const auto& v : state.value(QStringLiteral("singleSharedDirs")).toArray())
             single.append(v.toString());
 
-        if (shared == thePrefs.sharedDirs() && single == m_singleSharedDirs)
+        QStringList recursive;
+        for (const auto& v : state.value(QStringLiteral("sharedDirsRecursive")).toArray())
+            recursive.append(v.toString());
+
+        if (shared == thePrefs.sharedDirs() && single == m_singleSharedDirs
+            && recursive == thePrefs.sharedDirsRecursive())
             return;
         thePrefs.setSharedDirs(shared);
+        thePrefs.setSharedDirsRecursive(recursive);
         m_singleSharedDirs = single;
         refreshSharedDirs();
     });
@@ -2994,8 +3051,10 @@ void SharedFilesPanel::rebuildSharedDirsNode()
     std::ranges::sort(shown, [](const QString& a, const QString& b) {
         return a.compare(b, Qt::CaseInsensitive) < 0;
     });
-    if (shown == dirs)
+    if (shown == dirs) {
+        updateSharedDirTips();
         return;
+    }
 
     // The selection survives by path; a folder that left the share falls back to
     // the node itself.
@@ -3035,12 +3094,10 @@ void SharedFilesPanel::rebuildSharedDirsNode()
         const QString parentDir = parents.value(dir);
         QTreeWidgetItem* parentItem = items.value(parentDir, m_sharedDirsItem);
 
-        const QString clean = SharedDirState::cleanDir(dir);
         auto* item = new QTreeWidgetItem(parentItem, {folderLabel(dir, parentItem == m_sharedDirsItem)});
         item->setData(0, Qt::UserRole, static_cast<int>(SharedFilterType::SpecificDir));
         item->setData(0, kRolePath, dir);
         item->setData(0, kRoleSharedDirItem, true);
-        item->setToolTip(0, QDir::toNativeSeparators(clean));
         // last known; checkFolderAccess() asks the core's disk again below
         const bool missing = m_noAccessKeys.contains(key);
         item->setIcon(0, folderIcon(missing ? QStringLiteral(":/icons/NoAccessFolderOvl.ico")
@@ -3062,7 +3119,26 @@ void SharedFilesPanel::rebuildSharedDirsNode()
     // The list was showing a folder that is no longer shared
     if (hadSelection && !reselect)
         onFolderSelectionChanged();
+    updateSharedDirTips();
     checkFolderAccess();
+}
+
+void SharedFilesPanel::updateSharedDirTips()
+{
+    const SharedDirState::DirIndex recursive(thePrefs.sharedDirsRecursive());
+    QList<QTreeWidgetItem*> pending{m_sharedDirsItem};
+    while (!pending.isEmpty()) {
+        QTreeWidgetItem* item = pending.takeLast();
+        for (int i = 0; i < item->childCount(); ++i) {
+            QTreeWidgetItem* child = item->child(i);
+            const QString path = child->data(0, kRolePath).toString();
+            QString tip = QDir::toNativeSeparators(SharedDirState::cleanDir(path));
+            if (recursive.contains(path))
+                tip += u'\n' + tr("New subfolders are shared automatically");
+            child->setToolTip(0, tip);
+            pending.append(child);
+        }
+    }
 }
 
 void SharedFilesPanel::checkFolderAccess()
@@ -3170,8 +3246,8 @@ void SharedFilesPanel::showSharedDirMenu(QTreeWidgetItem* item, const QPoint& gl
     QMenu menu(this);
 
     auto* openAct = menu.addAction(skinIcon(QStringLiteral(":/icons/FolderOpen.ico")),
-                                   tr("Open Folder"), this, [path]() {
-        QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+                                   tr("Open Folder"), this, [this, path]() {
+        openLocal(this, path);
     });
     openAct->setEnabled(state.openFolder && m_ipc && m_ipc->isLocalConnection());
     menu.addAction(menuIcon("Delete.ico"), tr("Delete From Disk"), this, [this, hashes] {

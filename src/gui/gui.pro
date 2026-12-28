@@ -147,10 +147,13 @@ SOURCES += \
     dialogs/AddFriendDialog.cpp \
     dialogs/IntegrationsPage.cpp \
     dialogs/UploadsPage.cpp \
+    dialogs/AutomationPage.cpp \
     dialogs/Ed3kHosterUploadDialog.cpp \
     dialogs/Ed3kHosterUploadPage.cpp \
     dialogs/CategoryDialog.cpp \
     dialogs/ArchivePreviewPage.cpp \
+    dialogs/MediaInfoDialog.cpp \
+    dialogs/MediaInfoPage.cpp \
     dialogs/ArchivePreviewLoader.cpp \
     dialogs/ArchivePreviewPanel.cpp \
     dialogs/ClientDetailDialog.cpp \
@@ -160,6 +163,7 @@ SOURCES += \
     dialogs/CoreScriptDialog.cpp \
     dialogs/TextFileEditDialog.cpp \
     dialogs/PhonePairDialog.cpp \
+    dialogs/QrLinkDialog.cpp \
     utils/qrcodegen/qrcodegen.cpp \
     utils/ArchivePreviewFile.cpp \
     dialogs/DetailDialog.cpp \
@@ -321,10 +325,13 @@ HEADERS += \
     dialogs/AddFriendDialog.h \
     dialogs/IntegrationsPage.h \
     dialogs/UploadsPage.h \
+    dialogs/AutomationPage.h \
     dialogs/Ed3kHosterUploadDialog.h \
     dialogs/Ed3kHosterUploadPage.h \
     dialogs/CategoryDialog.h \
     dialogs/ArchivePreviewPage.h \
+    dialogs/MediaInfoDialog.h \
+    dialogs/MediaInfoPage.h \
     dialogs/ArchivePreviewLoader.h \
     dialogs/ArchivePreviewPanel.h \
     dialogs/ClientDetailDialog.h \
@@ -334,6 +341,7 @@ HEADERS += \
     dialogs/CoreScriptDialog.h \
     dialogs/TextFileEditDialog.h \
     dialogs/PhonePairDialog.h \
+    dialogs/QrLinkDialog.h \
     utils/qrcodegen/qrcodegen.hpp \
     utils/ArchivePreviewFile.h \
     dialogs/DetailDialog.h \

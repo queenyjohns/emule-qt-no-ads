@@ -57,6 +57,9 @@
     <ClCompile Include="archive\ArchiveRecovery.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="archive\SevenZipScan.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="archive\ArchiveScan.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -435,6 +438,9 @@
     <ClCompile Include="media\MediaInfo.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="media\PreviewGapFiller.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="media\ContainerSniffer.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -537,10 +543,31 @@
     <ClCompile Include="utils\FolderList.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="utils\DriveTable.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="utils\CompletionCommand.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="utils\FolderMounts.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="utils\CandidateName.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="utils\RoomIdentity.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="utils\SearchMerge.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="utils\LocalCaptchaOcr.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="utils\FileTypeNames.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="utils\OpenLocalPath.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="utils\PathUtils.cpp">
@@ -658,6 +685,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="files\ShareableFile.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="files\SharedDirSet.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="files\SharedDirWatcher.cpp">
@@ -822,6 +852,9 @@
     <ClCompile Include="webserver\WebServerIndexer.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="webserver\WebServerMedia.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="webserver\WebServerArr.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -951,6 +984,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="archive\ArchiveRecovery.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="archive\SevenZipScan.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="archive\ArchiveScan.h">
@@ -1184,6 +1220,9 @@
     <ClInclude Include="webserver\ApiRegistry.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="webserver\ApiRowFilter.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="webserver\ApiTypes.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -1337,6 +1376,9 @@
     <ClInclude Include="media\MediaInfo.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="media\PreviewGapFiller.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="media\ContainerSniffer.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -1365,6 +1407,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="net\DefaultGateway.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="net\AddressLogLimiter.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="net\ProxiedPeerCheck.h">
@@ -1517,10 +1562,46 @@
     <ClInclude Include="utils\FolderList.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="utils\SharedDirState.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="files\SharedDirSet.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="utils\DriveTable.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="utils\CompletionCommand.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="utils\FolderMounts.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="utils\CandidateName.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="utils\RoomIdentity.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="utils\SearchMerge.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="utils\LocalCaptchaOcr.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="utils\FileTypeNames.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="utils\Base32.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="utils\OfficialRooms.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="utils\OpenLocalPath.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="utils\Ed3kNat.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="utils\PathUtils.h">

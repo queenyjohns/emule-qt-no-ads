@@ -19,11 +19,13 @@
 #include "IpcTlsIdentity.h"
 #include "MetaSearchService.h"
 #include "PowerManager.h"
+#include "CompletionRunner.h"
 #include "ScheduleNetworkBridge.h"
 #include "BandwidthCoordinator.h"
 #include "ArchiveListingBridge.h"
 #include "BtBridge.h"
 #include "BtFileIndex.h"
+#include "LandedCategories.h"
 #include "SharedFileRows.h"
 #include "BtCreateBridge.h"
 #include "Ed3kBridge.h"
@@ -61,7 +63,10 @@
 #include "webserver/ArrSearchBridge.h"
 #include "webserver/ArrWanted.h"
 #include "ipfilter/IPFilter.h"
+#include "kademlia/KadFirewallTester.h"
 #include "kademlia/KadLog.h"
+#include "kademlia/KadPrefs.h"
+#include "kademlia/Kademlia.h"
 #include "media/FfmpegLog.h"
 #include "net/BindAddress.h"
 #include "net/ClientUDPSocket.h"
@@ -186,6 +191,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <utility>
 #include <QElapsedTimer>
 
 
@@ -467,6 +473,8 @@ bool DaemonApp::start()
             m_eventFeeder->event(QStringLiteral("downloads.completed"), QJsonObject{
                 {QStringLiteral("hash"), md4str(file->fileHash())},
                 {QStringLiteral("fileName"), file->fileName()},
+                {QStringLiteral("path"), file->filePath()},
+                {QStringLiteral("category"), static_cast<qint64>(file->category())},
             });
         });
     }
@@ -532,9 +540,13 @@ bool DaemonApp::start()
     // Shared Files network filter
     m_sharedOrigins.setListPath(QDir(thePrefs.configDir()).filePath(QStringLiteral("shared_origins.txt")));
     m_sharedOrigins.load();
+    LandedCategories::instance().load(QDir(thePrefs.configDir()).filePath(QStringLiteral("landed_categories.txt")));
     m_sharedOriginsSave.setSingleShot(true);
     m_sharedOriginsSave.setInterval(5000);
-    connect(&m_sharedOriginsSave, &QTimer::timeout, this, [this] { m_sharedOrigins.save(); });
+    connect(&m_sharedOriginsSave, &QTimer::timeout, this, [this] {
+        m_sharedOrigins.save();
+        LandedCategories::instance().save();
+    });
     setSharedFileOriginSource([this](const QString& path, const QByteArray& hash) {
         return originsOfPath(path) | m_sharedOrigins.of(hash);
     });
@@ -561,6 +573,11 @@ bool DaemonApp::start()
         for (const auto* item : queue->items())
             done += item->publishedPaths;
         m_usenetLanded.add(done);
+        connect(m_usenetSession.get(), &usenet::UsenetSession::itemFinished, this, [this](const QString& id, bool success) {
+            const auto* item = success && m_usenetSession->queue() ? m_usenetSession->queue()->findItem(id) : nullptr;
+            if (item)
+                noteLandedCategory(item->publishedPaths, item->category);
+        });
         connect(queue, &usenet::UsenetQueue::filesPublished, this, [this](const QStringList& paths) {
             m_usenetLanded.add(paths);
             noteSharedOriginsOf(pathKeysOf(paths));
@@ -582,6 +599,9 @@ bool DaemonApp::start()
                 logDebug([&]() -> QString { return QStringLiteral("Usenet: %1 is not shared").arg(to); });
         });
     }
+    m_completionRunner = std::make_unique<CompletionRunner>();
+    m_completionRunner->watch(theApp.downloadQueue);
+    m_completionRunner->watch(m_usenetSession.get());
     if (thePrefs.usenetEnabled() && !m_enginesHeld)
         m_usenetSession->start();
 
@@ -600,6 +620,17 @@ bool DaemonApp::start()
             return false;
         theApp.ipFilter->logLastHit(u"ed3k datagram");
         return true;
+    });
+    // eD2K Kad's UDP check proves the shared port open for ed3k (pref ed3kKadOpenProof)
+    m_ed3kSession->setOpenProof([](const QHostAddress& ip, quint16 port) {
+        const auto* kad = kad::Kademlia::instance();
+        // checks skipped in LAN mode: "open" is assumed there, not proven
+        if (!thePrefs.ed3kKadOpenProof() || !kad || !kad->isConnected() || kad::Kademlia::shouldSkipFirewallChecks()
+            || !kad::UDPFirewallTester::isOpenAndVerified())
+            return false;
+        const auto* prefs = kad->getPrefs();
+        return prefs && ip == QHostAddress(prefs->ipAddress())
+               && port == (prefs->useExternKadPort() ? prefs->externalKadPort() : prefs->internKadPort());
     });
     // eD2K UDP takes the port of ed3k's own socket: ed3k lets go and comes back shared (§14.1)
     theApp.yieldEd3kUdpPort = [this](uint16 port) {
@@ -636,6 +667,7 @@ bool DaemonApp::start()
         theApp.sharedFileList->setSideHasher(m_ed3kShared->sideHasherFactory());
         m_ed3kShared->setLowRamPercent(thePrefs.ed3kHashCacheLowRamPercent());
         m_ed3kShared->setHashRamMiB(thePrefs.ed3kHashRamMiB());
+        m_ed3kShared->setStaleDays(int(thePrefs.staleRecordDays()));
         // hops.md §1: an anonymous-key file also on eD2K/Kad: a pop-up
         connect(m_ed3kShared.get(), &ed3k::Ed3kShared::anonExposed, m_notifierBridge.get(),
                 &CoreNotifierBridge::onEd3kAnonExposed);
@@ -777,6 +809,13 @@ bool DaemonApp::start()
     m_ed3kUploads->setProxyLookup([this](const ::ed3k::Root& root) -> std::optional<std::pair<QString, std::uint64_t>> {
         return m_hosterProxy ? m_hosterProxy->uploadOf(root.bytes) : std::nullopt;
     });
+    // Proxy cache: uploaded bytes and users per file; a shared file of the same root is served first
+    connect(m_ed3kUploads.get(), &ed3k::Ed3kUploads::sent, this,
+            [this](const ::ed3k::Root& root, const ::ed3k::NodeId& node, std::uint64_t bytes) {
+        if (m_hosterProxy && m_hosterProxy->uploadOf(root.bytes) && !(m_ed3kShared && m_ed3kShared->entryOfRoot(root)))
+            m_hosterProxy->addUploaded(root.bytes, QByteArray(reinterpret_cast<const char*>(node.bytes.data()),
+                                                              qsizetype(node.bytes.size())), bytes);
+    });
     Ed3kUploadsBridge::setUploads(m_ed3kUploads.get());
     // PowerShare: ed3k's requesters, source counts and uploaded bytes
     m_ed3kSession->setPowerShareSlots(thePrefs.powerShareSlotPercent());
@@ -827,6 +866,11 @@ bool DaemonApp::start()
     if (m_notifierBridge)
         connect(m_ed3kDownloads.get(), &ed3k::Ed3kDownloads::declinedAdded, m_notifierBridge.get(),
                 [b = m_notifierBridge.get()](const ::ed3k::Root&, const QString& name) { b->onEd3kDeclinedAdded(name); });
+    m_completionRunner->watch(m_ed3kDownloads.get());
+    connect(m_ed3kDownloads.get(), &ed3k::Ed3kDownloads::completed, this, [this](const ::ed3k::Root& root, const QString& path) {
+        if (const auto info = m_ed3kDownloads->info(root))
+            noteLandedCategory({path}, info->category);
+    });
     m_ed3kDownloads->setCompletedHook([this](const ed3k::Ed3kDownloadInfo& done) {
         // batch 15 #12: an opened plain copy of a sealed member is never shared
         if (m_ed3kSets && m_ed3kSets->plainCopies().contains(done.path))
@@ -1070,6 +1114,11 @@ bool DaemonApp::start()
     // hoster links (hoster.md); the resolver is the JDownloader sidecar when built in
     steps.mark("ed3k search and eD2K join");
     m_hosterJoin = std::make_unique<ed3k::Ed3kHosterJoin>(*m_ed3kSession, thePrefs.configDir());
+    m_completionRunner->watch(m_hosterJoin.get());
+    connect(m_hosterJoin.get(), &ed3k::Ed3kHosterJoin::downloadFinished, this, [this](quint32 id, const QStringList& files) {
+        if (const auto item = m_hosterJoin->item(id))
+            noteLandedCategory(files, item->category);
+    });
     m_hosterJoin->setBackgroundScans(true);   // temp dirs on a sleeping disk stalled the start
     m_hosterJoin->setDeletedDays(thePrefs.ed3kDeletedFileDays());
     m_hosterJoin->setAnonKey(thePrefs.ed3kAnonHoster());
@@ -1215,6 +1264,9 @@ bool DaemonApp::start()
                     if (const auto root = s->rootOf(md4))
                         h->releaseShare(*root);
                 });
+        m_hosterJoin->setHashHook([s = m_ed3kShared.get()](const QString& path, const ed3k::Ed3kHosterJoin::FileHash& hashed) {
+            s->keepHash(path, hashed);
+        });
     }
     m_hosterJoin->setPublishedHook([this](const QStringList& files) {
         // remembered either way: switching sharing off later covers these too
@@ -1598,6 +1650,7 @@ bool DaemonApp::start()
     // the Options page shows the router download's percent
     connect(m_i2pRouter.get(), &I2pRouter::downloadProgressChanged, this, pushBtStatus);
     connectBtPushes();
+    m_completionRunner->watch(m_btSession.get());
     // the app's IP filter (§7.6): kept by the session across stop/start
     BtBridge::applyIpFilter();
     // any change: a load, a clear, ranges removed in the IP Filter window (#177).
@@ -1824,6 +1877,7 @@ void DaemonApp::stop()
     }
     theApp.scheduleNetworkActions = nullptr;
     m_scheduleNetwork.reset();
+    m_completionRunner.reset();
 
     // before the sessions it throttles
     if (theApp.statsHistory)
@@ -1833,6 +1887,7 @@ void DaemonApp::stop()
     setSharedFileOriginSource({});
     m_sharedOriginsSave.stop();
     m_sharedOrigins.save();
+    LandedCategories::instance().save();
 #ifdef EMULE_HAVE_ED3K
     logInfo(QStringLiteral("Stopping ed3k..."));
     announce("ed3k");
@@ -2381,10 +2436,14 @@ void DaemonApp::applyBtConfig()
         return;
     const bt::BtSettings settings = BtBridge::settingsFromPrefs();
     const bool enabled = thePrefs.btEnabled() && !m_enginesHeld;
-    if (enabled && !m_btSession->isRunning())
-        m_btSession->start(settings);
-    else if (!enabled && m_btSession->isRunning())
-        m_btSession->stop();
+    if (enabled && !m_btSession->isRunning()) {
+        // start() waits for the last session's disk jobs: again once they are done
+        if (m_btSession->isClosing())
+            QTimer::singleShot(500, this, &DaemonApp::applyBtConfig);
+        else
+            m_btSession->start(settings);
+    } else if (!enabled && m_btSession->isRunning())
+        m_btSession->stopInBackground();   // was: stop(), a settings save hung on a dead drive
     else if (enabled)
         m_btSession->applySettings(settings);
     applyI2pRouter(settings);
@@ -2565,7 +2624,10 @@ void DaemonApp::applyEd3kConfig()
     if (m_ed3kSession->isRunning() && !holdNode
         && (!enabled || !bind || startChanged || (port != 0 && m_ed3kSession->udpPort() != port)))
         stopEd3kNode();
-    if (enabled && !m_ed3kSession->isRunning() && wantShared && !shared) {
+    const bool waits = enabled && !m_ed3kSession->isRunning() && wantShared && !shared;
+    // loaded and still no socket: off
+    const bool waited = std::exchange(Ed3kBridge::nodeStarting, waits && theApp.loading);
+    if (waits) {
         // the eD2K socket opens once the core is loaded (onCoreLoaded comes back here)
         logEd3kDebug([&]() -> QString { return QStringLiteral("ed3k: waits for the eD2K UDP socket on port %1").arg(port); });
     } else if (enabled && !m_ed3kSession->isRunning()) {
@@ -2612,6 +2674,8 @@ void DaemonApp::applyEd3kConfig()
         m_ed3kSession->setRpcEndpoints(::ed3k::RpcClass::Credit, creditRpc);
         m_ed3kSession->setRpcEndpoints(::ed3k::RpcClass::Chaintube, thePrefs.ed3kChaintubeRpc());
     }
+    if (waited != Ed3kBridge::nodeStarting && !m_ed3kSession->isRunning())
+        emit m_ed3kSession->statusChanged();   // PushEd3kStatus; a started node told already
     // ed3kSitePort: the website server rebinds (it listens only while the node runs)
     if (m_ed3kSites)
         m_ed3kSites->setPort(thePrefs.ed3kSitePort());
@@ -3130,6 +3194,18 @@ void DaemonApp::connectIndexerFeedSink()
     // for the same reason.
     m_indexerFeeds->setNzbSink(
         [](const indexer::FeedAddRequest& request, QString& error) {
+            if (request.fileLink) {
+                const FileLinkAdd added = addFileLink(QString::fromUtf8(request.payload), request.downloadCategory,
+                                                      thePrefs.addNewFilesPaused(), /*automatic*/ true);
+                error = added.error;
+                switch (added.outcome) {
+                case FileLinkAdd::Outcome::Added:       return indexer::FeedAddOutcome::Added;
+                case FileLinkAdd::Outcome::AlreadyHave: return indexer::FeedAddOutcome::AlreadyHave;
+                case FileLinkAdd::Outcome::Invalid:     return indexer::FeedAddOutcome::Rejected;
+                case FileLinkAdd::Outcome::Failed:      break;
+                }
+                return indexer::FeedAddOutcome::Retry;
+            }
             if (request.torrent) {
                 // Torznab row: .torrent or magnet to the Torrents tab
                 const QCborMap added = request.payload.startsWith("magnet:")
@@ -3667,13 +3743,38 @@ SharedFileOrigins::Origins DaemonApp::originsOfPath(const QString& path) const
     return origins;
 }
 
-void DaemonApp::noteSharedOrigin(const KnownFile* file)
+int DaemonApp::takeCategoryOfPath(const QString& path) const
+{
+    const int landed = LandedCategories::instance().take(path);
+#ifdef EMULE_HAVE_BITTORRENT
+    if (m_btSession)
+        for (const auto& t : BtFileIndex::instance().torrentsOf(path))
+            if (const int category = m_btSession->category(t.id); category > 0)
+                return category;
+#endif
+    return landed;
+}
+
+void DaemonApp::noteLandedCategory(const QStringList& paths, int category)
+{
+    if (category <= 0 || paths.isEmpty())
+        return;
+    LandedCategories::instance().note(paths, category);
+    if (!m_sharedOriginsSave.isActive())
+        m_sharedOriginsSave.start();
+    noteSharedOriginsOf(pathKeysOf(paths));   // known files are shared already
+}
+
+void DaemonApp::noteSharedOrigin(KnownFile* file)
 {
     // a part file's bytes are eD2K's own
-    if (file && !file->isPartFile()
-        && m_sharedOrigins.note(QByteArray(reinterpret_cast<const char*>(file->fileHash()), 16),
-                                originsOfPath(file->filePath()))
-        && !m_sharedOriginsSave.isActive())
+    if (!file || file->isPartFile())
+        return;
+    if (file->adoptCategory(static_cast<uint32>(takeCategoryOfPath(file->filePath()))) && theApp.knownFileList)
+        theApp.knownFileList->markDirty();
+    const bool originNew = m_sharedOrigins.note(QByteArray(reinterpret_cast<const char*>(file->fileHash()), 16),
+                                                originsOfPath(file->filePath()));
+    if ((originNew || LandedCategories::instance().isDirty()) && !m_sharedOriginsSave.isActive())
         m_sharedOriginsSave.start();
 }
 

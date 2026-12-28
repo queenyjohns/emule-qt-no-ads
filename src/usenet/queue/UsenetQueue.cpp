@@ -182,23 +182,29 @@ bool scratchGone(const UsenetFileState& st)
     if (st.written.isEmpty() && !st.finalized)
         return false;
     const QString& path = !st.finalPath.isEmpty() ? st.finalPath : st.tempPath;
-    return !path.isEmpty() && !QFileInfo::exists(path);
+    return !path.isEmpty() && !cachedFileExists(path);   // asked at each poll of a player
 }
 
 constexpr int kStopWaitMs = 5000;
+/// The same for threads that lose nothing when left behind, while the core runs on: a settings
+/// save lands here and must not stand still for a dead drive.
+int threadWaitMs()
+{
+    return shuttingDown() ? kStopWaitMs : 500;
+}
 
 /// Wait until @p deadline for a quitting @p t, then delete it. Still busy (a write or
 /// repair stuck on a network drive held shutdown 2 min): left to finish, deleted then;
 /// false.
-bool abandonOrDelete(QThread* t, QDeadlineTimer deadline = QDeadlineTimer(kStopWaitMs))
+bool abandonOrDelete(QThread* t, QDeadlineTimer deadline = QDeadlineTimer(threadWaitMs()))
 {
     if (t->wait(deadline)) {
         delete t;
         return true;
     }
-    logUsenetWarning(QStringLiteral("Usenet: thread %1 still busy after %2 s, not waited for")
+    logUsenetWarning(QStringLiteral("Usenet: thread %1 still busy after %2 ms, not waited for")
                          .arg(t->objectName())
-                         .arg(kStopWaitMs / 1000));
+                         .arg(threadWaitMs()));
     QObject::connect(t, &QThread::finished, t, &QObject::deleteLater);
     if (t->isFinished())   // ended between the wait and the connect
         delete t;
@@ -2389,7 +2395,7 @@ void UsenetQueue::stopWorkers()
             w->thread()->quit();
         }, Qt::QueuedConnection);
     }
-    const QDeadlineTimer deadline(kStopWaitMs);   // for all of them
+    const QDeadlineTimer deadline(threadWaitMs());   // for all of them
     for (QThread* t : m_threads)
         (void)abandonOrDelete(t, deadline);   // stale posts: m_workerGeneration
 
@@ -3855,16 +3861,19 @@ bool UsenetQueue::streamFromExtraction(ItemRuntime& rt, int fileIndex, int entry
     qint64 readable = entry->bytesReadable;
     bool complete = entry->finished;
 
-    if (!QFileInfo::exists(path)) {
+    // staging moves it any moment: a short memory
+    constexpr qint64 kFreshMs = 1000;
+    if (!cachedFileExists(path, kFreshMs)) {
         // Staging renamed it into the incoming directory, flattened to its base
         // name. Following it there is what keeps playback alive across the
         // moment the download finishes.
-        const QFileInfo published(QDir(thePrefs.usenetDirForCategory(rt.item->category))
-                                      .filePath(QFileInfo(entry->path).fileName()));
-        if (!published.exists())
+        const QString published = QFileInfo(QDir(thePrefs.usenetDirForCategory(rt.item->category))
+                                                .filePath(QFileInfo(entry->path).fileName())).absoluteFilePath();
+        const qint64 size = cachedFileSize(published, kFreshMs).value_or(-1);
+        if (size < 0)
             return true;
-        path = published.absoluteFilePath();
-        readable = published.size();
+        path = published;
+        readable = size;
         complete = true;
     } else if (run->closing) {
         return true;   // a repair is about to discard it, or staging to move it
@@ -4068,7 +4077,7 @@ bool UsenetQueue::streamFromEncryptedPreview(ItemRuntime& rt, int fileIndex, Str
     // and a player that gets one does not come back.
     if (run.bytes <= 0 || run.memberSize <= 0 || run.member.isEmpty())
         return true;
-    if (!QFileInfo::exists(run.path))
+    if (!cachedFileExists(run.path))
         return true;
 
     info.fileName = QFileInfo(run.member).fileName();
@@ -4264,10 +4273,10 @@ void UsenetQueue::cancelDirectUnpack(ItemRuntime& rt)
         if (!run.worker)
             continue;
         run.worker->cancel();
+        run.worker->disconnect(this);
+        connect(run.thread, &QThread::finished, run.worker, &QObject::deleteLater);
         run.thread->quit();
-        run.thread->wait();
-        delete run.worker;
-        delete run.thread;
+        (void)abandonOrDelete(run.thread);   // was: waited for without a limit
         if (run.running)
             --m_directUnpackRuns;
         run.worker = nullptr;

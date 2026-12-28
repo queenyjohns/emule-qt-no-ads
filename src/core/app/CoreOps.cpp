@@ -810,7 +810,7 @@ Status setSharedDirectories(const QStringList& dirsIn)
         if (!dirs.contains(path))
             dirs.append(path);
     }
-    thePrefs.setSharedDirs(dirs);
+    thePrefs.editSharedDirs({.dirs = dirs, .base = {}, .recursive = {}, .unshared = {}});
     if (!thePrefs.save())
         return Status::fail(500, QStringLiteral("Could not write preferences.yml"));
     if (theApp.sharedFileList)
@@ -836,6 +836,25 @@ Status setSharedFilePriority(const QString& hashHex, uint8 priority, bool isAuto
         file->updateAutoUpPriority();
     else
         file->setUpPriority(priority);
+    return {};
+}
+
+Status setSharedFileCategory(const QString& hashHex, int category)
+{
+    uint8 hash[16]{};
+    if (!hexToHash(hashHex, hash))
+        return Status::fail(400, QStringLiteral("Invalid hash"));
+    if (category < 0 || category >= thePrefs.categoryCount())
+        return Status::fail(400, QStringLiteral("Unknown category"));
+    // shared list first, then the download queue (a part file shares its parts)
+    KnownFile* file = theApp.sharedFileList ? theApp.sharedFileList->getFileByID(hash) : nullptr;
+    if (!file && theApp.downloadQueue)
+        file = theApp.downloadQueue->fileByID(hash);
+    if (!file)
+        return Status::fail(404, QStringLiteral("File not found"));
+    file->setCategory(static_cast<uint32>(category));
+    if (!file->isPartFile() && theApp.knownFileList)
+        theApp.knownFileList->markDirty();
     return {};
 }
 

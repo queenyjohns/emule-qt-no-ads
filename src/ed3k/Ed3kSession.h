@@ -40,6 +40,7 @@
 #include <QStringList>
 #include <QTimer>
 
+#include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -48,6 +49,7 @@
 #include <set>
 #include <tuple>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <vector>
 
@@ -201,6 +203,10 @@ public:
     /// data always comes straight from the peer's address. Survives stop/start.
     void setPeerFilter(std::function<bool(const QHostAddress&)> filter) { m_peerFilter = std::move(filter); }
     [[nodiscard]] bool peerFiltered(const QHostAddress& addr) const { return m_peerFilter && m_peerFilter(addr); }
+    /// Whether something outside ed3k proves that others reach this public IPv4 endpoint: eD2K
+    /// Kad's UDP firewall check. Asked every 5 s, only while ed3k runs on eD2K's socket
+    /// (settings().sharedSocket). Survives stop/start.
+    void setOpenProof(std::function<bool(const QHostAddress&, quint16)> proof) { m_openProof = std::move(proof); }
     /// Datagrams dropped by the peer filter since construction (in and out)
     [[nodiscard]] std::uint64_t filteredDatagrams() const { return m_filtered; }
     /// The node ID in hex (public); empty when not running.
@@ -222,6 +228,8 @@ public:
     [[nodiscard]] QByteArray portTestProbe(std::uint64_t nonce);
     /// Families a PROBE of that nonce arrived over: bit 0 IPv4, bit 1 IPv6.
     [[nodiscard]] int portTestSeen(std::uint64_t nonce);
+    /// Reach tests of both families now (ed3k_recheck_reach); false when not running.
+    bool recheckReach();
 
     /// Upload/download limits in bytes/s, 0 = none (ed3k_set_limits; others are raised to
     /// its 16 KiB/s floor). Kept across restarts; set by BandwidthCoordinator.
@@ -406,6 +414,9 @@ private:
     void loadState();
     void saveState(bool all);
     void saveSlot(::ed3k::State slot, const QString& file);
+    /// stop(): the engine goes to a worker, which exports kadstore.dat (up to the store cap),
+    /// frees it and writes the file; start() takes the bytes from memory, ~Ed3kSession waits.
+    void saveKadStoreAndFree();
     void saveClock();   ///< clock.dat when its blob changed (timer + stop)
     void saveFriends();
     /// An exported state of the engine (filter, hops) into @p file; nothing when empty.
@@ -415,6 +426,8 @@ private:
     /// Host address changes under a wildcard socket (Wi-Fi to mobile): the engine tests again
     /// and catches up (ed3k_local_net_changed); with forceOpen the new public IPv4 is set.
     void followHostAddresses();
+    /// setOpenProof()'s answer for the IPv4 endpoint to the engine (ed3k_set_proven_open).
+    void followOpenProof();
     void writeDatagram(const char* data, qint64 len, const ::ed3k::Address& to);
     /// ED3K_ERR_DEAD: the engine is gone; ed3k off until the next start.
     void die(::ed3k::Error error);
@@ -432,6 +445,15 @@ private:
     bool m_hostAddrsSeen = false;
     /// kadstore.dat (up to the store cap) read on a worker while start() goes on; loadState takes it
     std::future<QByteArray> m_kadStoreRead;
+    /// A stopped node's Kad store on its way to the disk
+    struct KadStoreSave {
+        std::mutex mutex;
+        std::condition_variable changed;
+        bool exported = false;   ///< bytes are in (empty: nothing held)
+        QByteArray bytes;        ///< until written
+    };
+    std::shared_ptr<KadStoreSave> m_kadStoreSave;   ///< the last one
+    std::future<void> m_kadStoreWritten;            ///< the last one and those before it
     QHostAddress m_open4;   ///< forceOpen: the public IPv4 set as local4; null: 0.0.0.0
     QHostAddress m_ipv6Source;   ///< advertised as local6 and sent from; null: the system's
     QTimer m_timer;
@@ -474,6 +496,8 @@ private:
     std::vector<std::function<void(::ed3k::Engine&, ::ed3k::Now)>> m_posted;
     std::uint64_t m_notOurs = 0;
     std::function<bool(const QHostAddress&)> m_peerFilter;
+    std::function<bool(const QHostAddress&, quint16)> m_openProof;
+    std::optional<::ed3k::Address> m_endpoint4Addr;   ///< m_endpoint4 as an address
     std::uint64_t m_filtered = 0;
     QStringList m_creditRpc;
     QStringList m_chaintubeRpc;

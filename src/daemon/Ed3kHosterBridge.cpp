@@ -13,12 +13,16 @@
 #include "prefs/Preferences.h"
 #include "stats/NetworkCounters.h"
 #include "stats/Statistics.h"
+#include "utils/LocalCaptchaOcr.h"
 #include "utils/Log.h"
 #include "utils/OtherFunctions.h"
+#include "utils/PathUtils.h"
 #include "webserver/WebServer.h"
 
 #include <QCborArray>
 #include <QCborMap>
+#include <QCoreApplication>
+#include <QDateTime>
 #include <QJsonObject>
 #include <QDir>
 #include <QFileInfo>
@@ -26,6 +30,7 @@
 #include <QElapsedTimer>
 #include <QPointer>
 #include <QSet>
+#include <QThreadPool>
 #include <QTimer>
 #include <QUrl>
 
@@ -96,6 +101,7 @@ QCborMap itemToCbor(const ed3k::Ed3kHosterJoin::Item& it)
                     {QStringLiteral("packageId"), qint64(it.packageId)},
                     {QStringLiteral("package"), it.package},
                     {QStringLiteral("priority"), it.priority},
+                    {QStringLiteral("category"), it.category},
                     {QStringLiteral("packagePriority"), it.packagePriority},
                     {QStringLiteral("find"), it.find},
                     {QStringLiteral("packageFind"), it.packageFind},
@@ -472,6 +478,124 @@ IpcMessage failure(int seqId, const QString& error)
 }
 
 #ifdef EMULE_HAVE_ED3K
+/// SolveCaptcha (1271): resolver task -> its asker, answered on the task's last event
+struct CaptchaAsk {
+    int seq = 0;
+    std::function<void(const IpcMessage&)> reply;
+};
+QHash<ed3k::Ed3kResolver::TaskId, CaptchaAsk> s_captchaAsks;
+QMetaObject::Connection s_captchaConn;
+/// solver jobs at once; each costs money
+constexpr qsizetype kMaxCaptchaAsks = 8;
+constexpr qsizetype kMaxCaptchaBytes = 1024 * 1024;
+
+void onCaptchaEvent(ed3k::Ed3kResolver::TaskId task, const ed3k::ResolverEvent& ev)
+{
+    if (!ev.isFinal())
+        return;
+    const auto it = s_captchaAsks.constFind(task);
+    if (it == s_captchaAsks.cend())
+        return;
+    const CaptchaAsk ask = *it;
+    s_captchaAsks.erase(it);
+    if (ev.kind == ed3k::ResolverEvent::Kind::Solved)
+        ask.reply(IpcMessage::makeResult(ask.seq, true,
+                                         QCborMap{{QStringLiteral("text"), ev.text}, {QStringLiteral("solver"), ev.host}}));
+    else
+        ask.reply(failure(ask.seq, ev.code.isEmpty() ? QStringLiteral("failed") : ev.code));
+}
+
+/// Tracks the resolver's events for SolveCaptcha; pending asks of an old one fail.
+void watchCaptchaResolver(ed3k::Ed3kResolver* resolver)
+{
+    QObject::disconnect(s_captchaConn);
+    for (const CaptchaAsk& ask : std::as_const(s_captchaAsks))
+        ask.reply(failure(ask.seq, QStringLiteral("unavailable")));
+    s_captchaAsks.clear();
+    if (resolver)
+        s_captchaConn = QObject::connect(resolver, &ed3k::Ed3kResolver::taskEvent, resolver, &onCaptchaEvent);
+}
+
+/// One image to the solver accounts; the answer comes later through @p reply.
+void solveCaptchaPaid(int seq, const QByteArray& image, const QString& type, const QString& solver,
+                      const std::function<void(const IpcMessage&)>& reply)
+{
+    if (!thePrefs.hosterDownloadsOn() || !thePrefs.ed3kHoster().solversEnabled) {
+        reply(failure(seq, QStringLiteral("off")));
+        return;
+    }
+    if (!s_resolver || !s_resolver->available()) {
+        reply(failure(seq, QStringLiteral("unavailable")));
+        return;
+    }
+    if (s_captchaAsks.size() >= kMaxCaptchaAsks) {
+        reply(failure(seq, QStringLiteral("busy")));
+        return;
+    }
+    const ed3k::Ed3kResolver::TaskId task = s_resolver->solveTest(solver, type, image);
+    if (!task) {
+        reply(failure(seq, QStringLiteral("unavailable")));
+        return;
+    }
+    // events are queued: none came before this
+    s_captchaAsks.insert(task, CaptchaAsk{seq, reply});
+}
+
+/// local OCR jobs at once (a worker thread each)
+qsizetype s_localCaptchaAsks = 0;
+
+/// SolveCaptcha: local OCR first when built in and switched on (free), then the solver
+/// accounts; solver "local" asks the local OCR only (switch or not).
+void solveCaptcha(const IpcMessage& msg, const std::function<void(const IpcMessage&)>& reply)
+{
+    const int seq = msg.seqId();
+    const QByteArray image = msg.field(0).toByteArray();
+    QString type = msg.fieldString(1).trimmed().toUpper();
+    if (type.isEmpty())
+        type = QStringLiteral("IMAGE");
+    const QString solver = msg.fieldString(2).trimmed().toLower();
+    const qint64 length = msg.field(3).toInteger(0);   // letters wanted (local OCR), 0 = any
+    const bool typeOk = std::ranges::all_of(type, [](QChar c) { return (c >= u'A' && c <= u'Z') || (c >= u'0' && c <= u'9') || c == u'_'; });
+    // IMAGE without bytes would solve JD's own test picture: no use here
+    if ((type == u"IMAGE" && image.isEmpty()) || image.size() > kMaxCaptchaBytes || !typeOk || type.size() > 32
+        || (solver == u"local" && type != u"IMAGE") || length < 0 || length > 16) {
+        reply(failure(seq, QStringLiteral("bad")));
+        return;
+    }
+#ifdef EMULE_HAVE_LOCAL_OCR
+    if (solver == u"local" || (solver.isEmpty() && type == u"IMAGE" && thePrefs.ed3kHoster().localOcr)) {
+        if (s_localCaptchaAsks >= kMaxCaptchaAsks) {
+            reply(failure(seq, QStringLiteral("busy")));
+            return;
+        }
+        ++s_localCaptchaAsks;
+        // the model loads on the first solve: off the main thread
+        QThreadPool::globalInstance()->start([seq, image, type, solver, length, reply] {
+            QString error;
+            const QString text = LocalCaptchaOcr::solve(image, &error, int(length));
+            QMetaObject::invokeMethod(QCoreApplication::instance(), [seq, image, type, solver, reply, text, error] {
+                --s_localCaptchaAsks;
+                if (!text.isEmpty())
+                    reply(IpcMessage::makeResult(seq, true, QCborMap{{QStringLiteral("text"), text},
+                                                                     {QStringLiteral("solver"), QStringLiteral("local")}}));
+                else if (solver == u"local")
+                    reply(failure(seq, error == u"no model" || error == u"model" ? QStringLiteral("unavailable") : error));
+                else
+                    solveCaptchaPaid(seq, image, type, solver, reply);
+            });
+        });
+        return;
+    }
+#endif
+    if (solver == u"local") {
+        reply(failure(seq, QStringLiteral("unavailable")));
+        return;
+    }
+    solveCaptchaPaid(seq, image, type, solver, reply);
+}
+#endif
+
+#ifdef EMULE_HAVE_ED3K
 /// A container's links, one package per name with its passwords; with the Link Grabber
 /// taking all, into it instead. How many links went in.
 int addContainerLinks(const QList<ed3k::ResolverLink>& links, const QString& fileName)
@@ -634,6 +758,8 @@ void setHoster(ed3k::Ed3kHosterJoin* join, ed3k::Ed3kResolver* resolver, ed3k::E
 {
 #ifdef EMULE_HAVE_ED3K
     s_join = join;
+    if (resolver != s_resolver)
+        watchCaptchaResolver(resolver);
     s_resolver = resolver;
     s_java = java;
     // a login's 24 h peak of traffic left, kept in sites.json: the total when JD tells none
@@ -675,6 +801,7 @@ SingleTransfer::Job jobOf(const ed3k::Ed3kHosterJoin::Item& item)
     j.addedOn = item.added / 1000;   // ms → s, as the ed3k rows
     j.error = item.reasonArg;
     j.link = item.url;
+    j.category = item.category;
     switch (item.state) {
     case H::Paused: j.state = S::Paused; break;
     case H::Complete: j.state = S::Complete; break;
@@ -746,7 +873,7 @@ std::optional<SingleTransfer::Job> transferJob([[maybe_unused]] const QString& o
 #endif
 }
 
-bool transferControl([[maybe_unused]] const QString& owner, [[maybe_unused]] int action, qint64 /*value*/)
+bool transferControl([[maybe_unused]] const QString& owner, [[maybe_unused]] int action, [[maybe_unused]] qint64 value)
 {
 #ifdef EMULE_HAVE_ED3K
     const auto item = itemOfOwner(owner);
@@ -758,10 +885,19 @@ bool transferControl([[maybe_unused]] const QString& owner, [[maybe_unused]] int
     // the unfinished file always goes; a complete one only with 7 (Cancel/Delete)
     case 2: s_join->remove(item->id, false); return true;
     case 7: s_join->remove(item->id, true); return true;
+    case 4: return value >= 0 && value < thePrefs.categoryCount() && s_join->setCategory(item->id, int(value));
     default: return false;
     }
 #else
     return false;
+#endif
+}
+
+void remapCategories([[maybe_unused]] const QHash<uint32, uint32>& oldToNew)
+{
+#ifdef EMULE_HAVE_ED3K
+    if (s_join)
+        s_join->remapCategories(oldToNew);
 #endif
 }
 
@@ -822,7 +958,7 @@ UsenetStreamSource streamFrom([[maybe_unused]] const QString& id, [[maybe_unused
     if (!item || item->file.isEmpty() || item->state == State::Failed || item->state == State::Gone)
         return src;
     // had bytes, file moved or deleted: 404, the GUI tells it
-    if (item->done > 0 && !QFileInfo::exists(item->file))
+    if (item->done > 0 && !cachedFileExists(item->file))
         return src;
     src.found = true;
     src.fileName = item->name;
@@ -919,7 +1055,7 @@ bool isHosterRequest(IpcMsgType type)
     // account dialogs
     return (t >= 1100 && t <= 1109) || type == IpcMsgType::AddClickNLoad || type == IpcMsgType::GetHosterProxyBuy || (t >= 1210 && t <= 1221)
         || type == IpcMsgType::CheckHosterAccounts || type == IpcMsgType::SetGrabberLinkVariant
-        || type == IpcMsgType::SetGrabberPriority || type == IpcMsgType::SetGrabberFind;
+        || type == IpcMsgType::SetGrabberPriority || type == IpcMsgType::SetGrabberFind || type == IpcMsgType::SolveCaptcha;
 }
 
 bool carriesSecret(IpcMsgType type)
@@ -974,6 +1110,10 @@ bool handleRequest(const IpcMessage& msg, const std::function<void(const IpcMess
         QString error;
         const QCborValue v = grabberRequest(msg, &error);
         reply(error.isEmpty() ? IpcMessage::makeResult(seq, true, v) : failure(seq, error));
+        return true;
+    }
+    if (msg.type() == IpcMsgType::SolveCaptcha) {
+        solveCaptcha(msg, reply);
         return true;
     }
     if (!s_join) {
@@ -1055,12 +1195,17 @@ bool handleRequest(const IpcMessage& msg, const std::function<void(const IpcMess
             static const QStringList batchOps{QStringLiteral("pause"), QStringLiteral("resume"), QStringLiteral("retry"),
                                               QStringLiteral("remove"), QStringLiteral("delete"), QStringLiteral("priority"),
                                               QStringLiteral("packagePriority"), QStringLiteral("find"),
-                                              QStringLiteral("packageFind")};
+                                              QStringLiteral("packageFind"), QStringLiteral("category")};
             if (!batchOps.contains(op)) {
                 reply(failure(seq, QStringLiteral("unknown op")));
                 break;
             }
             const QCborArray idList = msg.field(0).toArray();
+            if (op == QLatin1StringView("category")
+                && (msg.fieldInt(2) < 0 || msg.fieldInt(2) >= thePrefs.categoryCount())) {
+                reply(failure(seq, QStringLiteral("unknown category")));
+                break;
+            }
             qint64 done = 0;
             // field 0 holds package ids here
             if (op == QLatin1StringView("packagePriority") || op == QLatin1StringView("packageFind")) {
@@ -1092,6 +1237,8 @@ bool handleRequest(const IpcMessage& msg, const std::function<void(const IpcMess
                         s_join->retry(id);
                     else if (op == QLatin1StringView("priority"))
                         s_join->setPriority(id, int(msg.field(2).toInteger()));
+                    else if (op == QLatin1StringView("category"))
+                        (void)s_join->setCategory(id, int(msg.fieldInt(2)));
                     else if (op == QLatin1StringView("find"))
                         s_join->setFind(id, int(std::clamp<qint64>(msg.field(2).toInteger(), -1, 1)));
                     else
@@ -1291,6 +1438,53 @@ bool handleRequest(const IpcMessage& msg, const std::function<void(const IpcMess
     return true;
 }
 
+#ifdef EMULE_HAVE_ED3K
+namespace {
+/// Local OCR answers per item: {count, first ms}; a wrong answer brings the same item
+/// back, so after kLocalPuzzleTries in kLocalPuzzleWindowMs the user gets it.
+QHash<quint32, std::pair<int, qint64>> s_localPuzzles;
+constexpr int kLocalPuzzleTries = 2;
+constexpr qint64 kLocalPuzzleWindowMs = 10 * 60 * 1000;
+
+/// Image puzzle to the local OCR (ed3kHosterLocalOcr); false: not taken, show it now.
+/// Taken: answered, or @p show later when the OCR reads nothing.
+bool tryLocalPuzzle(const QPointer<ed3k::Ed3kHosterJoin>& join, quint32 id, quint64 puzzle, const QByteArray& image,
+                    const QString& host, const QString& page, const std::function<void()>& show)
+{
+#ifdef EMULE_HAVE_LOCAL_OCR
+    if (!thePrefs.ed3kHoster().localOcr || image.isEmpty() || !page.isEmpty() || image.size() > kMaxCaptchaBytes)
+        return false;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    auto& [tries, since] = s_localPuzzles[id];
+    if (now - since > kLocalPuzzleWindowMs)
+        tries = 0, since = now;
+    if (tries >= kLocalPuzzleTries)
+        return false;
+    ++tries;
+    QThreadPool::globalInstance()->start([join, puzzle, image, host, show] {
+        QString error;
+        const QString text = LocalCaptchaOcr::solve(image, &error);
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [join, puzzle, host, show, text, error] {
+            if (!join)
+                return;
+            if (text.isEmpty()) {
+                logHosterDebug(QStringLiteral("hoster: local OCR read nothing on %1's puzzle (%2)").arg(host, error));
+                show();
+                return;
+            }
+            logHoster(QStringLiteral("hoster: local OCR answered %1's puzzle").arg(host));
+            join->answerPuzzle(puzzle, text);
+        });
+    });
+    return true;
+#else
+    Q_UNUSED(join) Q_UNUSED(id) Q_UNUSED(puzzle) Q_UNUSED(image) Q_UNUSED(host) Q_UNUSED(page) Q_UNUSED(show)
+    return false;
+#endif
+}
+} // namespace
+#endif
+
 void connectPushes(ed3k::Ed3kHosterJoin& join, const std::function<void(const IpcMessage&)>& broadcast)
 {
 #ifdef EMULE_HAVE_ED3K
@@ -1305,13 +1499,15 @@ void connectPushes(ed3k::Ed3kHosterJoin& join, const std::function<void(const Ip
         }, kItemWindowMs, id);
     });
     QObject::connect(&join, &ed3k::Ed3kHosterJoin::itemRemoved, &join, [broadcast](quint32 id) {
+        s_localPuzzles.remove(id);
         IpcMessage msg(IpcMsgType::PushHosterItemRemoved, 0);
         msg.append(qint64(id));
         broadcast(msg);
     });
     QObject::connect(&join, &ed3k::Ed3kHosterJoin::puzzleAsked, &join,
-                     [broadcast](quint32 id, quint64 puzzle, const QByteArray& image, const QString& host,
+                     [broadcast, j = QPointer(&join)](quint32 id, quint64 puzzle, const QByteArray& image, const QString& host,
                                  const QString& explain, int timeoutS, const QString& page, const QString& user) {
+                         const auto show = [=] {
                          IpcMessage msg(IpcMsgType::PushHosterPuzzle, 0);
                          msg.append(qint64(id));
                          msg.append(qint64(puzzle));
@@ -1322,6 +1518,9 @@ void connectPushes(ed3k::Ed3kHosterJoin& join, const std::function<void(const Ip
                          msg.append(page);
                          msg.append(user);
                          broadcast(msg);
+                         };
+                         if (!tryLocalPuzzle(j, id, puzzle, image, host, page, show))
+                             show();
                      });
     QObject::connect(&join, &ed3k::Ed3kHosterJoin::puzzleEnded, &join, [broadcast](quint64 puzzle) {
         IpcMessage msg(IpcMsgType::PushHosterPuzzle, 0);
@@ -1523,6 +1722,9 @@ QCborMap statusToCbor()
     out.insert(QStringLiteral("compiled"), true);
 #else
     out.insert(QStringLiteral("compiled"), false);
+#endif
+#ifdef EMULE_HAVE_LOCAL_OCR
+    out.insert(QStringLiteral("localOcr"), true);   // Options shows its check box
 #endif
     out.insert(QStringLiteral("enabled"), thePrefs.hosterDownloadsOn());
     // unfinished items still read from the temp dirs: {listed (-1: listing), read}

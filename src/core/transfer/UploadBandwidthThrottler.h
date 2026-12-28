@@ -62,6 +62,8 @@ public:
         m_outsideBytesForStats.fetch_add(bytes, std::memory_order_relaxed);
         m_foreignBytesForBudget.fetch_add(bytes, std::memory_order_relaxed);
     }
+    /// The same debt, not in the upload rate: what ed3k forwards for others is no upload.
+    void noteRelayedBytesSent(uint32 bytes) { m_foreignBytesForBudget.fetch_add(bytes, std::memory_order_relaxed); }
     /// B/s of each accrual the foreign debt never takes: eD2K's slots keep sending while
     /// ed3k's batches are paid off (BandwidthSplit ed2kUploadFloorKb). 0 = none; at most
     /// half the allowed rate is honoured. Any thread.
@@ -71,6 +73,10 @@ public:
     /// A foreign batch is paid off at debt × elapsed / this: a 500 ms batch no longer
     /// takes the next ms of the line in one go (eD2K rows sawed to 0 and back)
     static constexpr int64 kForeignDebtSpreadMs = 250;
+
+    /// Bytes the loop sent for the upload slots since the start (no UDP or foreign bytes),
+    /// for the split with ed3k. Any thread.
+    [[nodiscard]] uint64 slotBytesSent() const { return m_slotBytesSent.load(std::memory_order_relaxed); }
 
     // Wakeup signals
     void newUploadDataAvailable();
@@ -98,7 +104,18 @@ protected:
     void run() override;
 
 private:
+    /// An upload slot and the bytes it was served. The least served slot goes first, so slots
+    /// that can take it get even parts; one that can't leaves the rest to the others.
+    struct Slot {
+        ThrottledFileSocket* socket = nullptr;
+        uint64 served = 0;
+    };
+
     void runInternal();
+    [[nodiscard]] uint64 mostServedNoLock() const;
+    /// Slot indexes, least served first. Lifts slots more than @p catchUp bytes behind the
+    /// most served one: what a peer could not take for longer is not owed to it.
+    void sortByServedNoLock(uint64 catchUp, std::vector<int>& order);
     bool removeFromStandardListNoLock(ThrottledFileSocket* socket);
     void removeFromAllQueuesNoLock(ThrottledControlSocket* socket);
 
@@ -109,7 +126,7 @@ private:
 
     // Socket queues (guarded by m_sendMutex)
     std::list<ThrottledControlSocket*> m_controlQueue;
-    std::vector<ThrottledFileSocket*> m_standardOrder;
+    std::vector<Slot> m_standardOrder;
 
     // Temp queues (guarded by m_tempMutex) — loose coupling
     std::list<ThrottledControlSocket*> m_tempControlQueue;
@@ -138,6 +155,7 @@ private:
     std::atomic<uint64> m_outsideBytesForBudget{0};
     std::atomic<uint64> m_foreignBytesForBudget{0};
     std::atomic<uint32> m_ownFloor{0};
+    std::atomic<uint64> m_slotBytesSent{0};
     std::atomic<int> m_highestNumberOfFullyActivatedSlots{0};
 
     // Components (not owned)

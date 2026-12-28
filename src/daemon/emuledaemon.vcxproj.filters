@@ -36,6 +36,9 @@
     <ClCompile Include="DaemonApiBackend.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="DownloadMover.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="DaemonHosterWebBackend.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -106,6 +109,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="BtFileIndex.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="LandedCategories.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="LandedFiles.cpp">
@@ -192,12 +198,18 @@
     <ClCompile Include="ScheduleNetworkBridge.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="CompletionRunner.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <QtMoc Include="BtUploadFilter.h">
       <Filter>Header Files</Filter>
     </QtMoc>
     <QtMoc Include="ApiEventFeeder.h">
+      <Filter>Header Files</Filter>
+    </QtMoc>
+    <QtMoc Include="CompletionRunner.h">
       <Filter>Header Files</Filter>
     </QtMoc>
     <QtMoc Include="CliIpcClient.h">
@@ -251,6 +263,9 @@
     <ClInclude Include="DaemonApiBackend.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="DownloadMover.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="DaemonHosterWebBackend.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -288,6 +303,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="BtFileIndex.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="LandedCategories.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="LandedFiles.h">

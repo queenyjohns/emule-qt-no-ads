@@ -155,7 +155,9 @@ using L = QLatin1StringView;
     static const QStringList audio{QStringLiteral("mp3"), QStringLiteral("flac"), QStringLiteral("ogg"),
                                    QStringLiteral("wav"), QStringLiteral("m4a"), QStringLiteral("opus")};
     static const QStringList archive{QStringLiteral("zip"), QStringLiteral("rar"), QStringLiteral("7z"),
-                                     QStringLiteral("gz"), QStringLiteral("tar"), QStringLiteral("bz2")};
+                                     QStringLiteral("gz"), QStringLiteral("tar"), QStringLiteral("bz2"),
+                                     QStringLiteral("tgz"), QStringLiteral("tbz2"), QStringLiteral("xz"),
+                                     QStringLiteral("txz")};
     static const QStringList picture{QStringLiteral("jpg"), QStringLiteral("jpeg"), QStringLiteral("png"),
                                      QStringLiteral("gif"), QStringLiteral("webp")};
     static const QStringList doc{QStringLiteral("pdf"), QStringLiteral("doc"), QStringLiteral("docx"),
@@ -544,7 +546,7 @@ int WebServer::pickedCategory(const QUrlQuery& form, QString& notCreated)
     if (name.isEmpty())
         return 0;
     // an existing one of that name is reused
-    if (const int index = qbitCategoryIndex(name, true); index > 0)
+    if (const int index = qbitCategoryIndex(name, true, Qt::CaseInsensitive); index > 0)
         return index;
     notCreated = name;
     return 0;
@@ -618,7 +620,7 @@ void WebServer::webAddAction(const QUrlQuery& form, const QList<WebUpload>& uplo
                         n->second.ui = tr("%1: %2").arg(link.left(80), r.error);
                     });
             } else if (m_hosterBackend && m_hosterBackend->available()) {
-                const int n = m_hosterBackend->addLinks(link, package);
+                const int n = m_hosterBackend->addLinks(link, package, 0);
                 if (n > 0)
                     added += n;
                 else

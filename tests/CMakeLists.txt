@@ -242,6 +242,7 @@ emule_add_test(tst_URLClient          FOLDER "Client" LIBRARIES OpenSSL::Crypto)
 # Module 29j: File management
 emule_add_test(tst_AbstractFile       FOLDER "Files")
 emule_add_test(tst_ContainerSniffer   FOLDER "Media")
+emule_add_test(tst_PreviewGapFiller   FOLDER "Media")
 emule_add_test(tst_ShareableFile      FOLDER "Files")
 emule_add_test(tst_StatisticFile      FOLDER "Files")
 emule_add_test(tst_Collection         FOLDER "Files")
@@ -325,6 +326,11 @@ emule_add_test(tst_UploadDiskIOThread       FOLDER "Transfer")
 emule_add_test(tst_UploadQueue              FOLDER "Transfer")
 emule_add_test(tst_UploadQueueStore         FOLDER "Transfer")
 emule_add_test(tst_PowerShare               FOLDER "Transfer")
+# program run for a finished download (Options > Automation)
+emule_add_test(tst_CompletionCommand FOLDER "Transfer"
+    SOURCES tst_CompletionCommand.cpp
+            "${CMAKE_SOURCE_DIR}/src/daemon/CompletionRunner.cpp")
+target_include_directories(tst_CompletionCommand PRIVATE "${CMAKE_SOURCE_DIR}/src/daemon")
 emule_add_test(tst_MockPeerUpload           FOLDER "Net")
 target_compile_definitions(tst_MockPeerUpload PRIVATE QTEST_FUNCTION_TIMEOUT=150000)
 set_tests_properties(tst_MockPeerUpload PROPERTIES TIMEOUT 150)
@@ -372,6 +378,22 @@ emule_add_test(tst_Friend       FOLDER "Friends")
 emule_add_test(tst_FriendList   FOLDER "Friends")
 emule_add_test(tst_FriendConnect FOLDER "Friends")
 emule_add_test(tst_ChatCaptcha   FOLDER "Friends")
+# Messages panel against the real IPC server: a friend added by IP has no hash
+emule_add_test(tst_FriendChatIpc FOLDER "Friends"
+    SOURCES tst_FriendChatIpc.cpp
+            "${CMAKE_SOURCE_DIR}/src/gui/panels/MessagesPanel.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/panels/ChatNetwork.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/controls/FriendListModel.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/app/IpcClient.cpp"
+            "${CMAKE_SOURCE_DIR}/src/daemon/IpcServer.cpp"
+            "${CMAKE_SOURCE_DIR}/src/daemon/CoreNotifierBridge.cpp")
+target_include_directories(tst_FriendChatIpc PRIVATE
+    "${CMAKE_SOURCE_DIR}/src/gui"
+    "${CMAKE_SOURCE_DIR}/src/daemon")
+# local captcha OCR on MFC-style captchas (built with EMULE_LOCAL_OCR only)
+if(EMULE_LOCAL_OCR)
+    emule_add_test(tst_LocalCaptchaOcr FOLDER "Friends" LIBRARIES Qt6::Gui)
+endif()
 
 # Module 15: Statistics & Logging
 emule_add_test(tst_Statistics      FOLDER "Stats")
@@ -404,8 +426,13 @@ emule_add_test(tst_IpcStream FOLDER "Ipc"
     SOURCES tst_IpcStream.cpp "${CMAKE_SOURCE_DIR}/src/daemon/IpcStreamBridge.cpp"
             "${CMAKE_SOURCE_DIR}/src/daemon/ArchiveCopies.cpp"
             "${CMAKE_SOURCE_DIR}/src/daemon/Ed3kTunnelBridge.cpp"
-    LIBRARIES eMule::Core)
+    LIBRARIES eMule::Core eMule::Usenet)
 target_include_directories(tst_IpcStream PRIVATE "${CMAKE_SOURCE_DIR}/src/daemon")
+# GetSharedFiles with a query (qDonkey phone app)
+emule_add_test(tst_SharedFilesWindow FOLDER "Ipc"
+    SOURCES tst_SharedFilesWindow.cpp "${CMAKE_SOURCE_DIR}/src/daemon/SharedFileRows.cpp"
+    LIBRARIES eMule::Core)
+target_include_directories(tst_SharedFilesWindow PRIVATE "${CMAKE_SOURCE_DIR}/src/daemon")
 # Archive Preview over IPC, every network, and the copies for a GUI elsewhere
 emule_add_test(tst_ArchiveListingBridge FOLDER "Ipc"
     SOURCES tst_ArchiveListingBridge.cpp "${CMAKE_SOURCE_DIR}/src/daemon/ArchiveListingBridge.cpp"
@@ -488,6 +515,7 @@ if(EMULE_BITTORRENT)
     emule_add_test(tst_BtShareGuard FOLDER "BitTorrent"
         SOURCES tst_BtShareGuard.cpp "${CMAKE_SOURCE_DIR}/src/daemon/BtShareGuard.cpp"
                 "${CMAKE_SOURCE_DIR}/src/daemon/BtFileIndex.cpp"
+                "${CMAKE_SOURCE_DIR}/src/daemon/LandedCategories.cpp"
                 "${CMAKE_SOURCE_DIR}/src/daemon/LandedFiles.cpp"
                 "${CMAKE_SOURCE_DIR}/src/daemon/SharedFileOrigins.cpp"
         LIBRARIES eMule::Bt eMule::Core)
@@ -1210,6 +1238,7 @@ emule_add_test(tst_ArchivePreviewLoader FOLDER "Gui"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/ArchivePreviewLoader.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/ArchivePreviewPanel.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/utils/ArchivePreviewFile.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/utils/FileMissingNotice.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/app/IpcClient.cpp")
 target_include_directories(tst_ArchivePreviewLoader PRIVATE
     "${CMAKE_SOURCE_DIR}/src/gui"
@@ -1568,6 +1597,7 @@ if(EMULE_HOSTER_JD)
                 "${CMAKE_SOURCE_DIR}/src/gui/panels/LinkGrabberPanel.cpp"
                 "${CMAKE_SOURCE_DIR}/src/gui/panels/HosterUploadsPanel.cpp"
                 "${CMAKE_SOURCE_DIR}/src/gui/controls/StatusFilterBar.cpp"
+                "${CMAKE_SOURCE_DIR}/src/gui/controls/CategoryTabBar.cpp"
                 "${CMAKE_SOURCE_DIR}/src/gui/dialogs/HosterPuzzleDialog.cpp"
                 "${CMAKE_SOURCE_DIR}/src/gui/utils/Appearance.cpp"
                 "${CMAKE_SOURCE_DIR}/src/gui/app/SkinColors.cpp"
@@ -1633,6 +1663,8 @@ target_link_libraries(tst_CategoryTabBar PRIVATE
 
 emule_add_test(tst_CategoryDialog FOLDER "Gui"
     SOURCES tst_CategoryDialog.cpp
+            "${CMAKE_SOURCE_DIR}/src/gui/utils/CountryFlags.cpp"
+            "${CMAKE_SOURCE_DIR}/resources/flags.qrc"
             "${CMAKE_SOURCE_DIR}/src/gui/utils/Appearance.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/CategoryDialog.cpp"
             # the Add Friend dialog rides along: same shape, same dependencies
@@ -1680,6 +1712,7 @@ emule_add_test(tst_OptionsDialogSizing FOLDER "Gui"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/OptionsDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/CoreScriptDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/PhonePairDialog.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/dialogs/QrLinkDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/utils/qrcodegen/qrcodegen.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/OptionsSearch.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/RememberedSizeDialog.cpp"
@@ -1708,6 +1741,7 @@ emule_add_test(tst_OptionsDialogSizing FOLDER "Gui"
             "${CMAKE_SOURCE_DIR}/src/gui/controls/StatsGraph.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/utils/DialogSizing.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/utils/FileAssociation.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/utils/FileMissingNotice.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/app/CoreAttachment.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/utils/PanelPoller.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/utils/StatusBarNotifier.cpp"
@@ -1943,9 +1977,11 @@ emule_add_test(tst_FileDetailDialog FOLDER "Gui"
     SOURCES tst_FileDetailDialog.cpp
             "${CMAKE_SOURCE_DIR}/src/gui/app/SkinColors.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/FileDetailDialog.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/dialogs/MediaInfoPanel.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/LinkPage.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/ArchivePreviewLoader.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/utils/ArchivePreviewFile.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/utils/FileMissingNotice.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/DetailDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/RememberedSizeDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/FitDialog.cpp"
@@ -1973,7 +2009,7 @@ target_include_directories(tst_FileDetailDialog PRIVATE
     "${CMAKE_SOURCE_DIR}/src/core"
     "${CMAKE_CURRENT_SOURCE_DIR}/stubs")
 target_link_libraries(tst_FileDetailDialog PRIVATE
-    eMule::Core eMule::Ipc Qt6::Widgets)
+    eMule::Core eMule::Ipc Qt6::Widgets Qt6::Concurrent)
 
 # Every dialog on an 800x600 screen: fits, and its minimum is what it needs (issue #36).
 emule_add_test(tst_SmallScreenDialogs FOLDER "Gui"
@@ -1994,6 +2030,7 @@ emule_add_test(tst_SmallScreenDialogs FOLDER "Gui"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/OptionsDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/CoreScriptDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/PhonePairDialog.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/dialogs/QrLinkDialog.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/utils/qrcodegen/qrcodegen.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/OptionsSearch.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/dialogs/Ed3kOptionsPages.cpp"
@@ -2181,7 +2218,8 @@ target_include_directories(tst_IndexerBlend PRIVATE "${CMAKE_SOURCE_DIR}/src/dae
 emule_add_test(tst_IrcTabActivity FOLDER "Gui"
     SOURCES tst_IrcTabActivity.cpp
             "${CMAKE_SOURCE_DIR}/src/gui/panels/IrcPanel.cpp"
-            "${CMAKE_SOURCE_DIR}/src/gui/utils/Appearance.cpp")
+            "${CMAKE_SOURCE_DIR}/src/gui/utils/Appearance.cpp"
+            "${CMAKE_SOURCE_DIR}/resources/emuleqt.qrc")
 target_include_directories(tst_IrcTabActivity PRIVATE "${CMAKE_SOURCE_DIR}/src/gui")
 target_link_libraries(tst_IrcTabActivity PRIVATE eMule::Core eMule::Ipc Qt6::Widgets)
 

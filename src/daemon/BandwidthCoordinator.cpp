@@ -37,6 +37,8 @@ constexpr qint64 kLogChangePercent = 10;
 constexpr qint64 kLogMinIntervalMs = 5000;
 /// A split that only drifted (same contention) is logged at most this often (was every 5-7 s)
 constexpr qint64 kLogDriftIntervalMs = 60'000;
+/// The eD2K / ed3k slot split: at most one line per this, and only when it moved
+constexpr qint64 kLogSlotsIntervalMs = 60'000;
 /// ed3k upload slots: KiB/s each, and the count's bounds (Protocol.md §12.5: 9 KiB/s to 5 MiB/s
 /// per slot, at least 2)
 constexpr qint64 kEd3kSlotKb = 25;   // Options' slot speed automatic (0)
@@ -141,6 +143,7 @@ void BandwidthCoordinator::stop()
 #ifdef EMULE_HAVE_ED3K
     if (m_ed3k) {
         m_ed3k->setUploadSlots(0);   // from its upload limit again
+        m_ed3k->hide().setForwardShare(0, 0);   // the pref's share again
         m_ed3kSlots = 0;
         // the global limits, unshared (0 = none)
         const uint32 line = UploadQueue::lineCapKB();
@@ -151,6 +154,8 @@ void BandwidthCoordinator::stop()
 #endif
     m_downState = {};
     m_upState = {};
+    m_ed2kSlotRate = 0;
+    m_ed2kSlotClock.invalidate();
 }
 
 const BandwidthCoordinator* BandwidthCoordinator::instance()
@@ -194,6 +199,8 @@ void BandwidthCoordinator::tick()
     }
 #endif
 
+    sampleEd2kSlots();
+
     // ed3k joins eD2K's demand; its file upload is in eD2K's rate already (the throttler counts it)
     const bool ed3kRunning = sampleEd3k();
     if (ed3kRunning) {
@@ -202,6 +209,13 @@ void BandwidthCoordinator::tick()
         ed2kDown.rateBytesPerSec += m_ed3kDownRate;
         ed2kDown.recentBytesPerSec += m_ed3kDownRate;
         ed2kUp.active = ed2kUp.active || m_ed3kFileUpRate > 0;
+    }
+    const bool emuleUploading = ed2kUp.active;
+    if (ed3kRunning && m_ed3kRelayRate > 0) {
+        // paid off eD2K's budget, not in its rate: BitTorrent and hosters must not borrow it
+        ed2kUp.active = true;
+        ed2kUp.rateBytesPerSec += m_ed3kRelayRate;
+        ed2kUp.recentBytesPerSec += m_ed3kRelayRate;
     }
 
     // Out of the global limits: idle to the split, and only its own cap below
@@ -288,13 +302,24 @@ void BandwidthCoordinator::tick()
 #ifdef EMULE_HAVE_ED3K
     if (ed3kRunning && m_ed3k && theApp.uploadQueue) {
         const auto q = m_ed3k->uploadQueueStats();
-        // the eD2K rate holds ed3k's file bytes (the throttler counts them)
-        // was: - m_ed3kUpRate (wire), when the throttler got the wire bytes
-        const qint64 ed2kOwnKb = std::max<qint64>(0, qint64(ed2kUp.recentBytesPerSec) - m_ed3kFileUpRate) / 1024;
+        // was: eD2K's rate - ed3k's: two windows, so bursts of ed3k made it jump
+        const qint64 ed2kOwnKb = m_ed2kSlotRate / 1024;
         const int ed2kSlots = theApp.uploadQueue->uploadQueueLength();
         const int ed3kHolders = q ? int(q->holders) : 0;
         s.ed3kUpKb = ed3kUploadCapKb(s.ed2kUpKb, ed2kSlots, ed3kHolders, ed2kOwnKb);
-        ed2kFloorKb = ed2kUploadFloorKb(s.ed2kUpKb, ed2kSlots, ed3kHolders);
+        ed2kFloorKb = ed2kUploadFloorKb(s.ed2kUpKb, ed2kSlots, ed3kHolders, ed2kOwnKb);
+        s.ed2kUpSlots = ed2kSlots;
+        s.ed3kUpSlots = ed3kHolders;
+        s.ed2kSlotRate = m_ed2kSlotRate;
+    }
+    if (ed3kRunning && s.uploadLineKb > 0) {
+        // forwarded for others: last on the line. Not from ed3k's own uploads (hops.md §5)
+        const auto busiest = [](const EngineDemand& d) { return std::max(d.rateBytesPerSec, d.recentBytesPerSec); };
+        const qint64 othersKb = (m_ed2kSlotRate + busiest(btUpShare) + busiest(hosterUpShare)) / 1024;
+        s.ed3kRelayUpKb = relayUploadCapKb(s.uploadLineKb, thePrefs.ed3kHopShare(), othersKb);
+        // ed3k's own uploads make room; half stays (the node ties its downloads to this limit)
+        s.ed3kUpKb = std::max<qint64>({s.ed3kUpKb - m_ed3kRelayRate / 1024, s.ed3kUpKb / 2, 1});
+        s.ed3kRelayUpKb = std::min(s.ed3kRelayUpKb, s.ed3kUpKb);
     }
 #endif
     // ed3k's debt never takes eD2K's floor (ed3k's cap leaves it out too)
@@ -304,9 +329,15 @@ void BandwidthCoordinator::tick()
     s.ed3kUpRate = ed3kRunning ? m_ed3kUpRate : 0;
     s.ed3kFileDownRate = ed3kRunning ? m_ed3kFileDownRate : 0;
     s.ed3kFileUpRate = ed3kRunning ? m_ed3kFileUpRate : 0;
+    s.ed3kRelayRate = ed3kRunning ? m_ed3kRelayRate : 0;
 #ifdef EMULE_HAVE_ED3K
-    if (m_ed3k)
+    if (m_ed3k) {
         m_ed3k->setLimits(quint64(s.ed3kUpKb) * 1024, quint64(s.ed3kDownKb) * 1024);
+        // the node takes a share of its limit; no limit: nothing to hold back
+        const bool capped = s.ed3kRelayUpKb > 0;
+        m_ed3k->hide().setForwardShare(capped ? std::uint32_t(s.ed3kRelayUpKb) : 0,
+                                       capped ? std::uint32_t(s.ed3kUpKb) : 0);
+    }
 #endif
     // slots from the whole share: a count from the cap would shrink the cap's own holders
     // was: applyEd3kSlots(ed3kRunning, s.ed3kUpKb);
@@ -322,16 +353,34 @@ void BandwidthCoordinator::tick()
         || held(btUpShare, up.btCapKb, s.uploadLineKb) || held(hosterUpShare, up.hosterCapKb, s.uploadLineKb);
 
     m_snapshot = s;
-    m_transferring = ed2kDown.active || ed2kUp.active || usenetDown.active || btDown.active
+    m_transferring = ed2kDown.active || emuleUploading || usenetDown.active || btDown.active
         || btUp.active || hosterDown.active || hosterUp.active;
     logChange();
+    logUploadSlots();
+}
+
+void BandwidthCoordinator::sampleEd2kSlots()
+{
+    if (!theApp.uploadBandwidthThrottler)
+        return;
+    const quint64 sent = theApp.uploadBandwidthThrottler->slotBytesSent();
+    const quint64 bytes = sent >= m_ed2kSlotBytes ? sent - m_ed2kSlotBytes : 0;
+    m_ed2kSlotBytes = sent;
+    const qint64 ms = m_ed2kSlotClock.isValid() ? m_ed2kSlotClock.restart() : 0;
+    if (ms <= 0) {
+        m_ed2kSlotClock.start();   // the first sample is the baseline
+        return;
+    }
+    // up at once, down by half a tick: a short dip hands ed3k nothing it must give back
+    const qint64 rate = qint64(bytes * 1000 / quint64(ms));
+    m_ed2kSlotRate = std::max(rate, (m_ed2kSlotRate + rate) / 2);
 }
 
 bool BandwidthCoordinator::sampleEd3k()
 {
 #ifdef EMULE_HAVE_ED3K
     if (!m_ed3k || !m_ed3k->isRunning()) {
-        m_ed3kUpRate = m_ed3kDownRate = m_ed3kFileUpRate = m_ed3kFileDownRate = 0;
+        m_ed3kUpRate = m_ed3kDownRate = m_ed3kFileUpRate = m_ed3kFileDownRate = m_ed3kRelayRate = 0;
         return false;
     }
     // cumulative over restarts; a dead engine may lose its last counts: never negative
@@ -344,6 +393,14 @@ bool BandwidthCoordinator::sampleEd3k()
     m_ed3kRecv = t.recv;
     m_ed3kSentFile = t.sentFile;
     m_ed3kRecvFile = t.recvFile;
+    // forwarded for others (hops.md §5): each byte is counted once and sent once. Counted by the
+    // engine: from 0 again after a restart
+    quint64 relayed = 0;
+    if (auto* e = m_ed3k->engine())
+        if (const auto sum = e->hopsTotals(m_ed3k->now())) {
+            relayed = sum->bytes >= m_ed3kRelayed ? sum->bytes - m_ed3kRelayed : sum->bytes;
+            m_ed3kRelayed = sum->bytes;
+        }
     if (!m_ed3kClock.isValid()) {
         m_ed3kClock.start();   // the first sample is the baseline
         return true;
@@ -358,12 +415,17 @@ bool BandwidthCoordinator::sampleEd3k()
     if (sentFile > 0 && theApp.uploadBandwidthThrottler)
         theApp.uploadBandwidthThrottler->noteForeignBytesSent(
             static_cast<uint32>(std::min<quint64>(sentFile, std::numeric_limits<uint32>::max())));
+    // was: not charged at all, eD2K and ed3k ran over the limit by what was forwarded
+    if (relayed > 0 && theApp.uploadBandwidthThrottler)
+        theApp.uploadBandwidthThrottler->noteRelayedBytesSent(
+            static_cast<uint32>(std::min<quint64>(relayed, std::numeric_limits<uint32>::max())));
     if (ms > 0) {
         // half the last value: a 500 ms tick alone is noisy
         m_ed3kUpRate = (m_ed3kUpRate + qint64(sent * 1000 / quint64(ms))) / 2;
         m_ed3kDownRate = (m_ed3kDownRate + qint64(recv * 1000 / quint64(ms))) / 2;
         m_ed3kFileUpRate = (m_ed3kFileUpRate + qint64(sentFile * 1000 / quint64(ms))) / 2;
         m_ed3kFileDownRate = (m_ed3kFileDownRate + qint64(recvFile * 1000 / quint64(ms))) / 2;
+        m_ed3kRelayRate = (m_ed3kRelayRate + qint64(relayed * 1000 / quint64(ms))) / 2;
     }
     return true;
 #else
@@ -491,6 +553,34 @@ void BandwidthCoordinator::logChange()
     }
     m_logged = s;
     m_logClock.start();
+}
+
+void BandwidthCoordinator::logUploadSlots()
+{
+    const Snapshot& s = m_snapshot;
+    // eD2K alone, or nobody at ed3k: nothing to split
+    if (s.ed3kUpSlots == 0 || s.uploadLineKb == 0)
+        return;
+    // before a slot's first bytes; one that stops sending is still logged
+    if (s.ed3kFileUpRate == 0 && m_slotLogged.ed3kFileUpRate == 0)
+        return;
+    if (m_slotLogClock.isValid() && m_slotLogClock.elapsed() < kLogSlotsIntervalMs)
+        return;
+    const bool moved = !m_slotLogClock.isValid()
+        || s.ed2kUpSlots != m_slotLogged.ed2kUpSlots || s.ed3kUpSlots != m_slotLogged.ed3kUpSlots
+        || movedMaterially(m_slotLogged.ed3kUpKb, s.ed3kUpKb)
+        || movedMaterially(m_slotLogged.ed2kSlotRate, s.ed2kSlotRate)
+        || movedMaterially(m_slotLogged.ed3kFileUpRate, s.ed3kFileUpRate);
+    if (!moved)
+        return;
+    logDebug([&]() -> QString {
+        return QStringLiteral("Bandwidth: upload slots — share %1 KB/s: eD2K %2 slots at %3 KB/s, "
+                              "ed3k %4 slots at %5 KB/s (up to %6)")
+            .arg(s.ed2kUpKb).arg(s.ed2kUpSlots).arg(s.ed2kSlotRate / 1024)
+            .arg(s.ed3kUpSlots).arg(s.ed3kFileUpRate / 1024).arg(s.ed3kUpKb);
+    });
+    m_slotLogged = s;
+    m_slotLogClock.start();
 }
 
 } // namespace eMule

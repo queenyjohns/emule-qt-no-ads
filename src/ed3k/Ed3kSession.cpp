@@ -29,6 +29,8 @@
 #include <array>
 #include <chrono>
 #include <limits>
+#include <thread>
+#include <utility>
 
 namespace eMule::ed3k {
 
@@ -112,6 +114,7 @@ Ed3kSession::Ed3kSession(QObject* parent)
     connect(&m_pinTimer, &QTimer::timeout, this, [this] {
         followIPv6Pin();
         followHostAddresses();
+        followOpenProof();
         pump();
     });
     m_badSaveTimer.setSingleShot(true);
@@ -146,6 +149,8 @@ Ed3kSession::Ed3kSession(QObject* parent)
 Ed3kSession::~Ed3kSession()
 {
     stop();
+    if (m_kadStoreWritten.valid())
+        m_kadStoreWritten.wait();   // before the process ends
 }
 
 bool Ed3kSession::start(const Ed3kSettings& settings)
@@ -155,7 +160,15 @@ bool Ed3kSession::start(const Ed3kSettings& settings)
     m_clock.start();
     m_dir = eMule::ed3k::stateDir(settings.configDir);
     // the records held for others may be 100+ MiB: read beside the key, socket and engine setup
-    m_kadStoreRead = std::async(std::launch::async, [path = filePath(kKadStoreFile)] { return readBlob(path); });
+    m_kadStoreRead = std::async(std::launch::async, [path = filePath(kKadStoreFile), save = m_kadStoreSave] {
+        if (save) {   // a restart: the last node's export, not the disk
+            std::unique_lock lock(save->mutex);
+            save->changed.wait(lock, [&] { return save->exported; });
+            if (!save->bytes.isEmpty())
+                return save->bytes;
+        }
+        return readBlob(path);
+    });
 
     QString error;
     std::optional<Seed> seed = loadOrCreateKey(m_dir, &error);
@@ -338,8 +351,9 @@ bool Ed3kSession::start(const Ed3kSettings& settings)
 
     if (m_ownSocket)
         connect(m_ownSocket.get(), &UdpSocketSet::readyRead, this, &Ed3kSession::onReadyRead);
-    // the pin (v6) and host address moves (both families) under a wildcard
-    if (settings.bindAddress == QHostAddress::Any || settings.bindAddress == QHostAddress::AnyIPv4
+    // the pin (v6) and host address moves (both families) under a wildcard; the open port
+    // proof with any bind
+    if (settings.sharedSocket || settings.bindAddress == QHostAddress::Any || settings.bindAddress == QHostAddress::AnyIPv4
         || settings.bindAddress == QHostAddress::AnyIPv6)
         m_pinTimer.start();
     m_clockSaved.clear();   // another profile dir may be in use
@@ -390,10 +404,11 @@ void Ed3kSession::stop()
     }
     m_ownSocket.reset();
     m_socket.clear();
-    m_engine.reset();
+    saveKadStoreAndFree();   // was: m_engine.reset(), the store exported and written here
     m_gwServing = false;
     m_port = 0;
     m_endpoint4.clear();
+    m_endpoint4Addr.reset();
     m_endpoint6.clear();
     for (QStringList* l : {&m_relays4, &m_relays6, &m_relayIds4, &m_relayIds6})
         l->clear();
@@ -444,6 +459,18 @@ int Ed3kSession::portTestSeen(std::uint64_t nonce)
         return 0;
     const auto seen = m_engine->portTestSeen(nonce);
     return seen ? int(*seen) : 0;
+}
+
+bool Ed3kSession::recheckReach()
+{
+    if (!m_engine)
+        return false;
+    if (auto ok = m_engine->recheckReach(now()); !ok) {
+        logEd3kWarning(QStringLiteral("ed3k: firewall recheck not started (error %1)").arg(errorName(ok.error())));
+        return false;
+    }
+    logEd3k(QStringLiteral("ed3k: firewall recheck, testing reachability again"));
+    return true;
 }
 
 QString Ed3kSession::nodeIdHex() const
@@ -1080,6 +1107,8 @@ void Ed3kSession::dispatch(ffi::Event& ev, ffi::KeyKind key)
     } else if (const auto* ep = std::get_if<e::Endpoint>(&ev)) {
         const QString text = ep->endpoint ? endpointText(*ep->endpoint) : QString();
         (ep->family == 6 ? m_endpoint6 : m_endpoint4) = text;
+        if (ep->family != 6)
+            m_endpoint4Addr = ep->endpoint;
         logEd3kDebug([&]() -> QString { return QStringLiteral("ed3k: IPv%1 endpoint %2").arg(ep->family)
                             .arg(text.isEmpty() ? QStringLiteral("none") : text); });
         emit statusChanged();
@@ -1514,8 +1543,8 @@ void Ed3kSession::saveState(bool all)
     saveSlot(ffi::State::Publish, kPublishFile);
     if (thePrefs.rememberUploadQueue())
         saveSlot(ffi::State::Slots, kSlotsFile);
-    // the records held for others, so they are not lost to the network until republished
-    saveSlot(ffi::State::KadStore, kKadStoreFile);
+    // was: saveSlot(ffi::State::KadStore, kKadStoreFile): up to 128 MiB on the main thread
+    // (now stop(): saveKadStoreAndFree)
     saveFriends();
     // was: ToDo: filter and hops state (filterExportState, hopsExportState) once used (done:
     // filter.dat also on FilterChanged, hops.dat; loaded in loadState)
@@ -1537,6 +1566,47 @@ void Ed3kSession::saveSlot(ffi::State slot, const QString& file)
     if (blob->empty())
         return;
     writeBlobLater(filePath(file), blob->bytes());
+}
+
+void Ed3kSession::saveKadStoreAndFree()
+{
+    // the records held for others, so they are not lost to the network until republished
+    auto save = std::make_shared<KadStoreSave>();
+    m_kadStoreSave = save;
+    // one thread at a time may use an engine: from here on that is the worker
+    m_kadStoreWritten = std::async(
+        std::launch::async,
+        [save, engine = std::move(m_engine), t = now(), path = filePath(kKadStoreFile),
+         before = std::move(m_kadStoreWritten)]() mutable {
+            QByteArray data;
+            {
+                auto blob = engine->stateGet(t, ffi::State::KadStore);
+                engine.reset();
+                if (blob) {
+                    const auto bytes = blob->bytes();
+                    data = QByteArray(reinterpret_cast<const char*>(bytes.data()), qsizetype(bytes.size()));
+                } else if (blob.error() != ffi::Error::Unsupported) {
+                    logEd3kWarning(QStringLiteral("ed3k: state %1 not read (error %2)").arg(kKadStoreFile, errorName(blob.error())));
+                }
+            }
+            {
+                std::lock_guard lock(save->mutex);
+                save->bytes = data;
+                save->exported = true;
+            }
+            save->changed.notify_all();
+            if (before.valid())
+                before.wait();   // an older one must not land last
+            // folder gone meanwhile (a test's): not made again. Windows: a scanner may hold the file
+            for (int tries = 0; !data.isEmpty() && tries < 4 && QFileInfo::exists(QFileInfo(path).absolutePath()); ++tries) {
+                if (tries > 0)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+                if (writeBlob(path, spanOf(data)))
+                    break;
+            }
+            std::lock_guard lock(save->mutex);
+            save->bytes.clear();
+        });
 }
 
 void Ed3kSession::saveGateway()
@@ -1640,6 +1710,17 @@ void Ed3kSession::followHostAddresses()
     }
 }
 
+void Ed3kSession::followOpenProof()
+{
+    if (!m_engine || !m_openProof)
+        return;
+    // told every time: the engine drops it when the endpoint changes, the same value is nothing
+    const bool open = m_settings.sharedSocket && m_endpoint4Addr
+                      && m_openProof(toQHostAddress(*m_endpoint4Addr), m_endpoint4Addr->port);
+    if (auto ok = m_engine->setProvenOpen(now(), 4, open); !ok)
+        logEd3kWarning(QStringLiteral("ed3k: open port proof not taken (error %1)").arg(errorName(ok.error())));
+}
+
 void Ed3kSession::writeDatagram(const char* data, qint64 len, const ffi::Address& to)
 {
     if (!m_socket)
@@ -1716,6 +1797,7 @@ void Ed3kSession::die(ffi::Error error)
     m_gwServing = false;
     m_port = 0;
     m_endpoint4.clear();
+    m_endpoint4Addr.reset();
     m_endpoint6.clear();
     for (QStringList* l : {&m_relays4, &m_relays6, &m_relayIds4, &m_relayIds6})
         l->clear();

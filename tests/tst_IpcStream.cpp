@@ -9,15 +9,22 @@
 #include "IpcConnection.h"
 #include "IpcServer.h"
 #include "IpcStreamBridge.h"
+#include "SingleTransfer.h"
 #include "UsenetBridge.h"
 
 #include "app/AppContext.h"
 #include "files/KnownFile.h"
 #include "files/KnownFileList.h"
+#include "files/PartFile.h"
 #include "files/SharedFileList.h"
 #include "prefs/Preferences.h"
+#include "transfer/DownloadQueue.h"
+#include "queue/UsenetQueue.h"
+#include "queue/UsenetQueueItem.h"
+#include "UsenetSession.h"
 
 #include <QCborMap>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QSignalSpy>
@@ -46,6 +53,7 @@ private slots:
     void readRanges();
     void readPastEnd();
     void unknownId();
+    void finishedJobOfAnotherNetwork();
     void otherTypesNotHandled();
     void identityAnswers();
     void tunnelPeers();
@@ -54,6 +62,9 @@ private slots:
     void loginFailuresCountPerTunnelNode();
     void storedIndexerKeyStaysWithItsAddress();
     void storedServerPasswordStaysWithItsHost();
+    void feedFileLinkIsAddedUnlessKnown();
+    void playerPassesHolesWhileNobodySends();
+    void newestPlayerSteers();
 
 private:
     /// Runs one request, waits for its reply
@@ -182,6 +193,59 @@ void tst_IpcStream::unknownId()
     r = ask(bad);
     QVERIFY(r);
     QVERIFY(!r->fieldBool(0));
+}
+
+// "Show all downloads" on the phone: a finished job plays its largest file, also out of a folder
+void tst_IpcStream::finishedJobOfAnotherNetwork()
+{
+    usenet::UsenetSession session;   // not started: nothing is fetched
+    usenet::theUsenetSession = &session;
+    const auto clear = qScopeGuard([] { usenet::theUsenetSession = nullptr; });
+    QString error;
+    const QString id = session.queue()->addNzb("<?xml version=\"1.0\"?><nzb xmlns=\"http://www.newzbin.com/DTD/2003/nzb\">"
+                                               "<file poster=\"p\" date=\"1700000000\" subject=\"&quot;a.bin&quot; yEnc (1/1)\">"
+                                               "<groups><group>a.b</group></groups><segments>"
+                                               "<segment bytes=\"3500\" number=\"1\">m@x</segment></segments></file></nzb>",
+                                               QStringLiteral("release"), error);
+    QVERIFY2(!id.isEmpty(), qPrintable(error));
+    const QString key = SingleTransfer::keyOf(QStringLiteral("usenet"), id);
+    const auto stat = [&] {
+        IpcMessage msg(IpcMsgType::StatStream);
+        msg.append(key);
+        return ask(msg);
+    };
+    const auto readable = [&] {
+        return SingleTransfer::transferRow(QStringLiteral("usenet"), id, *SingleTransfer::find(key))
+            .value(QStringLiteral("readable")).toBool();
+    };
+    QVERIFY(session.queue()->pauseItem(id));
+    auto r = stat();
+    QVERIFY(r && !r->fieldBool(0));   // not finished
+    QVERIFY(!readable());
+
+    const QString folder = m_dir.filePath(QStringLiteral("job/sub"));
+    QVERIFY(QDir().mkpath(folder));
+    const auto write = [](const QString& path, const QByteArray& bytes) {
+        QFile f(path);
+        return f.open(QIODevice::WriteOnly) && f.write(bytes) == bytes.size();
+    };
+    const QString note = m_dir.filePath(QStringLiteral("note.nfo"));
+    QVERIFY(write(note, "abc") && write(folder + QStringLiteral("/movie.mkv"), "0123456789") && write(folder + QStringLiteral("/a.srt"), "12"));
+    auto* item = const_cast<usenet::UsenetQueueItem*>(session.queue()->findItem(id));
+    item->status = usenet::UsenetItemStatus::Complete;
+    item->publishedPaths = {note, m_dir.filePath(QStringLiteral("job"))};
+    QVERIFY(readable());
+    r = stat();
+    QVERIFY(r && r->fieldBool(0));
+    QCOMPARE(r->fieldMap(1).value(QStringLiteral("name")).toString(), QStringLiteral("movie.mkv"));
+    QCOMPARE(r->fieldMap(1).value(QStringLiteral("size")).toInteger(), 10);
+    IpcMessage read(IpcMsgType::ReadStream);
+    read.append(key);
+    read.append(qint64(4));
+    read.append(qint64(3));
+    r = ask(read);
+    QVERIFY(r && r->fieldBool(0));
+    QCOMPARE(r->fieldMap(1).value(QStringLiteral("data")).toByteArray(), QByteArray("456"));
 }
 
 void tst_IpcStream::otherTypesNotHandled()
@@ -406,6 +470,145 @@ void tst_IpcStream::storedServerPasswordStaysWithItsHost()
     stored.tlsMode = NntpTlsMode::None;
     thePrefs.setUsenetServers({stored});
     QCOMPARE(UsenetBridge::storedServerPassword(stored), stored.pass);
+}
+
+/// A feed's ed2k link through the real queue: new ones are added, anything known is not.
+void tst_IpcStream::feedFileLinkIsAddedUnlessKnown()
+{
+    const QString temp = m_dir.filePath(QStringLiteral("temp"));
+    QVERIFY(QDir().mkpath(temp));
+    const QStringList savedTemp = thePrefs.tempDirs();
+    thePrefs.setTempDirs({temp});
+    DownloadQueue queue;
+    theApp.downloadQueue = &queue;
+    const auto restore = qScopeGuard([&savedTemp] {
+        theApp.downloadQueue = nullptr;
+        thePrefs.setTempDirs(savedTemp);
+    });
+    using Outcome = FileLinkAdd::Outcome;
+    const auto linkFor = [](const QString& hash) {
+        return QStringLiteral("ed2k://|file|new.bin|1000|%1|/").arg(hash);
+    };
+
+    const QString fresh(32, u'7');
+    const FileLinkAdd added = addFileLink(linkFor(fresh), 0, true, /*automatic*/ true);
+    QVERIFY2(added.outcome == Outcome::Added, qPrintable(added.error));
+    QCOMPARE(added.id, fresh);
+    QCOMPARE(queue.fileCount(), 1);
+    QVERIFY(addFileLink(linkFor(fresh), 0, true, true).outcome == Outcome::AlreadyHave);
+    QVERIFY(addFileLink(linkFor(m_hashHex), 0, true, true).outcome == Outcome::AlreadyHave);   // shared
+
+    // cancelled once: a feed leaves it, a click brings it back
+    const QString cancelled(32, u'8');
+    m_known->addCancelledFileID(reinterpret_cast<const uint8*>(QByteArray::fromHex(cancelled.toLatin1()).constData()));
+    QVERIFY(addFileLink(linkFor(cancelled), 0, true, true).outcome == Outcome::AlreadyHave);
+    QCOMPARE(queue.fileCount(), 1);
+    QVERIFY(addFileLink(linkFor(cancelled), 0, true, false).outcome == Outcome::Added);
+    QVERIFY(addFileLink(QStringLiteral("ed2k://|file|x|"), 0, true, true).outcome == Outcome::Invalid);
+}
+
+namespace {
+
+/// An eD2K download of 3 parts, the middle one missing, with seeking on
+struct HoleyDownload {
+    static constexpr qint64 kSize = qint64(PARTSIZE) * 3;
+    static constexpr qint64 kFrom = qint64(PARTSIZE);
+    static constexpr qint64 kTo = qint64(PARTSIZE) * 2;
+    const QStringList savedTemp = thePrefs.tempDirs();
+    const bool savedSeeking = thePrefs.downloadSeeking();
+    DownloadQueue queue;
+    PartFile* file = nullptr;
+    QString id;
+
+    HoleyDownload(const QString& temp, QChar digit) : id(32, digit)
+    {
+        QDir().mkpath(temp);
+        thePrefs.setTempDirs({temp});
+        thePrefs.setDownloadSeeking(true);
+        theApp.downloadQueue = &queue;
+        addFileLink(QStringLiteral("ed2k://|file|movie%1.avi|%2|%3|/").arg(digit).arg(kSize).arg(id), 0, true, false);
+        file = queue.fileByID(reinterpret_cast<const uint8*>(QByteArray::fromHex(id.toLatin1()).constData()));
+        if (!file)
+            return;
+        QFile f(file->dataFilePath());
+        if (!f.open(QIODevice::ReadWrite) || f.write(QByteArray(kSize, 'x')) != kSize)   // the hole holds junk
+            file = nullptr;
+        else {
+            file->fillGap(0, uint64(kFrom) - 1);
+            file->fillGap(uint64(kTo), uint64(kSize) - 1);
+        }
+    }
+    ~HoleyDownload()
+    {
+        theApp.downloadQueue = nullptr;
+        thePrefs.setTempDirs(savedTemp);
+        thePrefs.setDownloadSeeking(savedSeeking);
+        thePrefs.setPreviewSkipsGaps(true);
+    }
+    [[nodiscard]] IpcMessage read(qint64 at, qint64 len, int player) const
+    {
+        IpcMessage msg(IpcMsgType::ReadStream);
+        msg.append(id);
+        msg.append(at);
+        msg.append(len);
+        if (player > 0)
+            msg.append(qint64(player));
+        return msg;
+    }
+};
+
+} // namespace
+
+/// As WebServer's preview: a player gets on through a missing part, a copy never gets filler
+void tst_IpcStream::playerPassesHolesWhileNobodySends()
+{
+    HoleyDownload d(m_dir.filePath(QStringLiteral("holes")), u'9');
+    QVERIFY(d.file);
+    const auto dataOf = [](const std::optional<IpcMessage>& r) {
+        return r && r->fieldBool(0) ? r->fieldMap(1).value(QStringLiteral("data")).toByteArray() : QByteArray("none");
+    };
+    // up to the hole, then zeros instead of a wait
+    QCOMPARE(dataOf(ask(d.read(d.kFrom - 10, 100, 1))), QByteArray(10, 'x'));
+    QCOMPARE(dataOf(ask(d.read(d.kFrom + 5, 100, 1))), QByteArray(100, '\0'));
+    // idle for long: at once, and across the end of the hole
+    QCOMPARE(dataOf(ask(d.read(d.kTo - 10, 20, 1))), QByteArray(10, '\0') + QByteArray(10, 'x'));
+
+    // no player, or switched off: still waiting when ask() gives up
+    std::optional<IpcMessage> copy, off;
+    const IpcMessage plain = d.read(d.kFrom + 5, 100, 0);
+    QVERIFY(IpcStreamBridge::handleRequest(plain, this, [&copy](const IpcMessage& r) { copy = r; }));
+    thePrefs.setPreviewSkipsGaps(false);
+    const IpcMessage player = d.read(d.kFrom + 5, 100, 2);
+    QVERIFY(IpcStreamBridge::handleRequest(player, this, [&off](const IpcMessage& r) { off = r; }));
+    QTest::qWait(1000);
+    QVERIFY(!copy && !off);
+    thePrefs.setPreviewSkipsGaps(true);
+    QTRY_VERIFY(off);
+    QCOMPARE(dataOf(off), QByteArray(100, '\0'));
+    QVERIFY(!copy);
+    d.file->fillGap(uint64(d.kFrom), uint64(d.kTo) - 1);   // came in: the copy gets the real bytes
+    QTRY_VERIFY(copy);
+    QCOMPARE(dataOf(copy), QByteArray(100, 'x'));
+}
+
+/// A seek leaves the old connection's read waiting: it no longer moves what is fetched first
+void tst_IpcStream::newestPlayerSteers()
+{
+    HoleyDownload d(m_dir.filePath(QStringLiteral("steer")), u'6');
+    QVERIFY(d.file);
+    thePrefs.setPreviewSkipsGaps(false);
+    int answers = 0;
+    const auto start = [&](qint64 at, int player) {
+        return IpcStreamBridge::handleRequest(d.read(at, 100, player), &d.queue, [&answers](const IpcMessage&) { ++answers; });
+    };
+    QVERIFY(start(d.kFrom + 1000, 11));
+    QCOMPARE(d.file->streamFocus().value_or(0), uint64(d.kFrom + 1000));
+    QVERIFY(start(d.kFrom + 5000000, 12));
+    for (int i = 0; i < 10; ++i) {   // polls of both
+        QTest::qWait(80);
+        QCOMPARE(d.file->streamFocus().value_or(0), uint64(d.kFrom + 5000000));
+    }
+    QCOMPARE(answers, 0);
 }
 
 QTEST_GUILESS_MAIN(tst_IpcStream)

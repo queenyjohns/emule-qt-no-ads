@@ -2,6 +2,7 @@
 /// @brief ed3k rooms over IPC — implementation.
 
 #include "Ed3kRoomsBridge.h"
+#include "Ed3kBridge.h"
 
 #include <QCborArray>
 #include <QCborMap>
@@ -159,6 +160,7 @@ QCborMap roomToCbor(const Rooms& rooms, const Rooms::Room& r)
         {QStringLiteral("room"), Rooms::roomHex(r.room)},
         {QStringLiteral("link"), Rooms::linkWithName(r.link, r.title)},   // room.md §1.3: dn carried
         {QStringLiteral("title"), r.title.isEmpty() ? linkName(r.link) : r.title},   // no room info yet: the link's dn
+        {QStringLiteral("hasInfo"), !r.title.isEmpty() || r.infoSeq > 0},
         {QStringLiteral("about"), r.about},
         {QStringLiteral("nick"), r.nick},
         {QStringLiteral("owner"), r.owner},
@@ -213,7 +215,8 @@ QCborMap roomsToCbor(const Rooms& rooms)
             {QStringLiteral("key"), r ? ed3k::Ed3kHide::keyName(r->key) : QString()},
         });
     }
-    return QCborMap{{QStringLiteral("running"), rooms.isRunning()}, {QStringLiteral("rooms"), list},
+    return QCborMap{{QStringLiteral("running"), rooms.isRunning()},
+                    {QStringLiteral("starting"), Ed3kBridge::nodeStarting}, {QStringLiteral("rooms"), list},
                     {QStringLiteral("invites"), invites}, {QStringLiteral("privateMessages"), thePrefs.chatRoomPrivateMessages()}};
 }
 
@@ -347,6 +350,15 @@ void answer(const IpcMessage& msg, Rooms& rooms, const std::function<void(const 
             fail(room.error());
         return;
     }
+    if (msg.type() == IpcMsgType::ExportEd3kRoomIdentities) {
+        QCborMap out;
+        for (const QCborValue& v : msg.fieldArray(0))
+            if (const auto r = Rooms::roomFrom(v.toString()))
+                if (const auto id = rooms.identity(*r))
+                    out.insert(Rooms::roomHex(*r), id->toCode());
+        ok(QCborMap{{QStringLiteral("identities"), out}});
+        return;
+    }
     // the rest names a room first
     const auto room = Rooms::roomFrom(msg.fieldString(0));
     if (!room || !rooms.find(*room)) {
@@ -367,8 +379,10 @@ void answer(const IpcMessage& msg, Rooms& rooms, const std::function<void(const 
     }
     case IpcMsgType::GetEd3kRoomPosts: {
         QCborArray posts;
+        const auto since = std::uint64_t(std::max<qint64>(msg.fieldInt(1), 0));
         for (const auto& p : Rooms::shownPosts(*rooms.find(*room)))
-            posts.append(postToCbor(rooms, p));
+            if (p.sent >= since)
+                posts.append(postToCbor(rooms, p));
         ok(posts);
         break;
     }
@@ -545,7 +559,12 @@ bool isRoomsRequest(IpcMsgType type)
     return (t >= 1120 && t <= 1129) || type == IpcMsgType::MuteEd3kRoomMember   // batch 13: mute
         || (t >= 1254 && t <= 1259)   // rooms found, listed, recommended; private chats
         || type == IpcMsgType::SetEd3kRoomLimits || type == IpcMsgType::PostEd3kRoomMedia
-        || type == IpcMsgType::GetEd3kRoomMedia || type == IpcMsgType::FetchEd3kRoomMedia;
+        || type == IpcMsgType::GetEd3kRoomMedia || type == IpcMsgType::FetchEd3kRoomMedia || carriesKey(type);
+}
+
+bool carriesKey(IpcMsgType type)
+{
+    return type == IpcMsgType::ExportEd3kRoomIdentities;
 }
 
 bool handleRequest(const IpcMessage& msg, const std::function<void(const IpcMessage&)>& reply)

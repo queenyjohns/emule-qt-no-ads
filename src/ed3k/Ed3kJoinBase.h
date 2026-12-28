@@ -18,6 +18,7 @@
 
 #include <QByteArray>
 #include <QCoreApplication>
+#include <QHash>
 #include <QMetaObject>
 #include <QObject>
 #include <QPointer>
@@ -118,6 +119,15 @@ signals:
     void sourceLinksFound(const ::ed3k::Root& root, const QStringList& links);
 
 public:
+    /// A file hashed: its root and block values.
+    struct FileHash {
+        ffi::Root root;
+        std::uint64_t size = 0;
+        ffi::Bytes hashes;
+        QByteArray ed2k{}; ///< eD2K MD4 (16 B) when asked for, in the same read; else empty
+        qint64 mtimeMs = 0; ///< hashInBackground: the file's date once read, taken on the worker
+    };
+
     /// Whether this node serves @p root (a member or a blob) now.
     [[nodiscard]] bool sharesRoot(const ffi::Root& root) const { return m_shared.contains(root); }
     /// Whether another sharer (eMule's share list over ed3k) serves @p root already: a
@@ -190,6 +200,9 @@ public:
     /// Torrent/usenet/hoster jobs of @p session with a root of theirs downloaded or shared on
     /// ed3k: the Transfers Downloading list shows their own network's clients too.
     [[nodiscard]] static std::vector<JoinOwner> networkJobsAt(const Ed3kSession& session);
+    /// The other eD2K/torrent/usenet/hoster networks a torrent/usenet/hoster job shares a root
+    /// with: "<tag>|<owner>" -> their tags. Jobs with none are left out. Walks every root.
+    [[nodiscard]] static QHash<QString, QStringList> otherNetworksAt(const Ed3kSession& session);
     /// The ed3k sources of the downloads of job @p owner of the join tagged @p tag (one per
     /// node and key, a slot holder first): its peers in the Torrents/Usenet/Hoster tab.
     [[nodiscard]] static std::vector<SourceInfo> jobSourcesAt(const Ed3kSession& session, const QString& tag,
@@ -452,6 +465,16 @@ protected:
     {
         Q_UNUSED(owner) Q_UNUSED(member) return {};
     }
+    /// Every place it may be, best first: a worker sees which is there. No disk access.
+    [[nodiscard]] virtual QStringList keptMemberPlaces(const QString& owner, int member) const
+    {
+        return {keptMemberPath(owner, member)};
+    }
+    /// A worker found a kept member's file gone. true: @p owner may be unwanted now.
+    virtual bool keptMemberGone(const QString& path) { Q_UNUSED(path) return false; }
+    /// Whether @p path is there: at once on the system drive, else asked on a worker (a dead
+    /// drive must not hold the daemon thread). Not called once stopped.
+    void askExists(const QString& path, std::function<void(bool)> done);
     /// Kept blobs are shared (again); false while they are held back (usenet §6).
     [[nodiscard]] virtual bool shareKeptBlobs() const { return true; }
     /// What was kept of @p owner is shared again; false holds it back (kept on disk).
@@ -630,12 +653,6 @@ protected:
         std::atomic<int> permille{0};
         std::atomic<bool> stop{false};
     };
-    struct FileHash {
-        ffi::Root root;
-        std::uint64_t size = 0;
-        ffi::Bytes hashes;
-        QByteArray ed2k{}; ///< eD2K MD4 (16 B) when asked for, in the same read; else empty
-    };
     /// Hashes @p path on a worker; @p done on this thread (nullopt: unreadable), not at
     /// all once stopped or destroyed. @p withEd2k: its eD2K hash too. @p step: its progress.
     /// One at a time per drive and @p use.
@@ -719,6 +736,12 @@ protected:
                         std::function<void(const QString& error)> done);
     /// Drops the writes queued for @p path, waits for one in progress (the file moves or goes next).
     void discardBlockWrites(const QString& path);
+    /// The same for a stop: one in progress is waited for only at the app's shutdown or on the
+    /// config's drive. Elsewhere it lands later (its bytes are verified): a settings save
+    /// restarts the node and must not hang on another drive.
+    void dropBlockWritesAtStop(const QString& path);
+    /// A stop may wait for a write to @p path: see dropBlockWritesAtStop().
+    [[nodiscard]] bool stopWaitsFor(const QString& path) const;
     /// Drops the writes queued for @p path and removes the file; with background writes on the
     /// writer thread, no wait for a stalled disk.
     void removeBlockFile(const QString& path);

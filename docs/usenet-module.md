@@ -438,6 +438,14 @@ its new rows to the open tab. A feed that holds nothing yet is polled. The tab i
 not stored in `StoredSearches.json`; the core keeps the rows. A URL feed's row is
 fetched without an account, by the link the feed gave.
 
+**Read ed2k and ed3k links** (on by default, `indexers.feedFileLinks`): a URL feed whose
+network is "Detect per release" also takes `ed2k://|file|` and `ed3k:file` links. One in
+the item's link, enclosure or guid is that item's download; an item with no NZB, torrent
+or magnet gives a row per link in its description. Rows are queued like a watched
+clipboard link: a file that is shared, downloading, downloaded or cancelled is skipped.
+Links are seeded on their own (`FeedState::linkSeedKey()`), so switching this on for an
+old feed does not download what it still lists.
+
 The Search page has a **Feeds** button next to Reset (extended controls only): it
 opens Options on the RSS feeds tab.
 
@@ -2626,6 +2634,7 @@ Requests `720–799`, pushes `910–949`.
 | `RemoveUsenetItem = 725` … `SetUsenetItemPriority = 728` | per-item actions |
 | `ListUsenetArchiveEntries = 729` | the files inside an archive set; **this one fetches** |
 | `GetArchiveListing = 1236` / `CreateArchivePreview = 1237` / `DropArchiveCopy = 1238` / `ExtractArchive = 1239` | the Archive Preview tab (kind `usenet`, shared with torrents, eD2K and ed3k): beside a local core the archive's volumes on disk with their gaps, which the GUI scans; for a remote one the core scans (`ArchiveListing`) and sends the list. A readable copy of a lone archive: opened where it lies, or read with `ReadStream` by a remote GUI and then dropped. Extract: the chosen entries that arrived whole, unpacked by the core (a lone archive in progress: from its preview file) into the client's folder, or for a remote client into a temp folder of its own, each file read with `ReadStream` and dropped. With `fetch` its headers come first — RAR: what the stream index needs; split or lone 7z/ZIP/ISO: the first and last MiB. See "Looking inside an archive" |
+| `GetMediaInfo = 1275` | the Media Info tab (kind `usenet`, shared with torrents and hoster links; "Show more controls" only): `[kind, id, fileIndex, fetch]` → `[ok, body of REST GET /media/{kind}/{id}]`. Read by `WebServer::mediaInfo`, web interface on or off. Lists the raw media files and the stored archives that can be previewed; of a complete, unpacked release the largest result |
 | `GetUsenetStats = 738` | `[]` → `[ok, map]`. The Statistics window's Usenet branch: session and cumulative counter blocks, live figures, the queue summary and one row per account (the `GetNewsServers` row plus its session figures). Its own request because `GetStats` is polled every second for the status bar; this one only while the panel is on screen. See "Statistics" |
 | `SetUsenetFilesSkipped = 739` | `[itemId, [fileIndex…], skipped]` → `[ok]` or `409 why`. Widened to whole archive sets; refuses PAR2 files, every payload file at once, and a release post-processing or complete. See "A skipped file is fetched only when a repair needs it" |
 | `SetUsenetPaused = 740` | `[paused]` → `[ok]`. The engine-wide pause; persisted as `usenet.paused` and **not** settable through `SetPreferences`. Needs no running engine |

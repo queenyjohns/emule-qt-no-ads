@@ -16,7 +16,9 @@
 #include "utils/CountryFlags.h"
 #include "utils/Ed3kKeyText.h"
 #include "utils/CompleteSourcesText.h"
+#include "utils/FileTypeNames.h"
 #include "utils/FileTypeText.h"
+#include "utils/Opcodes.h"
 #include "utils/OtherFunctions.h"
 #include "utils/PriorityText.h"
 #include "utils/RatingIcons.h"
@@ -217,25 +219,26 @@ QList<TransferNet> rowNetworks(const DownloadRow& d)
 QList<TransferNet> ownNetworks(const DownloadRow& d)
 {
     const TransferNet ed3k = d.ed3kKey == QLatin1String("Anonymous") ? TransferNet::Ed3kAnon : TransferNet::Ed3k;
-    if (!d.isEd3k())
-        return d.jointEd3k ? QList{TransferNet::Ed2k, ed3k} : QList{TransferNet::Ed2k};
     QList<TransferNet> nets;
+    if (!d.isEd3k()) {
+        nets << TransferNet::Ed2k;
+        if (d.jointEd3k) {
+            nets << ed3k;
+            appendNetworks(nets, d.ed3kAliasNets);   // jobs of other networks with the same file
+        }
+        return nets;
+    }
     // single transfer mode: the job's own network, ed3k once joined
     if (d.isNetworkJob()) {
         if (const auto own = transferNetOf(ed3kJoinOf(d.ed3kNetwork)))
             nets << *own;
         if (d.ed3kJoined)
             nets << ed3k;
+        appendNetworks(nets, d.ed3kAliasNets);
         return nets;
     }
     nets << ed3k;
-    if (d.ed3kAliasNets.contains(QLatin1String("ed2k")))
-        nets << TransferNet::Ed2k;
-    for (const Ed3kJoin j : {Ed3kJoin::Torrent, Ed3kJoin::Usenet, Ed3kJoin::Hoster})
-        if (const auto net = transferNetOf(j); net && std::ranges::any_of(d.ed3kAliasNets, [j](const QString& tag) {
-                return ed3kJoinOf(tag) == j;
-            }))
-            nets << *net;
+    appendNetworks(nets, d.ed3kAliasNets);
     return nets;
 }
 
@@ -471,7 +474,7 @@ QVariant DownloadListModel::data(const QModelIndex& index, int role) const
             switch (index.column()) {
             case ColFileName:      return clientNameText(s.userName);
             // #320: a candidate file: its network
-            case ColSize:          return s.candidate ? transferNetsText({transferNetOf(*s.candidate)}) : sourceFromDisplay(s.sourceFrom);
+            case ColSize:          return s.candidate ? transferNetsText({transferNetOf(*s.candidate, s.candidateProven)}) : sourceFromDisplay(s.sourceFrom);
             // MFC shows the bytes received from this source in both columns; an
             // A4AF source shows neither that nor a speed (DownloadListCtrl.cpp:493-507).
             // Not MFC: both count this file only; Client Details keeps the session total.
@@ -715,7 +718,6 @@ QVariant DownloadListModel::data(const QModelIndex& index, int role) const
                  argStr(sourcesText(d)),
                  argStr(d.requests), argStr(d.acceptedRequests),
                  argStr(formatByteSize(d.upTransferred)));
-        tip += extra;
         if (d.isNetworkJob())
             tip += u'\n' + (d.networkMode ? tr("Network:\t%1 (single transfer mode)") : tr("Network:\t%1"))
                                .arg(networkName(ed3kJoinOf(d.ed3kNetwork)));
@@ -727,6 +729,7 @@ QVariant DownloadListModel::data(const QModelIndex& index, int role) const
         // hops.md §1: HTTP sources left out while hiding
         if (d.ed3kWebDropped > 0)
             tip += u'\n' + tr("HTTP sources:") + QStringLiteral("\n  ") + ed3kWebDroppedText(d.ed3kWebDropped);
+        tip += extra;   // own paragraph, after all the fact lines
         // Only when there is something to say: a clean file needs no extra lines
         if (!d.fakeReasons.isEmpty())
             tip += QStringLiteral("\n\n") + confidenceTooltip(d.confidence, d.fakeScore, d.fakeReasons);
@@ -1434,6 +1437,14 @@ bool DownloadSortProxy::keyLess(const QModelIndex& left, const QModelIndex& righ
     const QModelIndex r = right.siblingAtColumn(key.first);
     return key.second == sortOrder() ? SortValueProxy::lessThan(l, r)
                                      : SortValueProxy::lessThan(r, l);
+}
+
+bool DownloadRow::canPauseOnPreview() const
+{
+    if (isComplete() || isEd3k())
+        return false;
+    // the type catches an Ogg film, which is Audio by name (#96)
+    return pauseOnPreview || isPreviewableName(fileName) || fileType == QLatin1StringView(ED2KFTSTR_VIDEO);
 }
 
 } // namespace eMule
