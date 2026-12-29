@@ -8,6 +8,7 @@
 #include "app/IpcClient.h"
 #include "app/UiState.h"
 #include "controls/AbstractListView.h"
+#include "controls/ActionSidebar.h"
 #include "controls/CategoryTabBar.h"
 #include "controls/SortableItems.h"
 #include "controls/FilterEdit.h"
@@ -15,6 +16,7 @@
 #include "controls/TorrentFilterProxy.h"
 #include "controls/RowReply.h"
 #include "controls/TorrentListModel.h"
+#include "controls/TorrentFilesView.h"
 #include "controls/TorrentListsPane.h"
 #include "controls/TorrentOptionsForm.h"
 #include "controls/TorrentProgressDelegate.h"
@@ -70,7 +72,6 @@
 #include <QSaveFile>
 #include <QSplitter>
 #include <QStandardPaths>
-#include <QToolBar>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
@@ -391,40 +392,18 @@ void TorrentPanel::dropEvent(QDropEvent* event)
 
 void TorrentPanel::setupUi()
 {
-    auto* layout = new QVBoxLayout(this);
+    // sidebar left of everything, as on Transfers
+    auto* outer = new QHBoxLayout(this);
+    outer->setContentsMargins(0, 0, 0, 0);
+    outer->setSpacing(0);
+    createSidebar();
+    outer->addWidget(m_sidebar);
+    auto* layout = new QVBoxLayout;
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
-
-    auto* toolbar = new QToolBar(this);
-    toolbar->setIconSize(QSize(16, 16));
-
-    m_addFileAction = toolbar->addAction(menuIcon("ListAdd.ico"), tr("Add Torrent…"), this,
-                                         &TorrentPanel::promptAddTorrentFiles);
-    m_addMagnetAction = toolbar->addAction(menuIcon("DirectDownload.ico"), tr("Add Magnet Link…"));
-    // Queued, also in the Tools menu: see UsenetPanel's Add NZB from URL
-    connect(m_addMagnetAction, &QAction::triggered, this, [this] { promptAddMagnets(); },
-            Qt::QueuedConnection);
-    toolbar->addSeparator();
-    m_pauseAction = toolbar->addAction(menuIcon("Pause.ico"), tr("&Pause"), this,
-                                       [this] { sendForSelection(IpcMsgType::PauseTorrent); });
-    m_resumeAction = toolbar->addAction(menuIcon("Start.ico"), tr("&Resume"), this,
-                                        [this] { sendForSelection(IpcMsgType::ResumeTorrent); });
-    m_removeAction = toolbar->addAction(menuIcon("ListRemove.ico"), tr("Remove…"), this,
-                                        &TorrentPanel::onRemove);
-    toolbar->addSeparator();
-    m_detailsAction = toolbar->addAction(menuIcon("FileInfo.ico"), tr("Details…"), this, [this] {
-        const QStringList ids = selectedIds();
-        if (!ids.isEmpty())
-            showDetails(ids.first());
-    });
+    outer->addLayout(layout, 1);
 
     // Context menu only
-    m_recheckAction = new QAction(menuIcon("HardDisk.ico"), tr("Force Recheck"), this);
-    connect(m_recheckAction, &QAction::triggered, this,
-            [this] { sendForSelection(IpcMsgType::RecheckTorrent); });
-    m_reannounceAction = new QAction(menuIcon("ServersUpdate.ico"), tr("Force Reannounce"), this);
-    connect(m_reannounceAction, &QAction::triggered, this,
-            [this] { sendForSelection(IpcMsgType::ReannounceTorrent); });
     m_editTrackersAction = new QAction(menuIcon("Server.ico"), tr("Edit Trackers…"), this);
     connect(m_editTrackersAction, &QAction::triggered, this, &TorrentPanel::onEditTrackers);
     m_optionsAction = new QAction(menuIcon("Preferences.ico"), tr("Options…"), this);
@@ -440,22 +419,17 @@ void TorrentPanel::setupUi()
                 self->m_poller->refreshNow();
         });
     });
-    m_openFolderAction = new QAction(menuIcon("FolderOpen.ico"), tr("Open Folder"), this);
-    connect(m_openFolderAction, &QAction::triggered, this, &TorrentPanel::onOpenFolder);
-    m_previewAction = new QAction(menuIcon("Preview.ico"), tr("Pre&view"), this);
-    connect(m_previewAction, &QAction::triggered, this, &TorrentPanel::onPreview);
-    m_copyMagnetAction = new QAction(menuIcon("Copy.ico"), tr("Copy Magnet Link"), this);
-    connect(m_copyMagnetAction, &QAction::triggered, this, &TorrentPanel::onCopyMagnet);
     m_saveTorrentAction = new QAction(menuIcon("Torrent.ico"), tr("Save Torrent File…"), this);
     connect(m_saveTorrentAction, &QAction::triggered, this, &TorrentPanel::onSaveTorrentFiles);
     m_pasteMagnetAction = new QAction(menuIcon("eD2kLinkPaste.ico"), tr("Paste Magnet Links"), this);
     connect(m_pasteMagnetAction, &QAction::triggered, this, &TorrentPanel::onPasteMagnets);
 
-    // #282: filter box right of the toolbar, "Show more controls" only
     auto* toolRow = new QHBoxLayout;
     toolRow->setContentsMargins(0, 0, 0, 0);
     toolRow->setSpacing(2);
-    toolRow->addWidget(toolbar, 1);
+    toolRow->addWidget(createFilterBar());
+    toolRow->addStretch(1);
+    // #282: filter box, "Show more controls" only
     m_textFilter = new FilterEdit(this);
     m_textFilter->setFixedWidth(200);
     m_textFilter->setShown(thePrefs.showExtControls());
@@ -466,7 +440,6 @@ void TorrentPanel::setupUi()
     toolRow->addWidget(m_categoryTabBar->listButton());
     m_categoryTabBar->setRowCounter([this](int cat) { return m_proxy->rowsShownIn(cat); });
     layout->addLayout(toolRow);
-    layout->addWidget(createFilterBar());
 
     m_splitter = new QSplitter(Qt::Vertical, this);
     m_splitter->setHandleWidth(4);
@@ -592,9 +565,11 @@ void TorrentPanel::setupUi()
     keys.expandKeys = true;   // multi-file torrents hold their files
     keys.escapeDeselects = true;
     bindListKeys(m_view, std::move(keys));
+    m_sidebar->addFind(m_view);
 
     m_pane = new TorrentListsPane(m_splitter);
     connect(m_pane, &TorrentListsPane::previewRequested, this, &TorrentPanel::previewTorrentFile);
+    connect(m_pane, &TorrentListsPane::openFolderRequested, this, &TorrentPanel::openFolderOf);
     m_splitter->addWidget(m_view);
     m_splitter->addWidget(m_pane);
     m_splitter->setStretchFactor(0, 3);
@@ -744,6 +719,7 @@ void TorrentPanel::onContextMenu(const QPoint& pos)
     m_pasteMagnetAction->setEnabled(
         engineRunning() && !gui::bitTorrentMagnetsIn(QApplication::clipboard()->text()).isEmpty());
     menu.addAction(m_pasteMagnetAction);
+    m_sidebar->addShowAction(&menu);
     showListKey(m_pauseAction, ListKey::Pause);
     showListKey(m_resumeAction, ListKey::Resume);
     showListKey(m_copyMagnetAction, ListKey::Copy);
@@ -804,7 +780,17 @@ void TorrentPanel::onMoveToFolder()
 
 void TorrentPanel::onOpenFolder()
 {
-    const TorrentRow* row = currentRow();
+    const QModelIndexList rows = m_view->selectionModel()->selectedRows();
+    if (rows.isEmpty())
+        return;
+    // a file or folder row: the folder it is in, or itself
+    const QModelIndex src = m_proxy->mapToSource(rows.first());
+    openFolderOf(m_model->idOf(src), m_model->folderOf(src));
+}
+
+void TorrentPanel::openFolderOf(const QString& id, const QString& folder)
+{
+    const TorrentRow* row = m_model->findById(id);
     if (!row || row->savePath.isEmpty())
         return;
 
@@ -815,12 +801,21 @@ void TorrentPanel::onOpenFolder()
     }
     // A multi-file torrent lives in a folder named after it
     const QString inner = QDir(row->savePath).filePath(row->name);
+    // the subfolder asked for, else the nearest one above it that is there
+    QStringList folders;
+    const QString base = QDir::cleanPath(row->savePath);
+    const QString below = base.endsWith(u'/') ? base : base + u'/';
+    for (QString dir = QDir::cleanPath(below + folder); dir.size() > below.size() && dir.startsWith(below);
+         dir.truncate(dir.lastIndexOf(u'/')))
+        folders << dir;
+    if (row->numFiles > 1 && !folders.contains(inner))
+        folders << inner;
+    folders << row->savePath;
     // bytes written once: the file (or the folder of a multi-file one) is there, else moved or deleted
-    whenLocalFile(this, row->done > 0 ? inner : row->savePath, row->name,
-                  [this, inner, outer = row->savePath, own = row->numFiles > 1] {
-        findLocalFile(this, own ? QStringList{inner, outer} : QStringList{outer}, [this](const QString& folder) {
-            if (!folder.isEmpty())
-                openLocal(this, folder);
+    whenLocalFile(this, row->done > 0 ? inner : row->savePath, row->name, [this, folders] {
+        findLocalFile(this, folders, [this](const QString& found) {
+            if (!found.isEmpty())
+                openLocal(this, found);
         });
     });
 }
@@ -1104,6 +1099,12 @@ void TorrentPanel::showDetails(const QString& id)
     auto* dialog = new TorrentDetailsDialog(m_ipc, m_model, id, this);
     dialog->setWalker(makeWalker(id));
     m_detailsDialog = dialog;
+    connect(dialog, &TorrentDetailsDialog::previewRequested, this, &TorrentPanel::previewTorrentFile);
+    connect(dialog, &TorrentDetailsDialog::openFolderRequested, this, &TorrentPanel::openFolderOf);
+    connect(dialog, &TorrentDetailsDialog::filesChanged, this, [this] {
+        m_pane->refresh();
+        m_poller->refreshNow();
+    });
     // opened from Transfers: the list this dialog reads is polled only while the panel shows
     if (!isVisible())
         refresh();
@@ -1138,6 +1139,37 @@ DetailWalker TorrentPanel::makeWalker(const QString& id)
         return ViewNav::peekStep(m_view, indexOf(*anchor), delta, &ViewNav::isTopLevel).isValid();
     };
     return walker;
+}
+
+void TorrentPanel::createSidebar()
+{
+    auto* bar = m_sidebar = new ActionSidebar(QStringLiteral("torrents"), this);
+    m_addFileAction = bar->add("ListAdd.ico", tr("Add Torrent…"), this, &TorrentPanel::promptAddTorrentFiles);
+    m_addMagnetAction = bar->add("DirectDownload.ico", tr("Add Magnet Link…"));
+    // Queued, also in the Tools menu: see UsenetPanel's Add NZB from URL
+    connect(m_addMagnetAction, &QAction::triggered, this, [this] { promptAddMagnets(); }, Qt::QueuedConnection);
+    bar->addSeparator();
+    m_pauseAction = bar->add("Pause.ico", tr("&Pause"), this, [this] { sendForSelection(IpcMsgType::PauseTorrent); });
+    m_resumeAction = bar->add("Start.ico", tr("&Resume"), this, [this] { sendForSelection(IpcMsgType::ResumeTorrent); });
+    m_removeAction = bar->add("ListRemove.ico", tr("Remove…"), this, &TorrentPanel::onRemove);
+    bar->addSeparator();
+    m_openFolderAction = bar->add("FolderOpen.ico", tr("Open Folder"), this, &TorrentPanel::onOpenFolder);
+    m_previewAction = bar->add("Preview.ico", tr("Pre&view"), this, &TorrentPanel::onPreview);
+    m_detailsAction = bar->add("FileInfo.ico", tr("Details…"), this, [this] {
+        const QStringList ids = selectedIds();
+        if (!ids.isEmpty())
+            showDetails(ids.first());
+    });
+    m_copyMagnetAction = bar->add("Copy.ico", tr("Copy Magnet Link"), this, &TorrentPanel::onCopyMagnet);
+    bar->addSeparator();
+    m_categoryAction = bar->add("Category.ico", CategoryTabBar::assignMenuText(), this, [this] {
+        if (const QStringList ids = selectedIds(); !ids.isEmpty())
+            m_categoryTabBar->popupAssignMenu([this, ids](int category) { sendSetCategory(ids, category); });
+    });
+    m_recheckAction = bar->add("HardDisk.ico", tr("Force Recheck"), this,
+                               [this] { sendForSelection(IpcMsgType::RecheckTorrent); });
+    m_reannounceAction = bar->add("ServersUpdate.ico", tr("Force Reannounce"), this,
+                                  [this] { sendForSelection(IpcMsgType::ReannounceTorrent); });
 }
 
 QWidget* TorrentPanel::createFilterBar()
@@ -1231,6 +1263,7 @@ void TorrentPanel::updateActions()
     m_copyMagnetAction->setEnabled(hasMagnet);
     m_saveTorrentAction->setEnabled(running && hasMetadata);
     m_detailsAction->setEnabled(running && any);
+    m_categoryAction->setEnabled(running && any);
 }
 
 void TorrentPanel::updateSummary()

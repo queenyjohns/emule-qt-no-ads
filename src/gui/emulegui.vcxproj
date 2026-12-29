@@ -201,6 +201,7 @@
     <ClCompile Include="controls\TorrentListModel.cpp" />
     <ClCompile Include="controls\TorrentProgressDelegate.cpp" />
     <ClCompile Include="controls\TorrentFilterProxy.cpp" Condition="'$(EmuleBitTorrent)'=='true'" />
+    <ClCompile Include="controls\TorrentFilesView.cpp" Condition="'$(EmuleBitTorrent)'=='true'" />
     <ClCompile Include="controls\TorrentListsPane.cpp" Condition="'$(EmuleBitTorrent)'=='true'" />
     <ClCompile Include="controls\TorrentPieceGrid.cpp" Condition="'$(EmuleBitTorrent)'=='true'" />
     <ClCompile Include="dialogs\AddTorrentDialog.cpp" Condition="'$(EmuleBitTorrent)'=='true'" />
@@ -234,6 +235,7 @@
     <ClCompile Include="app\ExternalLinkHandler.cpp" />
     <ClCompile Include="controls\ContactsGraph.cpp" />
     <ClCompile Include="controls\AccordionSidebar.cpp" />
+    <ClCompile Include="controls\ActionSidebar.cpp" />
     <ClCompile Include="controls\ContentScrollArea.cpp" />
     <ClCompile Include="dialogs\CoreConnectDialog.cpp" />
     <ClCompile Include="dialogs\CoreScriptDialog.cpp" />
@@ -303,6 +305,7 @@
     <ClCompile Include="panels\Ed3kKadPanel.cpp" />
     <ClCompile Include="controls\Ed3kKadModels.cpp" />
     <ClCompile Include="controls\KadSearchesModel.cpp" />
+    <ClCompile Include="controls\ChatFindBar.cpp" />
     <ClCompile Include="controls\LogTextView.cpp" />
     <ClCompile Include="controls\LogWidget.cpp" />
     <ClCompile Include="app\MainWindow.cpp" />
@@ -347,6 +350,7 @@
     <ClCompile Include="controls\SearchResultsModel.cpp" />
     <ClCompile Include="controls\SearchResultsProxy.cpp" />
     <ClCompile Include="controls\FilterEdit.cpp" />
+    <ClCompile Include="controls\SmileyPicker.cpp" />
     <ClCompile Include="controls\CheckComboBox.cpp" />
     <ClCompile Include="controls\HosterCombo.cpp" />
     <ClCompile Include="utils\HosterIcons.cpp" />
@@ -469,7 +473,9 @@
     <ClInclude Include="utils\Ed3kKeyMove.h" />
     <ClInclude Include="utils\ClientStateText.h" />
     <ClInclude Include="utils\CompleteSourcesText.h" />
+    <ClInclude Include="utils\HexId.h" />
     <ClInclude Include="utils\PowerShareSources.h" />
+    <ClInclude Include="utils\StringPool.h" />
     <ClInclude Include="utils\DateTimeFormat.h" />
     <ClInclude Include="utils\FileTypeText.h" />
     <ClInclude Include="utils\TooltipDelayStyle.h" />
@@ -561,6 +567,7 @@
     <ClInclude Include="app\CommandLineExec.h" />
     <QtMoc Include="controls\ContactsGraph.h" />
     <QtMoc Include="controls\AccordionSidebar.h" />
+    <QtMoc Include="controls\ActionSidebar.h" />
     <QtMoc Include="controls\ContentScrollArea.h" />
     <QtMoc Include="dialogs\CoreConnectDialog.h" />
     <QtMoc Include="dialogs\CoreScriptDialog.h" />
@@ -622,6 +629,7 @@
     <QtMoc Include="panels\Ed3kKadPanel.h" />
     <QtMoc Include="controls\Ed3kKadModels.h" />
     <QtMoc Include="controls\KadSearchesModel.h" />
+    <QtMoc Include="controls\ChatFindBar.h" />
     <QtMoc Include="controls\LogTextView.h" />
     <QtMoc Include="controls\LogWidget.h" />
     <QtMoc Include="app\MainWindow.h" />
@@ -657,6 +665,7 @@
     <QtMoc Include="controls\TorrentListModel.h" />
     <QtMoc Include="controls\TorrentProgressDelegate.h" />
     <QtMoc Include="controls\TorrentFilterProxy.h" Condition="'$(EmuleBitTorrent)'=='true'" />
+    <QtMoc Include="controls\TorrentFilesView.h" Condition="'$(EmuleBitTorrent)'=='true'" />
     <QtMoc Include="controls\TorrentListsPane.h" Condition="'$(EmuleBitTorrent)'=='true'" />
     <QtMoc Include="controls\TorrentPieceGrid.h" Condition="'$(EmuleBitTorrent)'=='true'" />
     <QtMoc Include="dialogs\AddTorrentDialog.h" Condition="'$(EmuleBitTorrent)'=='true'" />
@@ -683,6 +692,7 @@
     <QtMoc Include="controls\SearchResultsModel.h" />
     <QtMoc Include="controls\SearchResultsProxy.h" />
     <QtMoc Include="controls\FilterEdit.h" />
+    <QtMoc Include="controls\SmileyPicker.h" />
     <QtMoc Include="controls\CheckComboBox.h" />
     <QtMoc Include="controls\HosterCombo.h" />
     <QtMoc Include="utils\HosterIcons.h" />

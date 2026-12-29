@@ -29,6 +29,7 @@
 #include "controls/DownloadListModel.h"
 #include "controls/DownloadProgressDelegate.h"
 #include "controls/Ed3kDownloadRows.h"
+#include "controls/ActionSidebar.h"
 #include "controls/TransferToolbar.h"
 #include "controls/UploadStatusDelegate.h"
 #include "dialogs/CategoryDialog.h"
@@ -91,7 +92,6 @@
 #include <QPointer>
 #include <QTabBar>
 #include <QTimer>
-#include <QToolBar>
 #include <QTreeView>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -923,11 +923,7 @@ void TransferPanel::onDownloadContextMenu(const QPoint& pos)
     }
 
     // Only while the bar is closed (MFC DownloadListCtrl.cpp:1035-1039)
-    if (!theUiState.showDownloadToolbar()) {
-        m_downloadMenu->addSeparator();
-        m_downloadMenu->addAction(tr("Show Toolbar"), this,
-                                  [this] { setDownloadToolbarShown(true); });
-    }
+    m_actionToolbar->addShowAction(m_downloadMenu);
 
     // ed3k rows only: what the ed3k list does (Ed3kDownloadControl, open, preview, the
     // pages of Details, its NOTE comments); the eD2K-only entries (sources, eD2K links, ...) are off
@@ -937,7 +933,7 @@ void TransferPanel::onDownloadContextMenu(const QPoint& pos)
                                         tr("Delete"), tr("&Details..."), tr("Why Is This Slow?"), tr("Comme&nts..."),
                                         tr("&Open File"), tr("Pre&view"), tr("Preview with"), tr("C&lear Completed"),
                                         CategoryTabBar::assignMenuText(),
-                                        pasteLinksText(), tr("Find..."), tr("Show Toolbar"),
+                                        pasteLinksText(), tr("Find..."), ActionSidebar::showText(),
                                         MoveDownloadsAction::menuText(), LocateFilesAction::menuText(), Ed3kLinkMenu::copyText(),
                                         Ed3kLinkMenu::showText(), tr("Mass Rename..."),
                                         tr("Source Handling"), tr("Search Related Files"), tr("&Web Services")};
@@ -987,7 +983,7 @@ void TransferPanel::onDownloadContextMenu(const QPoint& pos)
         if (folder) {
             const QSet<QString> on{tr("Priority (Download)"), tr("&Pause"), tr("&Resume"), tr("&Cancel"), tr("Delete"),
                                    tr("Open Folder"), tr("&Details..."), tr("C&lear Completed"), CategoryTabBar::assignMenuText(),
-                                   folderLinkText(), pasteLinksText(), tr("Find..."), tr("Show Toolbar")};
+                                   folderLinkText(), pasteLinksText(), tr("Find..."), ActionSidebar::showText()};
             for (QAction* act : m_downloadMenu->actions())
                 if (!act->isSeparator() && !on.contains(act->text()))
                     act->setEnabled(false);
@@ -1050,6 +1046,7 @@ void TransferPanel::setupUi()
     useThemedSplitterHandles(m_vertSplitter);
 
     m_vertSplitter->addWidget(createDownloadsSection());
+    m_actionToolbar->addFind(m_downloadView);
     m_vertSplitter->addWidget(createBottomPane());
     m_vertSplitter->setStretchFactor(0, 3);
     m_vertSplitter->setStretchFactor(1, 2);
@@ -1224,16 +1221,9 @@ QWidget* TransferPanel::createDownloadsSection()
         if (!proxyIdx.isValid())
             return;
 
-        // If this is a source (child) row, open client details
+        // a source (child) row: its details
         if (isSourceIndex(proxyIdx)) {
-            const QModelIndex catSrcIdx = m_categoryProxy->mapToSource(proxyIdx);
-            const QModelIndex srcIdx = m_downloadProxy->mapToSource(catSrcIdx);
-            // #320: a candidate file has no client to show
-            if (const auto* src = m_downloadModel->sourceAt(srcIdx); src && src->isClient()) {
-                const QString parentHash = m_downloadModel->hashOf(srcIdx);
-                fetchAndShowClientDetails(src->userHash,
-                                          makeSourceWalker(parentHash, src->userHash));
-            }
+            showSourceDetails(m_downloadProxy->mapToSource(m_categoryProxy->mapToSource(proxyIdx)));
             return;
         }
 
@@ -1295,12 +1285,7 @@ QWidget* TransferPanel::createDownloadsSection()
                 showDownloadDetails(m_downloadModel->hashOf(srcIdx));
                 return;
             }
-            // #320: a candidate file has no client to show
-            if (const auto* src = m_downloadModel->sourceAt(srcIdx); src && src->isClient()) {
-                const QString parentHash = m_downloadModel->hashOf(srcIdx);
-                fetchAndShowClientDetails(src->userHash,
-                                          makeSourceWalker(parentHash, src->userHash));
-            }
+            showSourceDetails(srcIdx);
         };
     // Del, F2, Ctrl+C/V, Ctrl+F/F3 and Alt+Left/Right (DownloadListCtrl.cpp:1224
     // OnCommand, TransferWnd.cpp:1153 expand keys). No MP_CUT on this list.
@@ -1538,101 +1523,66 @@ bool TransferPanel::creditsShown() const
     return m_creditsLabel->isShown();
 }
 
-void TransferPanel::setDownloadToolbarShown(bool shown)
+ActionSidebar* TransferPanel::createActionToolbar()
 {
-    theUiState.setShowDownloadToolbar(shown);
-    m_actionToolbar->setVisible(shown && m_categoryTabBar->isVisibleTo(this));
-}
-
-QToolBar* TransferPanel::createActionToolbar()
-{
-    auto* toolbar = new QToolBar;
-    toolbar->setOrientation(Qt::Vertical);
-    toolbar->setIconSize(QSize(16, 16));
-    toolbar->setToolButtonStyle(Qt::ToolButtonIconOnly);
-    toolbar->setMovable(false);
-    toolbar->setFixedWidth(24);
-
-    // MFC CToolbarWnd: right-click, "Close Toolbar"; the download menu brings it back
-    toolbar->setContextMenuPolicy(Qt::CustomContextMenu);
-    connect(toolbar, &QWidget::customContextMenuRequested, this, [this, toolbar](const QPoint& pos) {
-        QMenu menu(this);
-        menu.addAction(tr("Close Toolbar"), this, [this] { setDownloadToolbarShown(false); });
-        menu.exec(toolbar->mapToGlobal(pos));
-    });
-
-    // Remove frame styling to match MFC narrow strip
-    toolbar->setStyleSheet(QStringLiteral(
-        "QToolBar { border: none; spacing: 1px; padding: 1px; }"
-        "QToolButton { padding: 2px; }"));
+    auto* toolbar = new ActionSidebar(QStringLiteral("transfers"), this);
 
     // Group 1: Priority / Pause / Stop / Resume / Cancel
-    auto* actPriority = toolbar->addAction(
-        skinIcon(QStringLiteral(":/icons/FilePriority.ico")), tr("Priority"));
+    auto* actPriority = toolbar->add("FilePriority.ico", tr("Priority"));
     connect(actPriority, &QAction::triggered, this, &TransferPanel::showPriorityMenu);
     m_selectionActions.append(actPriority);
 
-    m_actPause = toolbar->addAction(
-        skinIcon(QStringLiteral(":/icons/Pause.ico")), tr("Pause"));
+    m_actPause = toolbar->add("Pause.ico", tr("Pause"));
     connect(m_actPause, &QAction::triggered, this, [this]() {
         sendDownloadActionBatch(saveDownloadSelectionMulti(), 0);
     });
 
-    m_actStop = toolbar->addAction(
-        skinIcon(QStringLiteral(":/icons/Stop.ico")), tr("Stop"));
+    m_actStop = toolbar->add("Stop.ico", tr("Stop"));
     connect(m_actStop, &QAction::triggered, this, [this]() {
         sendStopDownloadBatch(saveDownloadSelectionMulti());
     });
 
-    m_actResume = toolbar->addAction(
-        skinIcon(QStringLiteral(":/icons/Start.ico")), tr("Resume"));
+    m_actResume = toolbar->add("Start.ico", tr("Resume"));
     connect(m_actResume, &QAction::triggered, this, [this]() {
         sendDownloadActionBatch(saveDownloadSelectionMulti(), 1);
     });
 
-    m_actCancel = toolbar->addAction(
-        skinIcon(QStringLiteral(":/icons/Delete.ico")), tr("Cancel"));
+    m_actCancel = toolbar->add("Delete.ico", tr("Cancel"));
     connect(m_actCancel, &QAction::triggered, this, &TransferPanel::cancelSelectedDownloads);
 
     toolbar->addSeparator();
 
     // Group 2: Open File / Open Folder / Preview / Details / Comments / eD2K Links
-    m_actOpenFile = toolbar->addAction(
-        skinIcon(QStringLiteral(":/icons/FileOpen.ico")), tr("Open File"));
+    m_actOpenFile = toolbar->add("FileOpen.ico", tr("Open File"));
     connect(m_actOpenFile, &QAction::triggered, this, [this]() {
         openDownload(singleSelectedDownload());
     });
 
-    auto* actOpenFolder = toolbar->addAction(
-        skinIcon(QStringLiteral(":/icons/FolderOpen.ico")), tr("Open Folder"));
+    auto* actOpenFolder = toolbar->add("FolderOpen.ico", tr("Open Folder"));
     connect(actOpenFolder, &QAction::triggered, this, [this]() {
         sendOpenFolder(saveDownloadSelection());
     });
     m_selectionActions.append(actOpenFolder);
 
-    auto* actPreview = toolbar->addAction(
-        skinIcon(QStringLiteral(":/icons/Preview.ico")), tr("Preview"));
+    auto* actPreview = toolbar->add("Preview.ico", tr("Preview"));
     connect(actPreview, &QAction::triggered, this, [this]() {
         sendPreview(saveDownloadSelection());
     });
     m_selectionActions.append(actPreview);
 
-    auto* actDetails = toolbar->addAction(
-        skinIcon(QStringLiteral(":/icons/FileInfo.ico")), tr("Details"));
+    auto* actDetails = toolbar->add("FileInfo.ico", tr("Details"));
     connect(actDetails, &QAction::triggered, this, [this]() {
         showDownloadDetails(saveDownloadSelection());
     });
     m_selectionActions.append(actDetails);
 
-    auto* actComments = toolbar->addAction(
-        skinIcon(QStringLiteral(":/icons/FileComments.ico")), tr("Comments"));
+    auto* actComments = toolbar->add("FileComments.ico", tr("Comments"));
     connect(actComments, &QAction::triggered, this, [this]() {
         showComments(saveDownloadSelection());
     });
     m_selectionActions.append(actComments);
 
-    auto* actEd2kLinks = toolbar->addAction(
-        skinIcon(QStringLiteral(":/icons/eD2kLink.ico")), tr("eD2K Links"),
+    auto* actEd2kLinks = toolbar->add("eD2kLink.ico", tr("eD2K Links"),
         this, [this]() {
             // Opens the link page, as MFC's toolbar MP_SHOWED2KLINK (DownloadListCtrl.cpp:2617)
             fetchAndShowFileDetails(saveDownloadSelectionMulti(), FileDetailDialog::Ed2kLink);
@@ -1642,27 +1592,21 @@ QToolBar* TransferPanel::createActionToolbar()
     toolbar->addSeparator();
 
     // Group 3: Assign To Category / Clear Completed / Search Related
-    auto* actCategory = toolbar->addAction(
-        skinIcon(QStringLiteral(":/icons/Category.ico")), CategoryTabBar::assignMenuText());
+    auto* actCategory = toolbar->add("Category.ico", CategoryTabBar::assignMenuText());
     connect(actCategory, &QAction::triggered, this, [this]() {
         const QStringList hashes = saveDownloadSelectionMulti();
         if (hashes.isEmpty())
             return;
-        // Show category popup at cursor
-        QMenu catMenu(this);
-        m_categoryTabBar->fillAssignMenu(&catMenu, [this, hashes](int category) { sendSetCategoryBatch(hashes, category); });
-        catMenu.exec(QCursor::pos());
+        m_categoryTabBar->popupAssignMenu([this, hashes](int category) { sendSetCategoryBatch(hashes, category); });
     });
     m_selectionActions.append(actCategory);
 
     // Clear Completed — greyed out when no completed downloads exist
-    m_clearCompletedAction = toolbar->addAction(
-        skinIcon(QStringLiteral(":/icons/DeleteAll.ico")), tr("Clear Completed"),
+    m_clearCompletedAction = toolbar->add("DeleteAll.ico", tr("Clear Completed"),
         this, [this]() { sendClearCompleted(); });
     m_clearCompletedAction->setEnabled(false);
 
-    auto* actSearchRelated = toolbar->addAction(
-        skinIcon(QStringLiteral(":/icons/KadFileSearch.ico")), tr("Search Related"));
+    auto* actSearchRelated = toolbar->add("KadFileSearch.ico", tr("Search Related"));
     connect(actSearchRelated, &QAction::triggered, this, [this]() {
         QStringList names;
         const QStringList hashes = saveDownloadSelectionMulti();
@@ -1674,13 +1618,6 @@ QToolBar* TransferPanel::createActionToolbar()
             searchRelated(hashes, names);
     });
     m_selectionActions.append(actSearchRelated);
-
-    toolbar->addSeparator();
-
-    // Group 4: Find — NOT selection-dependent
-    toolbar->addAction(
-        skinIcon(QStringLiteral(":/icons/Search.ico")), tr("Find"),
-        this, &TransferPanel::showFindDialog);
 
     // Start with all selection-dependent actions disabled (nothing selected)
     for (auto* act : m_selectionActions)
@@ -1931,6 +1868,7 @@ void TransferPanel::requestDownloads()
             row.availableSrcCount = static_cast<int>(m.value(QStringLiteral("availableSrcCount")).toInteger());
             row.a4afSrcCount      = static_cast<int>(m.value(QStringLiteral("a4afSrcCount")).toInteger());
             row.jointSrcCount     = static_cast<int>(m.value(QStringLiteral("ed3kSources")).toInteger());
+            row.jointTransferringCount = static_cast<int>(m.value(QStringLiteral("ed3kTransferring")).toInteger());
             row.jointA4afCount    = static_cast<int>(m.value(QStringLiteral("ed3kA4af")).toInteger());
             row.jointEd3k         = m.value(QStringLiteral("ed3kJoined")).toBool();
             row.ed3kAliasNets     = networkTags(m.value(QStringLiteral("ed3kNets")).toArray());
@@ -2888,6 +2826,18 @@ void TransferPanel::fetchAndShowClientDetails(const QString& clientHash, DetailW
     showClientDetails(this, m_ipc, clientHash, std::move(walker));
 }
 
+void TransferPanel::showSourceDetails(const QModelIndex& srcIdx)
+{
+    const auto* src = m_downloadModel->sourceAt(srcIdx);
+    if (!src)
+        return;
+    const QString parentHash = m_downloadModel->hashOf(srcIdx);
+    if (src->hasInsight())
+        showInsight(parentHash);
+    else if (src->isClient())   // #320: a candidate file has no client to show
+        fetchAndShowClientDetails(src->userHash, makeSourceWalker(parentHash, src->userHash));
+}
+
 void TransferPanel::searchRelated(const QStringList& hashes, const QStringList& names)
 {
     if (hashes.isEmpty())
@@ -3096,7 +3046,7 @@ void TransferPanel::applyViews(int topId, int clientView, Pane priority)
     updateStatusFilterCounts();   // skipped while hidden
     applyNetworkFilters();
     // hidden, as MFC does (TransferWnd.cpp:1408), and only shown when not closed
-    m_actionToolbar->setVisible(showingDownloads && theUiState.showDownloadToolbar());
+    m_actionToolbar->setListShown(showingDownloads);
 
     theUiState.setTransferViews(topId, clientView);
 
@@ -3717,9 +3667,11 @@ void TransferPanel::showSourceContextMenu(const SourceRow& src, const QString& p
                                           const QPoint& globalPos)
 {
     // a network's sum or the lookup: what it says, and the diagnosis
-    if (src.info == SourceInfo::Network || src.info == SourceInfo::Lookup) {
+    if (src.hasInsight()) {
         QMenu infoMenu(this);
-        infoMenu.addAction(menuIcon("FileInfo.ico"), tr("Why Is This Slow?"), this, [this, parentHash] { showInsight(parentHash); });
+        auto* insightAct = showListKey(infoMenu.addAction(menuIcon("FileInfo.ico"), tr("Why Is This Slow?"), this,
+                                                          [this, parentHash] { showInsight(parentHash); }), ListKey::Details);
+        setMenuDefaultAction(&infoMenu, insightAct);
         infoMenu.exec(globalPos);
         return;
     }

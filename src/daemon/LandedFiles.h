@@ -8,6 +8,11 @@
 /// SharedFileList::setNeverShared asks blocks(). Recorded whether sharing is on or not,
 /// so switching it off later covers earlier downloads too.
 
+#include "files/PathId.h"
+#include "utils/HeapEstimate.h"
+
+#include <QByteArray>
+#include <QList>
 #include <QSet>
 #include <QString>
 #include <QStringList>
@@ -30,8 +35,10 @@ public:
     void rename(const QString& oldPath, const QString& newPath);
     [[nodiscard]] bool contains(const QString& filePath) const;
     [[nodiscard]] qsizetype size() const { return m_keys.size(); }
-    /// Every landed path, oldest first.
-    [[nodiscard]] const QStringList& paths() const { return m_paths; }
+    /// Estimate, at most a minute old.
+    [[nodiscard]] std::size_t memoryBytes() const;
+    /// Every landed path, oldest first. Made for the call: held as UTF-8.
+    [[nodiscard]] QStringList paths() const;
 
     /// On: blocks() names the landed files. False when unchanged.
     bool setBlocking(bool on);
@@ -42,12 +49,18 @@ public:
     static constexpr qsizetype kMaxEntries = 200'000;
 
 private:
+    /// 16 bytes instead of the folded path again
+    using Key = PathId;
+    [[nodiscard]] static Key keyOf(const QString& path);
+    /// Takes the paths of @p keys out of m_paths; @p exact: the same as given, found faster.
+    void dropPaths(const QSet<Key>& keys, const QSet<QByteArray>& exact);
     void save() const;
 
     QString m_listPath;
-    QStringList m_paths;      ///< as given, oldest first
-    QSet<QString> m_keys;     ///< SharedFileList::pathKey of each
+    QList<QByteArray> m_paths;   ///< as given, UTF-8, oldest first
+    QSet<Key> m_keys;            ///< of each path
     bool m_blocking = false;
+    HeapEstimate::Cached m_memory;
 };
 
 } // namespace eMule

@@ -37,6 +37,8 @@
 #include "utils/StorageWatch.h"
 #include "utils/BlockFileWriter.h"
 
+#include "utils/HeapEstimate.h"
+
 #include <QDateTime>
 #include <QElapsedTimer>
 #include <QHash>
@@ -325,9 +327,12 @@ public:
     static constexpr qint64 kLookupMs = 45 * 1000;   ///< a record's lookup is given up after this
     void setLookupMsForTests(qint64 ms) { m_lookupMs = ms; }
     void setTickMsForTests(int ms) { m_tick.setInterval(ms); }
+    void setChecksSaveMsForTests(int ms) { m_checksSaveMs = ms; }
     void setShareRoomMsForTests(qint64 ms) { m_shareRoomMs = ms; }
     void setTrafficTtlForTests(qint64 ms) { m_trafficTtlMs = ms; }
     void setStorageCheckMsForTests(qint64 ms) { m_storage.setIntervalForTests(ms); }
+    /// Tests: the part files' writer, to hold it up.
+    [[nodiscard]] BlockFileWriter& writerForTests() { return *m_writer; }
 
     /// Ed3kShared shares @p root now (eMule's share list hashed the file): it serves it from
     /// here on, the join lets go without closing it. Like Ed3kDownloads::releaseShare.
@@ -583,6 +588,10 @@ public:
     /// The links of complete downloads that may be published (whole file confirmed, not under
     /// the anonymous key, nothing unproven), and those found gone.
     [[nodiscard]] QHash<QString, LinkFile> linkFiles() const;
+    /// The rows of the list (estimate, a minute old at most).
+    [[nodiscard]] std::size_t memoryBytes() const;
+    /// The same by part, walked now (memory log).
+    [[nodiscard]] HeapEstimate::Parts memoryParts() const;
     /// http(s) links in @p text, one per line or separated by spaces (tests).
     [[nodiscard]] static QStringList linksIn(const QString& text);
     /// Lowercase hex digest of @p path for a hoster checksum type ("md5", "sha1", "sha224",
@@ -968,7 +977,7 @@ private:
     bool afterWrites(Entry& e, std::function<void(Entry&)> next);
     /// dropWrites() + the item's file removed on the writer thread, then @p rmdirs if empty.
     void removeFile(Entry& e, QStringList rmdirs = {});
-    /// The writes of @p e lag the disk: feeds wait.
+    /// The writes of @p e, or all to its drive (writeBacklogMB), lag the disk: feeds wait.
     [[nodiscard]] bool writesBehind(const Entry& e) const;
     [[nodiscard]] bool writesBehind(const Download& d) const override;
     void checkComplete(Entry& e);
@@ -1159,6 +1168,10 @@ private:
     void onTick();
     void load();
     void save();
+    /// The .met files that are behind, and whose each is.
+    void saveUnfinished();
+    /// items.json is behind: a finished item changed, came or went, or link checks waited long enough.
+    [[nodiscard]] bool rowsDue() const;
     /// pumpSession(), once at the end of a batch()
     void pumpAfterAction();
     /// The .met of @p e is to be written (debounced).
@@ -1279,6 +1292,7 @@ private:
     static inline bool s_slowDiskForTests = false;
     QString m_incomingDir;
     std::map<quint32, std::unique_ptr<Entry>> m_items;
+    HeapEstimate::Cached m_memory;
     quint32 m_nextId = 1;
     quint32 m_nextPackageId = 1;
     /// resolver tasks → what they are for
@@ -1373,6 +1387,9 @@ private:
     std::map<std::uint64_t, Opening> m_opening;
     int m_batch = 0;               ///< batch() depth: save/pump wait for its end
     bool m_batchSave = false;
+    std::size_t m_rowsSaved = 0;   ///< finished items in items.json
+    int m_checksSaveMs = 10 * 60 * 1000;
+    qint64 m_checksSaveAt = 0;     ///< items.json lacks check times of links: written then; 0: none
     bool m_batchPump = false;
     QHash<QString, QString> m_fullSites;   ///< siteOf() → a host of it: no free stream at the last look
     /// puzzle → item and siteOf(host), to clear the state on answer

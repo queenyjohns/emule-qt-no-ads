@@ -108,7 +108,9 @@ SOURCES += \
     dialogs/SkinBrowserDialog.cpp \
     app/ClickNLoadServer.cpp \
     controls/AccordionSidebar.cpp \
+    controls/ActionSidebar.cpp \
     controls/ClientListModel.cpp \
+    controls/ChatFindBar.cpp \
     controls/ForwardingListModel.cpp \
     controls/ContactsGraph.cpp \
     controls/ContentScrollArea.cpp \
@@ -272,6 +274,7 @@ HEADERS += \
     dialogs/SkinBrowserDialog.h \
     app/ClickNLoadServer.h \
     controls/AccordionSidebar.h \
+    controls/ActionSidebar.h \
     controls/AbstractListView.h \
     controls/ElidedLabel.h \
     controls/LocalTextBrowser.h \
@@ -282,6 +285,7 @@ HEADERS += \
     dialogs/FileDetailsMerge.h \
     controls/SortArrowStyle.h \
     controls/ClientListModel.h \
+    controls/ChatFindBar.h \
     controls/ForwardingListModel.h \
     controls/ContactsGraph.h \
     controls/ContentScrollArea.h \
@@ -378,6 +382,8 @@ HEADERS += \
     utils/ClientIcons.h \
     utils/BadgeIcons.h \
     utils/CountryFlags.h \
+    utils/HexId.h \
+    utils/StringPool.h \
     utils/DateTimeFormat.h \
     utils/InputHistory.h \
     utils/MassRenameAction.h \

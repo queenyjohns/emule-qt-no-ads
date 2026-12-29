@@ -79,6 +79,9 @@
     <ClCompile Include="controls\AccordionSidebar.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="controls\ActionSidebar.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="controls\ContentScrollArea.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -376,6 +379,9 @@
     <ClCompile Include="controls\TorrentFilterProxy.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="controls\TorrentFilesView.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="controls\TorrentListsPane.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -455,6 +461,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="controls\KadSearchesModel.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="controls\ChatFindBar.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="controls\LogTextView.cpp">
@@ -581,6 +590,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="controls\SearchResultsProxy.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="controls\SmileyPicker.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="controls\FilterEdit.cpp">
@@ -846,6 +858,12 @@
     <ClInclude Include="utils\CompleteSourcesText.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="utils\HexId.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="utils\StringPool.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="utils\PowerShareSources.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -1036,6 +1054,9 @@
       <Filter>Header Files</Filter>
     </QtMoc>
     <QtMoc Include="controls\AccordionSidebar.h">
+      <Filter>Header Files</Filter>
+    </QtMoc>
+    <QtMoc Include="controls\ActionSidebar.h">
       <Filter>Header Files</Filter>
     </QtMoc>
     <QtMoc Include="controls\ContentScrollArea.h">
@@ -1236,6 +1257,9 @@
     <QtMoc Include="controls\KadSearchesModel.h">
       <Filter>Header Files</Filter>
     </QtMoc>
+    <QtMoc Include="controls\ChatFindBar.h">
+      <Filter>Header Files</Filter>
+    </QtMoc>
     <QtMoc Include="controls\LogTextView.h">
       <Filter>Header Files</Filter>
     </QtMoc>
@@ -1356,6 +1380,9 @@
     <QtMoc Include="controls\TorrentFilterProxy.h">
       <Filter>Header Files</Filter>
     </QtMoc>
+    <QtMoc Include="controls\TorrentFilesView.h">
+      <Filter>Header Files</Filter>
+    </QtMoc>
     <QtMoc Include="controls\TorrentListsPane.h">
       <Filter>Header Files</Filter>
     </QtMoc>
@@ -1396,6 +1423,9 @@
       <Filter>Header Files</Filter>
     </QtMoc>
     <QtMoc Include="controls\SearchResultsProxy.h">
+      <Filter>Header Files</Filter>
+    </QtMoc>
+    <QtMoc Include="controls\SmileyPicker.h">
       <Filter>Header Files</Filter>
     </QtMoc>
     <QtMoc Include="controls\FilterEdit.h">

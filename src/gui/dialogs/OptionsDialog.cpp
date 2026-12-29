@@ -302,6 +302,8 @@ OptionsDialog::OptionsDialog(IpcClient* ipc, StatisticsPanel* statsPanel,
     connect(m_transferDoubleClickCheck, &QCheckBox::toggled, this, &OptionsDialog::markDirty);
     connect(m_showDwlPercentageCheck, &QCheckBox::toggled, this, &OptionsDialog::markDirty);
     connect(m_downloadBarModeCombo, &QComboBox::currentIndexChanged, this, &OptionsDialog::markDirty);
+    connect(m_simpleUploadBarCheck, &QCheckBox::toggled, this, &OptionsDialog::markDirty);
+    connect(m_showNetworkNamesCheck, &QCheckBox::toggled, this, &OptionsDialog::markDirty);
     connect(m_dateFormatCombo, &QComboBox::currentIndexChanged, this, &OptionsDialog::markDirty);
     // the language sample follows the General page's pick before it is saved
     connect(m_langCombo, &QComboBox::currentIndexChanged, this, &OptionsDialog::refreshDateFormatSamples);
@@ -520,6 +522,7 @@ OptionsDialog::OptionsDialog(IpcClient* ipc, StatisticsPanel* statsPanel,
     connect(m_logA4AFCheck, &QCheckBox::toggled, this, &OptionsDialog::markDirty);
     connect(m_logUlDlEventsCheck, &QCheckBox::toggled, this, &OptionsDialog::markDirty);
     connect(m_logRawSocketPacketsCheck, &QCheckBox::toggled, this, &OptionsDialog::markDirty);
+    connect(m_logMemoryUsageCheck, &QCheckBox::toggled, this, &OptionsDialog::markDirty);
     connect(m_logWebServerCheck, &QCheckBox::toggled, this, &OptionsDialog::markDirty);
     connect(m_logPublicIPCheck, &QCheckBox::toggled, this, &OptionsDialog::markDirty);
     connect(m_logFakeCheckSharedCheck, &QCheckBox::toggled, this, &OptionsDialog::markDirty);
@@ -1422,6 +1425,18 @@ QWidget* OptionsDialog::createDisplayPage()
     barModeRow->addWidget(m_downloadBarModeCombo);
     barModeRow->addStretch();
     layout->addLayout(barModeRow);
+
+    m_simpleUploadBarCheck = new QCheckBox(tr("Simple upload progress bar with percentage"), page);
+    m_simpleUploadBarCheck->setToolTip(
+        tr("Obtained Parts of uploading and queued clients: one plain bar filled from left to right "
+           "up to the share of the file the client has, without chunk details."));
+    layout->addWidget(m_simpleUploadBarCheck);
+
+    m_showNetworkNamesCheck = new QCheckBox(tr("Show network names instead of icons"), page);
+    m_showNetworkNamesCheck->setToolTip(
+        tr("The Networks column of all lists names the networks. Off: it shows their icons, "
+           "the names are in the tooltip."));
+    layout->addWidget(m_showNetworkNamesCheck);
 
     // index = DateFormatMode; item texts get a sample in refreshDateFormatSamples() (#250)
     auto* dateFormatRow = new QHBoxLayout;
@@ -3749,6 +3764,16 @@ QWidget* OptionsDialog::createWebInterfacePage()
                                      "at /api/v1/docs. Calls need the API key."));
     generalLayout->addWidget(m_webRestApiCheck);
 
+    // corsAllowedOrigins entry of the website; REST API only
+    auto* playgroundLayout = new QHBoxLayout;
+    playgroundLayout->addSpacing(20);
+    m_webPlaygroundCheck = new QCheckBox(tr("Allow the API playground on emule-qt.org"));
+    m_webPlaygroundCheck->setToolTip(tr("Lets the page emule-qt.org/pub/api/ call this core from your browser. "
+                                        "Calls still need the API key."));
+    playgroundLayout->addWidget(m_webPlaygroundCheck);
+    playgroundLayout->addStretch(1);
+    generalLayout->addLayout(playgroundLayout);
+
     // Its own switch: an AI assistant can be let in without opening the REST API.
     auto* mcpLayout = new QHBoxLayout;
     m_webMcpCheck = new QCheckBox(tr("Enable MCP server for AI assistants"));
@@ -3915,6 +3940,7 @@ QWidget* OptionsDialog::createWebInterfacePage()
         markDirty();
     });
     connect(m_webMcpReadOnlyCheck, &QCheckBox::toggled, this, &OptionsDialog::markDirty);
+    connect(m_webPlaygroundCheck, &QCheckBox::toggled, this, &OptionsDialog::markDirty);
     connect(m_webHttpsCheck, &QCheckBox::toggled, this, [this] {
         updateWebEnabledStates();
         markDirty();
@@ -7229,6 +7255,11 @@ QWidget* OptionsDialog::createExtendedPage()
     m_logRawSocketPacketsCheck = new QCheckBox(tr("Log raw socket packets"), verboseGroup);
     verboseLayout->addWidget(m_logRawSocketPacketsCheck);
 
+    m_logMemoryUsageCheck = new QCheckBox(tr("Log memory usage"), verboseGroup);
+    m_logMemoryUsageCheck->setToolTip(tr("Every 10 minutes the core writes to the verbose log what its memory is used for. "
+                                         "Helps to find out why it uses a lot."));
+    verboseLayout->addWidget(m_logMemoryUsageCheck);
+
     m_logWebServerCheck = new QCheckBox(tr("Log web server requests"), verboseGroup);
     verboseLayout->addWidget(m_logWebServerCheck);
 
@@ -7466,6 +7497,7 @@ QWidget* OptionsDialog::createExtendedPage()
         m_logA4AFCheck->setEnabled(on);
         m_logUlDlEventsCheck->setEnabled(on);
         m_logRawSocketPacketsCheck->setEnabled(on);
+        m_logMemoryUsageCheck->setEnabled(on);
         m_logWebServerCheck->setEnabled(on);
     });
 
@@ -8058,6 +8090,8 @@ void OptionsDialog::loadSettings()
     m_transferDoubleClickCheck->setChecked(thePrefs.transferDoubleClick());
     m_showDwlPercentageCheck->setChecked(thePrefs.showDwlPercentage());
     m_downloadBarModeCombo->setCurrentIndex(thePrefs.downloadBarMode());
+    m_simpleUploadBarCheck->setChecked(thePrefs.simpleUploadBar());
+    m_showNetworkNamesCheck->setChecked(thePrefs.showNetworkNames());
     refreshDateFormatSamples();
     m_dateFormatCombo->setCurrentIndex(static_cast<int>(dateFormatModeFromInt(theUiState.dateFormat())));
     m_showActiveDownloadsBoldCheck->setChecked(thePrefs.showActiveDownloadsBold());
@@ -8325,6 +8359,8 @@ void OptionsDialog::saveSettings()
     thePrefs.setTransferDoubleClick(m_transferDoubleClickCheck->isChecked());
     thePrefs.setShowDwlPercentage(m_showDwlPercentageCheck->isChecked());
     thePrefs.setDownloadBarMode(m_downloadBarModeCombo->currentIndex());
+    thePrefs.setSimpleUploadBar(m_simpleUploadBarCheck->isChecked());
+    thePrefs.setShowNetworkNames(m_showNetworkNamesCheck->isChecked());
     // GUI-only like the language; applies now, lists repaint after the dialog
     theUiState.setDateFormat(m_dateFormatCombo->currentIndex());
     thePrefs.setDateFormat(m_dateFormatCombo->currentIndex());
@@ -8874,6 +8910,8 @@ void OptionsDialog::saveSettings()
         req.append(m_webMcpCheck->isChecked());
         req.append(QStringLiteral("webServerMcpReadOnly"));
         req.append(m_webMcpReadOnlyCheck->isChecked());
+        req.append(QStringLiteral("webServerWebsitePlayground"));
+        req.append(m_webPlaygroundCheck->isChecked());
         req.append(QStringLiteral("webServerGzipEnabled"));
         req.append(m_webGzipCheck->isChecked());
         req.append(QStringLiteral("webServerUPnP"));
@@ -9025,6 +9063,8 @@ void OptionsDialog::saveSettings()
         req.append(m_logUlDlEventsCheck->isChecked());
         req.append(QStringLiteral("logRawSocketPackets"));
         req.append(m_logRawSocketPacketsCheck->isChecked());
+        req.append(QStringLiteral("logMemoryUsage"));
+        req.append(m_logMemoryUsageCheck->isChecked());
         req.append(QStringLiteral("logWebServer"));
         req.append(m_logWebServerCheck->isChecked());
         req.append(QStringLiteral("logPublicIP"));
@@ -9116,6 +9156,10 @@ void OptionsDialog::saveSettings()
         req.append(m_showDwlPercentageCheck->isChecked());
         req.append(QStringLiteral("downloadBarMode"));
         req.append(static_cast<qint64>(m_downloadBarModeCombo->currentIndex()));
+        req.append(QStringLiteral("simpleUploadBar"));
+        req.append(m_simpleUploadBarCheck->isChecked());
+        req.append(QStringLiteral("showNetworkNames"));
+        req.append(m_showNetworkNamesCheck->isChecked());
         req.append(QStringLiteral("dateFormat"));   // web interface dates
         req.append(static_cast<qint64>(m_dateFormatCombo->currentIndex()));
         req.append(QStringLiteral("showActiveDownloadsBold"));
@@ -9441,6 +9485,7 @@ void OptionsDialog::saveSettings()
         thePrefs.setLogA4AF(m_logA4AFCheck->isChecked());
         thePrefs.setLogUlDlEvents(m_logUlDlEventsCheck->isChecked());
         thePrefs.setLogRawSocketPackets(m_logRawSocketPacketsCheck->isChecked());
+        thePrefs.setLogMemoryUsage(m_logMemoryUsageCheck->isChecked());
         thePrefs.setLogWebServer(m_logWebServerCheck->isChecked());
         thePrefs.setLogPublicIP(m_logPublicIPCheck->isChecked());
         thePrefs.setLogFakeCheckShared(m_logFakeCheckSharedCheck->isChecked());
@@ -9973,6 +10018,7 @@ void OptionsDialog::fillDaemonSettings(const QCborMap& prefs)
     m_webRestApiCheck->setChecked(prefs.value(QStringLiteral("webServerRestApiEnabled")).toBool());
     m_webMcpCheck->setChecked(prefs.value(QStringLiteral("webServerMcpEnabled")).toBool());
     m_webMcpReadOnlyCheck->setChecked(prefs.value(QStringLiteral("webServerMcpReadOnly")).toBool());
+    m_webPlaygroundCheck->setChecked(prefs.value(QStringLiteral("webServerWebsitePlayground")).toBool());
     m_webGzipCheck->setChecked(prefs.value(QStringLiteral("webServerGzipEnabled")).toBool(true));
     m_webUPnPCheck->setChecked(prefs.value(QStringLiteral("webServerUPnP")).toBool());
     m_webPortSpin->setValue(static_cast<int>(prefs.value(QStringLiteral("webServerPort")).toInteger(4711)));
@@ -10064,6 +10110,8 @@ void OptionsDialog::fillDaemonSettings(const QCborMap& prefs)
     m_logUlDlEventsCheck->setEnabled(verboseOn);
     m_logRawSocketPacketsCheck->setChecked(prefs.value(QStringLiteral("logRawSocketPackets")).toBool());
     m_logRawSocketPacketsCheck->setEnabled(verboseOn);
+    m_logMemoryUsageCheck->setChecked(prefs.value(QStringLiteral("logMemoryUsage")).toBool());
+    m_logMemoryUsageCheck->setEnabled(verboseOn);
     m_logWebServerCheck->setChecked(prefs.value(QStringLiteral("logWebServer")).toBool());
     m_logWebServerCheck->setEnabled(verboseOn);
     m_logPublicIPCheck->setChecked(prefs.value(QStringLiteral("logPublicIP")).toBool());
@@ -10234,6 +10282,7 @@ void OptionsDialog::updateWebEnabledStates()
     const bool mcpOn  = m_webMcpCheck->isChecked();        // MCP endpoint
     const bool anyOn  = webOn || restOn || mcpOn;
     m_webMcpReadOnlyCheck->setEnabled(mcpOn);
+    m_webPlaygroundCheck->setEnabled(restOn);
 
     // Shared server-level controls — relevant whenever either surface is served.
     m_webPortSpin->setEnabled(anyOn);

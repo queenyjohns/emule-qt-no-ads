@@ -2467,7 +2467,7 @@ void PartFile::updatePartsInfo()
         && std::ranges::none_of(m_srcPartFrequency, [](uint16 n) { return n == 0; }))
         m_lastSeenComplete = now;
 
-    emit notifier()->fileUpdated();
+    emitFileUpdated();
     noteChanged();
 }
 
@@ -3712,7 +3712,7 @@ void PartFile::updateFileRatingCommentAvail(bool /*forceUpdate*/)
     }
 
     // Aggregate from Kad notes cache
-    for (const auto& [publisherId, note] : m_kadNotesCache) {
+    for (const auto& [publisherId, note] : kadNotesCache()) {
         if (!note.comment.isEmpty())
             hasNewComment = true;
         if (note.rating > 0 && note.rating <= 5) {

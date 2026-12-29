@@ -9,6 +9,7 @@
 #include "prefs/Preferences.h"
 #include "protocol/ED2KLink.h"
 #include "utils/Log.h"
+#include "utils/RoomIdentity.h"
 
 #include <QCborArray>
 #include <QCborMap>
@@ -532,7 +533,7 @@ std::optional<RoomIdentity> Ed3kRooms::identity(const ffi::Room& room) const
     return id;
 }
 
-ffi::Result<> Ed3kRooms::ban(const ffi::Room& room, const ffi::Key32& member, std::uint64_t until)
+ffi::Result<> Ed3kRooms::ban(const ffi::Room& room, const ffi::Key32& member, std::uint64_t until, bool keep)
 {
     auto* e = m_session.engine();
     if (!e)
@@ -543,7 +544,7 @@ ffi::Result<> Ed3kRooms::ban(const ffi::Room& room, const ffi::Key32& member, st
     const ffi::Now t = m_session.now();
     // at most 30 days on (§2.3): the core refuses more
     until = std::min(until, t.unixS + kBanMax);
-    auto ok = e->roomBan(*key, t, room, member, until);
+    auto ok = e->roomBan(*key, t, room, member, until, keep);
     m_session.pump();
     if (ok)
         emit roomsChanged();   // admitted/bans of the rows
@@ -750,11 +751,12 @@ ffi::Result<ffi::Room> Ed3kRooms::startPrivateChat(const ffi::Room& room, const 
     const auto present = r->present.find(member);
     if (member == r->memberKey || present == r->present.end() || !r->invitable.contains(member))
         return std::unexpected(ffi::Error::Denied);
-    // a chat with this member exists: no second room
+    // a chat with this member exists: no second room, unless a gateway could read the old one
+    // ToDo: drop the sealedFromGateway check with the old rooms, by February 2027
     const QString from = roomHex(room);
     const QString peer = keyText(member);
     for (const auto& [chat, c] : m_rooms) {
-        if (c.chatPeer != peer || c.chatFrom != from)
+        if (c.chatPeer != peer || c.chatFrom != from || !RoomIdentity::sealedFromGateway(c.link))
             continue;
         // the other is not there (declined, lost, left): invited again; Busy within 10 min is fine
         if (c.owner && c.present.size() < 2) {
@@ -1022,10 +1024,12 @@ void Ed3kRooms::onEventPolled(const ffi::Event& ev, ffi::KeyKind key, bool* hand
             // for an own ban too (batch 12); this stays as a cheap guard, a no-op then
             // was: the core's own ban gives no RoomPostsRemoved (take_own drops its notes),
             // so the history is cleared here too
+            // a ban that keeps them (§2.3): the core names the few to go
+            const bool keep = memberStatus(b->room, b->member) & ED3K_ROOM_MEMBER_BANNED_KEEP;
             QList<QByteArray> ids;
             std::set<ffi::PostId> targets;
             std::erase_if(r->posts, [&](const Post& q) {
-                if (q.author != b->member)
+                if (keep || q.author != b->member)
                     return false;
                 if (q.counted && q.edits)
                     targets.insert(*q.edits);

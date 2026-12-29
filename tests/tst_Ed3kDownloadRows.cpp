@@ -3,6 +3,7 @@
 /// hand-built GetEd3kDownloads CBOR: the block runs (utils/BlockRuns) as the eD2K bar's gaps,
 /// pending blocks and sources per 4 MiB piece; the bar painted by eD2K's painter.
 
+#include "prefs/Preferences.h"
 #include "controls/CategoryFilterProxy.h"
 #include "controls/DownloadInfoRows.h"
 #include "controls/DownloadListModel.h"
@@ -10,6 +11,7 @@
 #include "controls/Ed3kDownloadRows.h"
 #include "utils/BlockRuns.h"
 
+#include <QScopeGuard>
 #include <QAbstractItemModelTester>
 #include <QCborArray>
 #include <QCborMap>
@@ -375,6 +377,15 @@ void tst_Ed3kDownloadRows::aNetworkJobRow()
              QStringLiteral("Big Buck Bunny"));
     QCOMPARE(model.data(model.index(0, DownloadListModel::ColNetworks), Qt::ToolTipRole).toString(),
              QStringLiteral("BitTorrent, ed3k"));
+    {   // names in the cell with the Display option only
+        const QModelIndex cell = model.index(0, DownloadListModel::ColNetworks);
+        QCOMPARE(cell.data().toString(), QString());
+        QVERIFY(!cell.data(Qt::DecorationRole).value<QIcon>().isNull());
+        thePrefs.setShowNetworkNames(true);
+        const auto restore = qScopeGuard([] { thePrefs.setShowNetworkNames(false); });
+        QCOMPARE(cell.data().toString(), QStringLiteral("BitTorrent, ed3k"));
+        QVERIFY(!cell.data(Qt::DecorationRole).isValid());
+    }
     const QString tip = model.data(model.index(0, DownloadListModel::ColFileName), Qt::ToolTipRole).toString();
     QVERIFY2(tip.contains(QStringLiteral("single transfer mode")), qPrintable(tip));
     QVERIFY2(!tip.contains(r.hash), qPrintable(tip));   // its key is no eD2K hash
@@ -394,7 +405,7 @@ void tst_Ed3kDownloadRows::infoRowsAreNoSources()
     QCOMPARE(net->datarate, 500);
     const auto lookup = downloadInfoRow({{QStringLiteral("info"), QStringLiteral("lookup")}, {QStringLiteral("searching"), true}});
     QVERIFY(lookup);
-    QVERIFY(lookup->info == SourceInfo::Lookup && !lookup->infoStatus.isEmpty());
+    QVERIFY(lookup->info == SourceInfo::Lookup && lookup->hasInsight() && !lookup->infoStatus.isEmpty());
     const auto dropped = downloadInfoRow({{QStringLiteral("info"), QStringLiteral("dropped")}, {QStringLiteral("candNet"), QStringLiteral("torrent")},
                                           {QStringLiteral("userName"), QStringLiteral("fake.mkv")}, {QStringLiteral("why"), 0}});
     QVERIFY(dropped);
@@ -402,7 +413,8 @@ void tst_Ed3kDownloadRows::infoRowsAreNoSources()
     // a source, or a kind of a newer core
     QVERIFY(!downloadInfoRow({{QStringLiteral("userName"), QStringLiteral("peer")}}));
     QVERIFY(!downloadInfoRow({{QStringLiteral("info"), QStringLiteral("later")}}));
-    QVERIFY(SourceRow{}.isClient());
+    QVERIFY(net->hasInsight() && !dropped->hasInsight());
+    QVERIFY(SourceRow{}.isClient() && !SourceRow{}.hasInsight());
 }
 
 // "Show all downloads": a job that keeps its own window, and one of a network in single mode

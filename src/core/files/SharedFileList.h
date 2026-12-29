@@ -10,6 +10,8 @@
 #include "files/HashProgress.h"
 #include "files/KadPublishStore.h"
 #include "files/KnownFileList.h"
+#include "files/PathId.h"
+#include "utils/HeapEstimate.h"
 #include "files/PublishKeywordList.h"
 #include "files/ShareableFile.h"
 #include "files/SharedDirWatcher.h"   // ListedFile
@@ -337,7 +339,8 @@ public:
     /// The directories holding an individually-shared file, each once.
     [[nodiscard]] QStringList singleSharedDirs() const;
 
-    [[nodiscard]] bool isSingleSharedKey(const QString& key) const { return m_singleSharedFiles.contains(key); }
+    /// The file of this pathKey() is shared one by one.
+    [[nodiscard]] bool isSingleShared(PathId key) const { return m_singleSharedFiles.contains(key); }
 
     /// Persisted single-shared / excluded path lists (Config/sharedfiles.dat).
     void loadSharedFilesConfig();
@@ -345,8 +348,8 @@ public:
     /// Drops sharedfiles.dat entries (shared and excluded) whose file has been missing
     /// since before @p cutoff. Missing-since stamps live in sharedfiles_missing.dat; a
     /// shared entry's clock starts at its known record's last-seen (@p recordSeen, by
-    /// pathKey), anything else at the first run that misses it. Disk checks off-thread.
-    void purgeUnseenEntries(time_t cutoff, QHash<QString, time_t> recordSeen);
+    /// PathId of its pathKey), anything else at the first run that misses it. Disk checks off-thread.
+    void purgeUnseenEntries(time_t cutoff, QHash<PathId, time_t> recordSeen);
     int getCount() const;
     uint64 getDataSize(uint64& largestOut) const;
 
@@ -359,6 +362,10 @@ public:
     /// The directories shared files sit in, as peers see them (sharedDirectory()),
     /// and the files of one — from an index, not a walk of the share.
     [[nodiscard]] std::vector<QString> sharedDirectories() const;
+    /// Its paths, folder index and Kad keywords, not the files (estimate, a minute old at most).
+    [[nodiscard]] std::size_t memoryBytes() const;
+    /// The same by part, walked now (memory log).
+    [[nodiscard]] HeapEstimate::Parts memoryParts() const;
     [[nodiscard]] std::vector<KnownFile*> filesInDirectory(const QString& dir) const;
     /// Re-file a shared file whose directory changed (a download that completed).
     void refreshDirectoryOf(KnownFile* file);
@@ -516,6 +523,13 @@ private:
         uint64 size = 0;
         time_t mtime = 0;
     };
+    /// Of a file shared one by one; its path is in m_singleSharedFiles.
+    struct SingleStat {
+        uint64 size = 0;
+        time_t mtime = 0;
+        bool shareable = false;   ///< false: not there or not shareable
+        friend bool operator==(const SingleStat&, const SingleStat&) = default;
+    };
 
     /// What a rescan may ask the disk thread for afterwards.
     struct RescanFollowUps {
@@ -529,8 +543,10 @@ private:
     /// A record matched a file whose date shifted without the file changing.
     void adoptDiskDate(KnownFile* file, time_t onDisk);
     using DirListings = QList<QPair<QString, QList<ListedFile>>>;
-    /// A known file found on disk at @p entry shares from there; false: not added.
-    bool joinKnownFile(KnownFile* file, const DiskEntry& entry);
+    /// A known file found on disk at @p entry (pathKey @p key) shares from there; false: not added.
+    bool joinKnownFile(KnownFile* file, const QString& key, const DiskEntry& entry);
+    /// @p path, or the equal string m_singleSharedFiles holds under @p key: one for both.
+    [[nodiscard]] QString heldPath(const QString& key, const QString& path) const;
     /// Known files of folders listed so far join ahead of the full pass.
     void joinKnownEarly(const DirListings& listings);
     /// Off-thread: @p dirs listed one thread per volume, so a sleeping disk does not
@@ -723,10 +739,10 @@ private:
     void unindexDirectoryLocked(const MD4Key& key);
 
     /// The durable share membership, persisted to Config/sharedfiles.dat. MFC's
-    /// m_liSingleSharedFiles / m_liSingleExcludedFiles. pathKey() -> the path as given
+    /// m_liSingleSharedFiles / m_liSingleExcludedFiles. Id of its pathKey() -> the path as given
     /// (that is what sharedfiles.dat keeps). Main thread only.
-    QHash<QString, QString> m_singleSharedFiles;
-    QHash<QString, QString> m_singleExcludedFiles;
+    QHash<PathId, QString> m_singleSharedFiles;
+    QHash<PathId, QString> m_singleExcludedFiles;
     std::function<bool(const QString&)> m_neverShared;   ///< setNeverShared
     std::function<bool(const QString&)> m_stillWriting;  ///< setStillWriting
     /// The share trees' subfolders as the last walk found them, and for which rules
@@ -736,9 +752,9 @@ private:
     QStringList m_recursiveScope;
     bool m_recursiveCapLogged = false;
     ShareDiskWorker* m_diskWorker = nullptr;
-    /// m_singleSharedFiles as last stat'ed off-thread, by path key; nullopt = not
-    /// there or not shareable. A file not stat'ed yet is left as it is.
-    QHash<QString, std::optional<DiskEntry>> m_singleStats;
+    /// m_singleSharedFiles as last stat'ed off-thread, by path key.
+    /// A file not stat'ed yet is left as it is.
+    QHash<PathId, SingleStat> m_singleStats;
     /// The listing job still waiting on the disk thread; requests merge into it.
     struct ListRequest {
         bool full = false;
@@ -755,6 +771,7 @@ private:
     QSet<QString> m_pseudoDirKeys;
 
     PublishKeywordList m_keywords;
+    HeapEstimate::Cached m_memory;
     KadPublishStore m_publishStore;        // keyword due times across restarts
     QString m_publishStorePath;            // empty = not persisted
     QString m_hashFailureStorePath;        // empty = not persisted

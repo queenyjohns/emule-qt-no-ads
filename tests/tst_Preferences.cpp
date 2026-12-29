@@ -593,6 +593,19 @@ private slots:
         QCOMPARE(mirror.uploadSlotTargetRate(), uint32{40});
     }
 
+    void showNetworkNames_roundTrips()
+    {
+        TempDir tmp;
+        const auto file = tmp.filePath(QStringLiteral("prefs.yaml"));
+        Preferences prefs;
+        QVERIFY(!prefs.showNetworkNames());   // icons
+        prefs.setShowNetworkNames(true);
+        QVERIFY(prefs.saveTo(file));
+        Preferences loaded;
+        loaded.load(file);
+        QVERIFY(loaded.showNetworkNames());
+    }
+
     void previewSkipsGaps_roundTrips()
     {
         TempDir tmp;
@@ -1477,6 +1490,7 @@ private slots:
         QVERIFY(none.autoUpdate);                   // plugin updates on, daily
         QCOMPARE(none.autoUpdateHours, 24);
         QCOMPARE(none.maxSharedLinkFiles, 20000);
+        QCOMPARE(none.writeBacklogMB, 64);
 
         TempDir tmp;
         const auto file = tmp.filePath(QStringLiteral("hoster.yaml"));
@@ -1493,6 +1507,7 @@ private slots:
         h.autoUpdate = false;
         h.autoUpdateHours = 6;
         h.maxSharedLinkFiles = 12345;
+        h.writeBacklogMB = 16;
         h.accounts = {{QStringLiteral("rapidgator.net"), QStringLiteral("me"), QStringLiteral("s3cret")}};
         // the upload key (hoster uploads) is kept apart from the password, encrypted like it
         h.accounts[0].uploadKey = QStringLiteral("upk3y");
@@ -1517,6 +1532,7 @@ private slots:
         Preferences loaded;
         QVERIFY(loaded.load(file));
         QCOMPARE(loaded.ed3kHoster().maxSharedLinkFiles, 12345);
+        QCOMPARE(loaded.ed3kHoster().writeBacklogMB, 16);
         QVERIFY(loaded.ed3kHoster() == h);
 
         // IPC carries no password; an account without one keeps the stored password
@@ -2782,6 +2798,27 @@ private slots:
         QVERIFY(!prefs.wantsA4AFLog());
     }
 
+    // Off by default: nothing is counted then. Survives YAML and the GUI mirror
+    void logMemoryUsage_offByDefaultAndKept()
+    {
+        TempDir tmp;
+        const auto file = tmp.filePath(QStringLiteral("prefs.yaml"));
+        Preferences prefs;
+        prefs.setVerbose(true);
+        QVERIFY(!prefs.logMemoryUsage() && !prefs.wantsMemoryLog());
+        prefs.setLogMemoryUsage(true);
+        QVERIFY(prefs.wantsMemoryLog());
+        prefs.setVerbose(false);
+        QVERIFY(!prefs.wantsMemoryLog());
+        QVERIFY(prefs.saveTo(file));
+        Preferences loaded;
+        QVERIFY(loaded.load(file));
+        QVERIFY(loaded.logMemoryUsage());
+        Preferences mirror;
+        mirror.updateFromCbor(prefs.toIpcMap());
+        QVERIFY(mirror.logMemoryUsage());
+    }
+
     // Off by default (downloads only); survives YAML and the GUI mirror
     void logFakeCheckShared_roundTrips()
     {
@@ -3054,6 +3091,28 @@ private slots:
         Preferences p2;
         QVERIFY(p2.load(file));
         QCOMPARE(p2.webServerCorsAllowedOrigins(), origins);
+    }
+
+    // the Options check box: one entry of the origin list, the others stay
+    void webServerWebsitePlayground_keepsOtherOrigins()
+    {
+        TempDir tmp;
+        Preferences p;
+        p.load(tmp.filePath(QStringLiteral("nonexistent_playground.yaml")));
+        QVERIFY(!p.webServerWebsitePlayground());
+        const QStringList other{QStringLiteral("http://localhost:5173")};
+        p.setWebServerCorsAllowedOrigins(other);
+        p.setWebServerWebsitePlayground(true);
+        p.setWebServerWebsitePlayground(true);
+        QCOMPARE(p.webServerCorsAllowedOrigins(), other + QStringList{QStringLiteral("https://emule-qt.org")});
+        QVERIFY(p.webServerWebsitePlayground());
+        p.setWebServerWebsitePlayground(false);
+        QCOMPARE(p.webServerCorsAllowedOrigins(), other);
+        // typed by hand
+        p.setWebServerCorsAllowedOrigins({QStringLiteral("HTTPS://eMule-Qt.org/")});
+        QVERIFY(p.webServerWebsitePlayground());
+        p.setWebServerWebsitePlayground(false);
+        QVERIFY(p.webServerCorsAllowedOrigins().isEmpty());
     }
 
     // eMule's CTCP extensions on IRC; defaults as MFC (srchybrid/Preferences.cpp:2083-2093)

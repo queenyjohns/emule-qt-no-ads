@@ -10,6 +10,7 @@
 #include <QList>
 #include <QString>
 #include <QStringList>
+#include <QVariant>
 
 #include <optional>
 
@@ -81,8 +82,9 @@ struct Ed3kJobSource {
 
 /// A buddy link: the Kad buddy of eD2K, a relay of ed3k (§9.4).
 /// Served: a LowID client / leaf we relay for. Ours: it keeps us reachable.
-enum class BuddyRole : quint8 { None, Served, Ours };
-/// IPC "buddy": "served", "ours"; else None.
+/// ServedV4 / V6 / Both: ed3k, the family of the relay link.
+enum class BuddyRole : quint8 { None, Served, Ours, ServedV4, ServedV6, ServedBoth };
+/// IPC "buddy": "served", "served4", "served6", "served46", "ours"; else None.
 [[nodiscard]] BuddyRole buddyRoleOf(const QString& token);
 /// @p base with the role's icon right of it; None: @p base.
 [[nodiscard]] QIcon withBuddyIcon(const QIcon& base, BuddyRole role);
@@ -122,6 +124,7 @@ struct TransferCandidate {
     bool proven = false;
     QString name;
     qint64 bytes = 0;
+    bool active = false;   ///< sending now
 
     /// Unknown networks left out.
     [[nodiscard]] static QList<TransferCandidate> listOf(const QCborArray& list);
@@ -151,5 +154,8 @@ void appendNetworks(QList<TransferNet>& nets, const QStringList& tags);
 [[nodiscard]] QIcon transferNetsIcon(const QList<TransferNet>& nets);
 /// "eD2K, ed3k": tooltip and sort text of the same.
 [[nodiscard]] QString transferNetsText(const QList<TransferNet>& nets);
+/// A Networks column cell: icons, or names with Display > "Show network names instead of icons";
+/// the names as tooltip and sort text either way. @p names: another wording than transferNetsText.
+[[nodiscard]] QVariant transferNetsCell(const QList<TransferNet>& nets, int role, const QString& names = {});
 
 } // namespace eMule

@@ -189,7 +189,7 @@ using Kind = PrefSpec::Kind;
         "in the player fetches the parts there first and waits for them. BitTorrent, Usenet and "
         "hoster previews always do.");
     t << flag("previewSkipsGaps", "With downloadSeeking on: while no source sends, a player passes the "
-        "missing parts of an eD2K or ed3k download instead of waiting in them.");
+        "missing parts of an eD2K or ed3k download instead of waiting in them. Not in a web browser.");
     t << flag("startNextPausedFile", "Start the next paused download when one completes.");
     t << flag("startNextPausedFileSameCat", "Prefer the same category when starting the next "
               "paused download.");
@@ -578,6 +578,7 @@ using Kind = PrefSpec::Kind;
     t << advanced(flag("ussVerboseLog", "Log Upload SpeedSense route trace and pings (Verbose tab)."));
     t << advanced(flag("ed3kVerboseLog", "Log ed3k node details (ed3k Verbose tab)."));
     t << flag("logToDiskCore", "Write the core log to a file.");
+    t << advanced(flag("logMemoryUsage", "With verbose: log every 10 minutes what the core's memory is used for."));
     t << advanced(flag("logWebServer", "Log web server requests."));
 
     // --- Web server (shown; changing the API's own access is left to the GUI) ---
@@ -589,6 +590,8 @@ using Kind = PrefSpec::Kind;
     t << readOnly(flag("webServerRestApiEnabled", "The REST API is enabled."));
     t << readOnly(flag("webServerMcpEnabled", "The MCP endpoint is enabled."));
     t << readOnly(flag("webServerMcpReadOnly", "MCP offers read-only tools only."));
+    t << readOnly(flag("webServerWebsitePlayground", "The API playground on emule-qt.org may call "
+                       "the REST API from a browser."));
     t << readOnly(number("webServerPort", 1, 65535, "", "Port of the web server."));
     t << readOnly(text("webServerListenAddress", 255, "Address the web server listens on. Empty = "
                        "all interfaces."));

@@ -448,6 +448,11 @@ void forwardAlert(const lt::alert* a)
         || lt::alert_cast<lt::dht_stats_alert>(a) || lt::alert_cast<lt::dht_get_peers_alert>(a)
         || lt::alert_cast<lt::dht_announce_alert>(a))
         return;
+    // answers to our own polls (Files, Peers, Trackers lists): no news in them
+    if (lt::alert_cast<lt::peer_info_alert>(a) || lt::alert_cast<lt::file_progress_alert>(a)
+        || lt::alert_cast<lt::piece_availability_alert>(a) || lt::alert_cast<lt::tracker_list_alert>(a)
+        || lt::alert_cast<lt::file_priorities_alert>(a) || lt::alert_cast<lt::file_status_alert>(a))
+        return;
     // the answer of only_if_modified when nothing changed: every few minutes per torrent
     if (const auto* sf = lt::alert_cast<lt::save_resume_data_failed_alert>(a); sf && sf->error == lt::errors::resume_data_not_modified)
         return;
@@ -486,7 +491,7 @@ void forwardAlert(const lt::alert* a)
             logTorrentDebug(line);
     } else if (cat & (lt::alert_category::error | lt::alert_category::performance_warning))
         logTorrentWarning(line);
-    // file_progress: one line per completed file, and the answers to post_file_progress
+    // file_progress: one line per completed file
     else if (cat & (lt::alert_category::dht | lt::alert_category::ip_block | lt::alert_category::file_progress))
         logTorrentDebug(line);
     else
@@ -1380,8 +1385,19 @@ struct BtSession::Impl {
         }
         return out;
     }
-    /// the app's filter, set again at each start (session state does not keep it)
-    lt::ip_filter ipFilter;
+    /// the app's filter, set again at each start (session state does not keep it). Not as a
+    /// lt::ip_filter: that is two set nodes a range, a second time beside the session's own
+    std::vector<BtIpRange4> ipFilter4;
+    std::vector<BtIpRange6> ipFilter6;
+    [[nodiscard]] static lt::ip_filter ltFilter(const std::vector<BtIpRange4>& v4, const std::vector<BtIpRange6>& v6)
+    {
+        lt::ip_filter f;
+        for (const BtIpRange4& r : v4)
+            f.add_rule(lt::address_v4(r.first), lt::address_v4(r.last), lt::ip_filter::blocked);
+        for (const BtIpRange6& r : v6)
+            f.add_rule(lt::address_v6(r.first), lt::address_v6(r.last), lt::ip_filter::blocked);
+        return f;
+    }
     quint64 ipFilterGen = 0;   ///< the newest setIpFilter()
     quint64 uploadListGen = 0;   ///< the newest setUploadBlockList()
     quint64 blockedPeers = 0;
@@ -2036,7 +2052,7 @@ void BtSession::start(const BtSettings& settings)
     }
     d->dhtHeld = d->backgroundResumeReads;
     params.settings = d->pack(settings);
-    params.ip_filter = d->ipFilter;
+    params.ip_filter = Impl::ltFilter(d->ipFilter4, d->ipFilter6);
     // bound interface gone: start paused, applySettings() resumes
     if (settings.networkBlocked)
         params.flags |= lt::session::paused;
@@ -2117,6 +2133,9 @@ bool BtSession::waitForWrites()
     // trackers and peers get their time too
     const qint64 graceMs = std::max<qint64>(kReadGraceMs, d->settings.stopTrackerTimeoutSecs * 1000LL + 500);
     qint64 nextLogMs = graceMs;
+    // Idea, discarded: give up once the write count has not moved for ~30 s (seen: 702 writes
+    // stuck 80 s on an rclone mount). Would drop writes of a mount that recovers before the
+    // quit deadline
     while (*d->closing) {
         const qint64 ms = d->closingSince.elapsed();
         // allStopped() first: no write comes after it (a pause alone does not count)
@@ -2383,32 +2402,21 @@ void BtSession::setRateLimits(quint32 downKb, quint32 upKb)
 
 void BtSession::setIpFilter(const std::vector<BtIpRange4>& v4, const std::vector<BtIpRange6>& v6)
 {
-    const auto build = [](const std::vector<BtIpRange4>& r4, const std::vector<BtIpRange6>& r6) {
-        lt::ip_filter f;
-        for (const BtIpRange4& r : r4)
-            f.add_rule(lt::address_v4(r.first), lt::address_v4(r.last), lt::ip_filter::blocked);
-        for (const BtIpRange6& r : r6)
-            f.add_rule(lt::address_v6(r.first), lt::address_v6(r.last), lt::ip_filter::blocked);
-        return f;
-    };
     const quint64 gen = ++d->ipFilterGen;
+    d->ipFilter4 = v4;
+    d->ipFilter6 = v6;
     constexpr std::size_t kInlineRanges = 1000;
     if (d->ses && v4.size() + v6.size() > kInlineRanges) {
         // a big list takes a while to build: on a worker, the old filter holds until then
-        QThreadPool::globalInstance()->start([guard = d->alive, this, gen, build, v4, v6] {
-            Impl::postToSession(guard, this, [gen, f = build(v4, v6)](BtSession* self) mutable {
-                if (gen != self->d->ipFilterGen)
-                    return;   // a newer list came
-                self->d->ipFilter = std::move(f);
-                if (self->d->ses)
-                    self->d->ses->set_ip_filter(self->d->ipFilter);
+        QThreadPool::globalInstance()->start([guard = d->alive, this, gen, v4, v6] {
+            Impl::postToSession(guard, this, [gen, f = Impl::ltFilter(v4, v6)](BtSession* self) mutable {
+                // a newer list came, or none runs: start() builds it from the ranges
+                if (gen == self->d->ipFilterGen && self->d->ses)
+                    self->d->ses->set_ip_filter(std::move(f));
             });
         });
-    } else {
-        // not running: start() must not go without it
-        d->ipFilter = build(v4, v6);
-        if (d->ses)
-            d->ses->set_ip_filter(d->ipFilter);
+    } else if (d->ses) {
+        d->ses->set_ip_filter(Impl::ltFilter(v4, v6));
     }
     logTorrentDebug([&]() -> QString { return QStringLiteral("BitTorrent: IP filter of %1 range(s)").arg(v4.size() + v6.size()); });
 }
@@ -2429,6 +2437,17 @@ void BtSession::setUploadBlockList(const std::vector<BtIpRange4>& v4, const std:
         d->uploadGuard->setList(BtAddressSet(v4, v6));
     }
     logTorrentDebug([&]() -> QString { return QStringLiteral("BitTorrent: upload IP filter of %1 range(s)").arg(v4.size() + v6.size()); });
+}
+
+std::size_t BtSession::ipFilterBytes() const
+{
+    constexpr std::size_t kSetNode = 4 * sizeof(void*);
+    const std::size_t v4 = d->ipFilter4.size();
+    const std::size_t v6 = d->ipFilter6.size();
+    std::size_t n = v4 * sizeof(BtIpRange4) + v6 * sizeof(BtIpRange6);
+    if (d->ses)
+        n += v4 * 2 * (kSetNode + 16) + v6 * 2 * (kSetNode + 32);
+    return n;
 }
 
 quint64 BtSession::blockedPeers() const
@@ -3901,9 +3920,8 @@ void BtSession::drainAlerts()
                 d->finishDownload.insert(id);
                 if (BtCounters* c = Impl::counters())
                     ++c->torrentsCompleted;
+                logInfo(QStringLiteral("BitTorrent: finished downloading %1").arg(it->second.name));
             }
-            if (download)
-                logInfo(QStringLiteral("BitTorrent: %1").arg(message(tf)));
             d->saveResume(tf->handle);
             // the last blocks may still be in the disk cache: announced once on disk
             if (download) {

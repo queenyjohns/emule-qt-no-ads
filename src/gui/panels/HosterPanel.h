@@ -23,6 +23,7 @@
 #include <QWidget>
 
 #include "utils/SortHold.h"
+#include "utils/StringPool.h"
 
 class QAction;
 class QCheckBox;
@@ -40,6 +41,7 @@ class QTreeWidgetItem;
 
 namespace eMule {
 
+class ActionSidebar;
 class HosterHostsDelegate;
 class HosterPuzzleDialog;
 class IpcClient;
@@ -55,6 +57,54 @@ class StatusFilterBar;
 namespace Ipc {
 class IpcMessage;
 }
+
+/// One download as the panel keeps it, read once from its IPC map: a QCborMap per row cost
+/// 3.4 KB, its key names in each, and searched them linearly per value.
+struct HosterItem {
+    qint64 id = 0;           ///< 0: none
+    qint64 packageId = 0;
+    qint64 size = 0;
+    qint64 done = 0;
+    qint64 speed = 0;
+    qint64 waitUntil = 0;
+    int state = 0;           ///< Ed3kHosterJoin::State
+    int reason = 0;          ///< Ed3kHosterJoin::Reason
+    int mirrorNo = 0;
+    int mirrors = 0;
+    int priority = 0;
+    int category = 0;
+    int packagePriority = 0;
+    int find = 0;
+    int packageFind = 0;
+    int movePermille = -1;   ///< -1: not moving
+    int servedState = 0;
+    bool archivePart = false;
+    bool verified = false;
+    bool muxed = false;
+    bool viaProxy = false;
+    bool unverified = false;
+    bool hadProxy = false;
+    bool served = false;
+    bool proxyCache = false;
+    QString url;
+    QString name;
+    QString host;
+    QString package;
+    QString archiveSet;
+    QString reasonArg;
+    QString missing;
+    QString servedError;
+    QString node;
+    QString nodeName;
+    QString fileDir;         ///< with its '/'
+    QString fileBase;
+
+    [[nodiscard]] QString file() const { return fileDir + fileBase; }
+
+    /// @p pool: one buffer for what many rows repeat (host, package, folder).
+    [[nodiscard]] static HosterItem fromCbor(const QCborMap& m, StringPool& pool);
+    bool operator==(const HosterItem&) const = default;
+};
 
 class HosterPanel : public QWidget {
     Q_OBJECT
@@ -154,11 +204,13 @@ private:
     void pollSources();
     /// The ed3k sources of @p sources ({id: [row]}) as child rows of their items.
     void applySources(const QCborMap& sources);
-    void upsert(const QCborMap& item);
+    void upsert(const HosterItem& item);
+    /// Item @p id; one of id 0 when there is none. Only till m_items changes.
+    [[nodiscard]] const HosterItem& itemOf(qint64 id) const;
     void removeRow(qint64 id);
     /// Item @p id and its row go; its packages are summed with the next updateBulkPackages().
     void dropRow(qint64 id);
-    void fillRow(QTreeWidgetItem* row, const QCborMap& item);
+    void fillRow(QTreeWidgetItem* row, const HosterItem& item);
     /// The row of package @p id, made with @p name when missing: under @p parent (null: top level),
     /// @p proxy: read-only, with the hoster icon.
     QTreeWidgetItem* packageRow(qint64 id, const QString& name, bool proxy = false, QTreeWidgetItem* parent = nullptr);
@@ -168,6 +220,22 @@ private:
     void updateBulkPackages();
     /// Number column (order added) again, when rows came, went or moved
     void renumber();
+    /// What the selected items @p ids allow, for the context menu and the sidebar.
+    struct RowActions {
+        bool served = false;   ///< a row fetched for an ed3k node: read only
+        bool pause = false;
+        bool resume = false;
+        bool retry = false;
+        qint64 previewId = 0;    ///< the item Preview plays, 0: none
+        QString folderDir;       ///< the folder Open folder shows, empty: none
+        QString folderNeeds;     ///< ... and the path that must be there
+    };
+    [[nodiscard]] RowActions rowActions(const QList<qint64>& ids) const;
+    void createSidebar();
+    /// The sidebar's buttons follow the selection and its states.
+    void updateActions();
+    /// Asks, then takes the selection off the list.
+    void removeSelected();
     void showContextMenu(const QPoint& pos);
     void act(const QString& op);
     void sendOp(const QList<qint64>& ids, const QString& op);   ///< act() on these items
@@ -232,7 +300,7 @@ private:
     static void syncPackageVisibility(QTreeWidgetItem* row);
     void updateFilterCounts();
     /// Whether the tab of @p category shows @p item, its view filter included.
-    [[nodiscard]] bool inCategory(const QCborMap& item, int category) const;
+    [[nodiscard]] bool inCategory(const HosterItem& item, int category) const;
     [[nodiscard]] int rowsInCategory(int category) const;
     void populateCategoryMenu(QMenu* menu, int category);
     /// The Category column of @p row; a package's when its items share one.
@@ -271,6 +339,15 @@ private:
     QTimer* m_summaryTimer = nullptr;   ///< after live pushes: packages, counts, proxy line, once per loop turn
     SortHold m_sortHold;   ///< rows added: one sort per loop turn, not per row
     QAction* m_addAction = nullptr;
+    ActionSidebar* m_sidebar = nullptr;   ///< of the Downloads tab
+    QAction* m_sidePause = nullptr;
+    QAction* m_sideResume = nullptr;
+    QAction* m_sideRetry = nullptr;
+    QAction* m_sideRemove = nullptr;
+    QAction* m_sideFolder = nullptr;
+    QAction* m_sidePreview = nullptr;
+    QAction* m_sideCopy = nullptr;
+    QAction* m_sideCategory = nullptr;
     QList<QPointer<HosterPuzzleDialog>> m_puzzleDialogs;   ///< open ones, for "Skip hoster"
     bool m_enabled = false;
     bool m_loadingItems = false;   ///< the core still reads unfinished items from its temp dirs
@@ -278,7 +355,8 @@ private:
     QSet<qint64> m_loadingPackages;   ///< ... else these packages only
     QMap<qint64, QTreeWidgetItem*> m_rows;
     QMap<qint64, QTreeWidgetItem*> m_packages;   ///< package id -> its row
-    QMap<qint64, QCborMap> m_items;
+    QMap<qint64, HosterItem> m_items;
+    StringPool m_texts;   ///< of m_items
     QMap<QString, QPointer<QInputDialog>> m_passwordAsks;   ///< open password dialogs by group
     QMap<QString, QPointer<QDialog>> m_codeAsks;   ///< open confirmation code windows by host|user
     QSet<qint64> m_cnlTokens;   ///< Click'n'Load posts of this GUI the core reads
@@ -298,7 +376,7 @@ private:
     QString m_proxyNote;      ///< why a proxy action was refused
     int m_proxyBuy = 1;                  ///< the core's ed3kHosterProxyBuy
     QCheckBox* m_showCache = nullptr;    ///< "Show proxy downloads", ext controls only
-    QMap<qint64, QCborMap> m_servedItems;   ///< links fetched for nodes, also while not shown
+    QMap<qint64, HosterItem> m_servedItems;   ///< links fetched for nodes, also while not shown
     QCborArray m_cacheRows;              ///< last GetProxyCache / PushProxyCache rows
     QHash<QString, qint64> m_cacheIds;   ///< "link-size" → its item id
     QHash<qint64, std::pair<qint64, qint64>> m_cacheAt;   ///< item id → (held, ms): speed

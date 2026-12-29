@@ -70,6 +70,8 @@ Downloads from links at file hosters, verified under ed3k roots. Spec:
   no `.hash`).
 - Complete and removed items: the .met goes. `Config/ed3k/hoster/items.json` keeps only complete
   items; unfinished rows of older versions are not taken over.
+  Written when a complete item changed, came or went. A recheck that only moves a link's `checkedAt`
+  waits up to 10 min and shares one write.
 
 ## Mirrors
 
@@ -103,7 +105,12 @@ In memory only. A login that failed to check counts as an account (1), one found
 **Premium ran out** (`Ed3kHosterCatalog::noteAccount`, as JDownloader's `checkAccountUpOrDowngrade` and
 `BannerRotation.notify`): a check that finds a login free or expired after one that found it premium
 logs a warning to the status bar, always, and stores `expiredAt` in `sites.json` until the login is
-premium again. A refused login or a check without an answer says nothing. A login past its date is
+premium again. A refused login or a check without an answer says nothing. K2SApi (k2s.cc,
+tezfiles.com, fboom.me) called premium logins free when their stored token was refused: it logs in anew,
+then reads the refusal as the account's data. The sidecar's `AccountInfos.fetch` asks once more with the
+new token; refused again = no answer. With no traffic left K2SApi throws: the sidecar tells the account
+from the reply (premium, 0 B left). Any other `AccountUnavailableException` = `unavailable`, no answer,
+not a refused login. A login past its date is
 checked also without active downloads. The GUI gets `expiredAt` with the check's push and the status
 (so also when it connects later) and asks *Renew your X premium account* (Yes opens
 `HosterPanel::renewUrl`, the hoster's root for now, affiliate links go there), at most once in 30 days
@@ -403,7 +410,8 @@ and no file). Running crawls are not saved; a check running at exit loads as unk
   `linkGrabber`, `grabAll`, `deepCrawl`; a change of the three switches pushes the status.
 - GUI: `LinkGrabberPanel` (tab of `HosterPanel`): package rows *name (n)* with size, hosters and
   online/offline counts, link rows with check box, size, hoster, status dot, URL; *Download folder* column (hidden by default). Enter = start
-  selection, Del, F2 = rename, Ctrl+C/V; *Start All*, *Clear*.
+  selection, Del, F2 = rename, Ctrl+C/V; *Start All*, *Clear* in the sidebar
+  (`ActionSidebar`; every Hoster tab has one, as Transfers, Torrents and Usenet).
 
 Deep crawl (*Add Links › Deep crawl*): the sidecar's `expand` with `deep: true` runs
 `LinkCrawler.crawl(url, null, true)`: a page no plugin takes is loaded and every link on it is
@@ -634,6 +642,7 @@ A stream that breaks goes on from where it stood instead of starting over:
 | `accountCheckHours` | — (YAML only) | 3 | 0-8760: logins of hosters with active downloads (and multi-hosters taking them) checked again for traffic left; 0 = only on start and when changed |
 | `maxItems` | — (YAML only) | 50000 | 1000-1000000: hoster items at most (one per link, finished ones too); links past it are refused with an error line in the Hoster log, `.met` files past it are not loaded |
 | `maxSharedLinkFiles` | — (YAML only) | 20000 | 1000-1000000: finished files whose links are handed out (`linkShare`) at most, further ones wait for room; read when the ed3k node starts |
+| `writeBacklogMB` | — (YAML only) | 64 | 0-4096 MiB: downloaded data waiting in memory for one drive, all hoster downloads to it together; past it only the copy from the resolver's file into the part file waits until the drive caught up, those to other drives go on; the hoster's connection stays open and is never restarted for it (no traffic billed twice). 32 MiB per file at most either way; 0 = only that one |
 | `hashSaveDelay` | — (YAML only) | 60 | 0-86400 s: a rootless download's hash state is saved to `<part>.hash` once its bytes are this old (a power loss can drop bytes written just now), at a normal stop at once; a restart goes on from it instead of hashing the part file again; 0 = never saved |
 | `autoUpdate` | `ed3kHosterAutoUpdate` | on | fetch newer resolver plugins (see "Plugin updates"); Options › ed3k › Hoster, Java runtime group |
 | `autoUpdateHours` | — (YAML only) | 24 | 1-8760: manifest check interval |

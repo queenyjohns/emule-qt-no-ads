@@ -142,6 +142,7 @@ private slots:
     void incomingTree_isWalkedOffTheCoreThread();
     void moveProbe_runsOffTheCoreThread();
     void singleSharedFiles_areStatedOffTheCoreThread();
+    void filesOfAFolder_holdItsPathOnce();
     void rescanTrees_coversTheFoldersBelow();
     void watching_picksUpACopiedInFileWithoutAReload();
     void hashFinished_duplicateContentKeepsTheSharedFile();
@@ -555,7 +556,7 @@ void tst_SharedFileList::pathRules_matchOtherSpellingsByKey()
     // an exclusion is found under any spelling too, among many others
     for (int i = 0; i < 5000; ++i)
         shared.m_singleExcludedFiles.insert(
-            SharedFileList::pathKey(shareDir + QStringLiteral("/x%1.bin").arg(i)), QString());
+            PathId::of(SharedFileList::pathKey(shareDir + QStringLiteral("/x%1.bin").arg(i))), QString());
     QVERIFY(shared.excludeFile(detour + QStringLiteral("/ONE.BIN")));
     QVERIFY(!shared.shouldBeShared(shareDir, path, false));
     QCOMPARE(shared.m_singleExcludedFiles.size(), 5001);
@@ -841,7 +842,7 @@ void tst_SharedFileList::purgeUnseenEntries_dropsLongMissing()
     const time_t now = std::time(nullptr);
     const QString store = tmp.filePath(QStringLiteral("sharedfiles_missing.dat"));
     shared.purgeUnseenEntries(now - DAY2S(365),
-                              {{SharedFileList::pathKey(oldSingle), now - DAY2S(400)}});
+                              {{PathId::of(SharedFileList::pathKey(oldSingle)), now - DAY2S(400)}});
     QTRY_VERIFY(!shared.diskJobsPending());
     QVERIFY(!shared.shouldBeShared(outside, oldSingle, false));
     QVERIFY(shared.shouldBeShared(outside, newSingle, false));
@@ -3009,6 +3010,33 @@ void tst_SharedFileList::singleSharedFiles_areStatedOffTheCoreThread()
     QVERIFY2(timer.elapsed() < 1000, "rescan waited for the stat");
     QVERIFY(sharedAt(shared, single));   // last stat said it is there
     QTRY_VERIFY_WITH_TIMEOUT(sharedAt(shared, single) == nullptr, 10000);
+}
+
+// one string per folder, not one per file (50,000 files in 107 folders)
+void tst_SharedFileList::filesOfAFolder_holdItsPathOnce()
+{
+    ShareEnv env;
+    const QString outside = env.tmp.filePath(QStringLiteral("elsewhere"));
+    const QStringList singles{writeFile(outside, QStringLiteral("a.bin"), QByteArray(600, 'a')),
+                              writeFile(outside, QStringLiteral("b.bin"), QByteArray(601, 'b'))};
+    KnownFileList knownFiles;
+    const auto check = [&](SharedFileList& shared) {
+        QTRY_COMPARE_WITH_TIMEOUT(shared.getCount(), 2, 10000);
+        KnownFile* a = sharedAt(shared, singles[0]);
+        KnownFile* b = sharedAt(shared, singles[1]);
+        QVERIFY(a && b);
+        QCOMPARE(a->path(), QFileInfo(singles[0]).absolutePath());
+        QCOMPARE(a->path().constData(), b->path().constData());
+    };
+    {
+        SharedFileList shared(&knownFiles);   // hashed
+        QCOMPARE(shared.addSingleSharedFiles(singles), QStringList{});
+        check(shared);
+        QTRY_VERIFY(!shared.diskJobsPending());
+    }
+    SharedFileList shared(&knownFiles);   // known, from sharedfiles.dat
+    shared.reload();
+    check(shared);
 }
 
 // #84: a torrent folder released by BtShareGuard: the folders below come from the

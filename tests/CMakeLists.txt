@@ -382,6 +382,7 @@ emule_add_test(tst_ChatCaptcha   FOLDER "Friends")
 emule_add_test(tst_FriendChatIpc FOLDER "Friends"
     SOURCES tst_FriendChatIpc.cpp
             "${CMAKE_SOURCE_DIR}/src/gui/panels/MessagesPanel.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/controls/ChatFindBar.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/panels/ChatNetwork.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/controls/FriendListModel.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/app/IpcClient.cpp"
@@ -1276,6 +1277,7 @@ if(EMULE_BITTORRENT)
     # The Torrents tab's row model and piece-map colours, off hand-built CBOR rows.
     emule_add_test(tst_TorrentListModel FOLDER "Gui"
         SOURCES tst_TorrentListModel.cpp
+                "${CMAKE_SOURCE_DIR}/src/gui/app/SkinColors.cpp"
                 "${CMAKE_SOURCE_DIR}/src/gui/controls/TorrentListModel.cpp"
                 "${CMAKE_SOURCE_DIR}/src/gui/controls/TorrentProgressDelegate.cpp"
                 "${CMAKE_SOURCE_DIR}/src/gui/controls/BarShader.cpp"
@@ -1295,6 +1297,7 @@ if(EMULE_BITTORRENT)
                 "${CMAKE_SOURCE_DIR}/src/gui/controls/TorrentListModel.cpp"
                 "${CMAKE_SOURCE_DIR}/src/gui/utils/FileTypeIcons.cpp"
                 "${CMAKE_SOURCE_DIR}/src/gui/controls/TorrentListsPane.cpp"
+                "${CMAKE_SOURCE_DIR}/src/gui/controls/TorrentFilesView.cpp"
                 "${CMAKE_SOURCE_DIR}/src/gui/utils/ClientIcons.cpp"
                 "${CMAKE_SOURCE_DIR}/src/gui/controls/TorrentFileTree.cpp"
                 "${CMAKE_SOURCE_DIR}/src/gui/controls/TorrentPieceGrid.cpp"
@@ -1475,6 +1478,20 @@ target_include_directories(tst_UiState PRIVATE
 target_link_libraries(tst_UiState PRIVATE
     eMule::Core Qt6::Widgets)
 
+# Smiley pop-up: recently used row, emoji groups, spaces around classic codes
+emule_add_test(tst_SmileyPicker FOLDER "Gui"
+    SOURCES tst_SmileyPicker.cpp
+            "${CMAKE_SOURCE_DIR}/src/gui/controls/SmileyPicker.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/utils/Smileys.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/app/SkinIcons.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/app/UiState.cpp")
+target_include_directories(tst_SmileyPicker PRIVATE
+    "${CMAKE_SOURCE_DIR}/src/gui"
+    "${CMAKE_SOURCE_DIR}/src/core"
+    "${CMAKE_CURRENT_SOURCE_DIR}/stubs")
+target_link_libraries(tst_SmileyPicker PRIVATE
+    eMule::Core Qt6::Widgets)
+
 # First start wizard: line type presets and the limits derived from them.
 emule_add_test(tst_ConnectionPresets FOLDER "Gui"
     SOURCES tst_ConnectionPresets.cpp)
@@ -1596,6 +1613,7 @@ if(EMULE_HOSTER_JD)
                 "${CMAKE_SOURCE_DIR}/src/gui/panels/Ed3kProxyCacheView.cpp"
                 "${CMAKE_SOURCE_DIR}/src/gui/panels/LinkGrabberPanel.cpp"
                 "${CMAKE_SOURCE_DIR}/src/gui/panels/HosterUploadsPanel.cpp"
+                "${CMAKE_SOURCE_DIR}/src/gui/controls/ActionSidebar.cpp"
                 "${CMAKE_SOURCE_DIR}/src/gui/controls/StatusFilterBar.cpp"
                 "${CMAKE_SOURCE_DIR}/src/gui/controls/CategoryTabBar.cpp"
                 "${CMAKE_SOURCE_DIR}/src/gui/dialogs/HosterPuzzleDialog.cpp"
@@ -1868,6 +1886,7 @@ target_link_libraries(tst_DownloadStatusText PRIVATE Qt6::Widgets)
 # eD2K bar's gaps, pending, sources per piece; painted by the eD2K bar painter.
 emule_add_test(tst_Ed3kDownloadRows FOLDER "Gui"
     SOURCES tst_Ed3kDownloadRows.cpp
+            "${CMAKE_SOURCE_DIR}/src/gui/app/SkinColors.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/controls/Ed3kDownloadRows.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/utils/Appearance.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/controls/DownloadListModel.cpp"
@@ -2218,6 +2237,7 @@ target_include_directories(tst_IndexerBlend PRIVATE "${CMAKE_SOURCE_DIR}/src/dae
 emule_add_test(tst_IrcTabActivity FOLDER "Gui"
     SOURCES tst_IrcTabActivity.cpp
             "${CMAKE_SOURCE_DIR}/src/gui/panels/IrcPanel.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/controls/ChatFindBar.cpp"
             "${CMAKE_SOURCE_DIR}/src/gui/utils/Appearance.cpp"
             "${CMAKE_SOURCE_DIR}/resources/emuleqt.qrc")
 target_include_directories(tst_IrcTabActivity PRIVATE "${CMAKE_SOURCE_DIR}/src/gui")
@@ -2247,6 +2267,18 @@ target_include_directories(tst_LogTextView PRIVATE
     "${CMAKE_SOURCE_DIR}/src/gui"
     "${CMAKE_CURRENT_SOURCE_DIR}/stubs")
 target_link_libraries(tst_LogTextView PRIVATE Qt6::Widgets)
+
+# Find bar of the chat panes (Ctrl+F), over the real log pane
+emule_add_test(tst_ChatFindBar FOLDER "Gui"
+    SOURCES tst_ChatFindBar.cpp
+            "${CMAKE_SOURCE_DIR}/src/gui/controls/ChatFindBar.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/controls/ChatFindBar.h"
+            "${CMAKE_SOURCE_DIR}/src/gui/controls/LogTextView.cpp"
+            "${CMAKE_SOURCE_DIR}/src/gui/controls/LogTextView.h")
+target_include_directories(tst_ChatFindBar PRIVATE
+    "${CMAKE_SOURCE_DIR}/src/gui"
+    "${CMAKE_CURRENT_SOURCE_DIR}/stubs")
+target_link_libraries(tst_ChatFindBar PRIVATE Qt6::Widgets)
 
 # Click'n'Load 2 on port 9666 of the GUI (hoster.md): real loopback sockets on a free
 # port, a handler in place of the Hoster tab.

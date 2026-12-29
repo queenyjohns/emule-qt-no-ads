@@ -8,6 +8,7 @@
 #include "controls/AbstractListView.h"
 #include "controls/PartBarPainter.h"
 #include "controls/SortableItems.h"
+#include "prefs/Preferences.h"
 #include "utils/ClientIcons.h"
 #include "utils/FileMissingNotice.h"
 #include "utils/MenuUtils.h"
@@ -62,7 +63,8 @@ public:
         const QRect bar = opt.rect.adjusted(2, 2, -2, -2);
         if (bar.width() > 0 && bar.height() > 0) {
             paintSimpleBar(*painter, bar, index.data(kPercentRole).toDouble(), false);
-            paintPercentText(*painter, bar, opt.font, index.data(Qt::DisplayRole).toString());
+            paintSimpleBarText(*painter, bar, opt.font, index.data(Qt::DisplayRole).toString(),
+                               index.data(kPercentRole).toDouble(), false);
         }
         painter->restore();
     }
@@ -227,10 +229,14 @@ void SharedHashingView::showRows(const QCborArray& rows, qint64 total)
     for (const auto& [path, nets] : seen.asKeyValueRange()) {
         QTreeWidgetItem* item = m_items.value(path);
         const QList<TransferNet> list = hashNets(nets);
-        if (!item || !setCell(item, ColNetworks, SortRole, transferNetsText(list)))
+        if (!item)
             continue;
-        item->setIcon(ColNetworks, transferNetsIcon(list));
-        item->setToolTip(ColNetworks, transferNetsText(list));
+        // names or icons: the option may have changed since
+        const bool shownAsSet = item->text(ColNetworks).isEmpty() != thePrefs.showNetworkNames();
+        if (!setCell(item, ColNetworks, SortRole, transferNetsText(list)) && shownAsSet)
+            continue;
+        for (const int role : {Qt::DecorationRole, Qt::DisplayRole, Qt::ToolTipRole})
+            item->setData(ColNetworks, role, transferNetsCell(list, role));
     }
     for (auto it = m_items.begin(); it != m_items.end();) {
         if (seen.contains(it.key())) {

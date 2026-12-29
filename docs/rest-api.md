@@ -30,8 +30,14 @@ WebServer: MCP endpoint at http://localhost:4711/mcp
   daemon itself (`webserver/swagger-ui-bundle.js`, `swagger-ui.css` in the program folder's
   bundled `config/`; a copy in the config directory's `webserver/` overrides it); nothing is
   loaded from the internet.
+- **<https://emule-qt.org/pub/api/>** — the same playground on the web site, with an editable core
+  address, and `openapi.json` beside it for tools. `scripts/publish-openapi.sh` uploads both
+  (`publish-release.sh` runs it). To use it on your core, switch on Options → Web Interface →
+  "Allow the API playground on emule-qt.org"; it puts `https://emule-qt.org` on `corsAllowedOrigins`
+  (`preferences.yml`, `webserver:`), which takes other origins too. Browsers may refuse calls from an HTTPS page to
+  a plain `http://` address on another machine; the core's own `/api/v1/docs` has no such limits.
 
-Neither needs a key: a browser cannot send a header for a page load, and they hold no secrets.
+The core's two routes need no key: a browser cannot send a header for a page load, and they hold no secrets.
 Every call does.
 
 ## Conventions
@@ -124,9 +130,18 @@ While no source of an eD2K/ed3k download has sent for 3 seconds, a range over mi
 answered at once with filler the player can pass (`previewSkipsGaps`, on by default), so it does not
 hang there; the bytes are not the file's. Off, or once a source sends, it waits as above.
 
+A browser (User-Agent with `Mozilla/`) never gets that filler: its player stops for good at the
+first broken frame. It gets the response headers at once and the bytes when they are there; a wait
+that runs out drops the connection instead of a 416, so the browser asks again and plays on later.
+
+`&player=<file name>` on a preview link opens a small player page around the stream when a browser
+navigates to it (web UI on, `Accept: text/html`); a media player given the same link gets the stream.
+The page loads the video again when a seek is stuck (Chrome takes no seek while it waits for missing
+bytes), and jumps ahead where a missing part broke the decoder.
+
 The web UI links the same routes with a page token (30 minutes idle, kept alive by the
 session): *Preview* in the Transfers and Shared Files right-click menus, in the Usenet menu,
-and on each row of a torrent's file table.
+and on each row of a torrent's file table. Video and audio open in the player page.
 
 ## Media info
 

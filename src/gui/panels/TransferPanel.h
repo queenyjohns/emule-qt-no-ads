@@ -36,7 +36,6 @@ class QSortFilterProxyModel;
 class QSplitter;
 class QTabBar;
 class QTimer;
-class QToolBar;
 class QTreeView;
 class QVBoxLayout;
 
@@ -56,6 +55,7 @@ class FilterEdit;
 class HighSpeedCreditsLabel;
 class SortValueProxy;
 class StatusFilterBar;
+class ActionSidebar;
 class TransferToolbar;
 
 /// Full Transfer tab page matching the MFC eMule Transfer window.
@@ -155,8 +155,7 @@ private:
     void setupUi();
     QWidget* createDownloadsSection();
     QWidget* createBottomPane();
-    QToolBar* createActionToolbar();
-    void setDownloadToolbarShown(bool shown);
+    ActionSidebar* createActionToolbar();
     /// The view every client list is: sorted proxy, not mounted. @p model's columns are bound by the caller.
     ListTreeView* createListView(QAbstractItemModel* model, SortValueProxy* proxy);
     void createForwardingView();
@@ -235,6 +234,8 @@ private:
     /// Several downloads in one sheet.
     void fetchAndShowFileDetails(const QStringList& hashes, FileDetailDialog::Tab tab);
     void fetchAndShowClientDetails(const QString& clientHash, DetailWalker walker = {});
+    /// A child row of a download (index of m_downloadModel): the client, or the diagnosis for a network or the lookup.
+    void showSourceDetails(const QModelIndex& srcIdx);
     void searchRelated(const QStringList& hashes, const QStringList& names);
     [[nodiscard]] QString saveDownloadSelection() const;
     [[nodiscard]] QStringList saveDownloadSelectionMulti() const;
@@ -372,7 +373,7 @@ private:
     QTreeView* m_downloadView = nullptr;
 
     // Left-side action toolbar (MFC CToolbarWnd)
-    QToolBar* m_actionToolbar = nullptr;
+    ActionSidebar* m_actionToolbar = nullptr;
 
     // Section header toolbars (MFC m_btnWnd1 / m_btnWnd2)
     TransferToolbar* m_toolbar1 = nullptr;

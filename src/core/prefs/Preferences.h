@@ -287,6 +287,7 @@ struct Ed3kHosterPrefs {
     int accountCheckHours = 3;     ///< YAML only: logins (traffic left) of hosters with active downloads checked again; 0: never
     int maxItems = 50000;          ///< YAML only: hoster items (one per link, finished ones too) at most; more links are refused
     int maxSharedLinkFiles = 20000; ///< YAML only: finished files whose hoster links are handed out at most; the rest wait for room. Next node start
+    int writeBacklogMB = 64;       ///< YAML only: MiB waiting for one drive, all hoster downloads to it together, before they wait; 0: only the limit per file
     QString sharedPluginDir;       ///< YAML only: resolver plugins, updates, Java once for several instances; empty: per instance
     bool autoUpdate = true;        ///< ed3kHosterAutoUpdate: fetch newer resolver.zip from the update manifest
     int autoUpdateHours = 24;      ///< YAML only: manifest check interval
@@ -867,6 +868,11 @@ public:
 
     [[nodiscard]] bool logRawSocketPackets() const;
     void setLogRawSocketPackets(bool val);
+
+    /// What holds the core's RAM, in the verbose log every 10 min (MemoryLog). Default off.
+    [[nodiscard]] bool logMemoryUsage() const;
+    [[nodiscard]] bool wantsMemoryLog() const { return verbose() && logMemoryUsage(); }
+    void setLogMemoryUsage(bool val);
 
     [[nodiscard]] bool logWebServer() const;
     void setLogWebServer(bool val);
@@ -2572,6 +2578,11 @@ public:
     [[nodiscard]] QStringList webServerCorsAllowedOrigins() const;
     void setWebServerCorsAllowedOrigins(const QStringList& val);
 
+    /// The website's API playground (emule-qt.org/pub/api/) may call the REST API: its
+    /// origin is on corsAllowedOrigins. Setting it leaves the other origins alone.
+    [[nodiscard]] bool webServerWebsitePlayground() const;
+    void setWebServerWebsitePlayground(bool val);
+
     [[nodiscard]] bool webServerUPnP() const;
     void setWebServerUPnP(bool val);
 
@@ -2903,6 +2914,12 @@ public:
     /// (unfinished part data, boundary dots), 2 simple linear bar (GUI enum DownloadBarMode).
     [[nodiscard]] int downloadBarMode() const;
     void setDownloadBarMode(int val);
+    /// Display > Obtained Parts of the upload lists as one plain bar with its percentage.
+    [[nodiscard]] bool simpleUploadBar() const;
+    void setSimpleUploadBar(bool val);
+    /// Display > Networks columns of all lists: names instead of icons.
+    [[nodiscard]] bool showNetworkNames() const;
+    void setShowNetworkNames(bool val);
     /// Display > date format (DateFormatMode): 0 OS locale, 1 language, 2 ISO. The GUI
     /// keeps its own copy in uistate.yml and sends it here for the web interface (#250).
     [[nodiscard]] int dateFormat() const;

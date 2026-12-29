@@ -3122,6 +3122,69 @@ private slots:
         QCOMPARE(r.join->item(id)->reason, Ed3kHosterJoin::Reason::None);
     }
 
+    /// items.json is written for a finished item that changed, not for others' progress; a check
+    /// that only moved a link's time waits for more of them
+    void itemsJson_onlyWhenARowChanged()
+    {
+        Rig r;
+        QVERIFY(r.start(true));
+        const QString u = QStringLiteral("https://fake.example/s/rows");
+        const quint32 id = r.completeOne(u);
+        QVERIFY(id);
+        QVERIFY(r.restart(stale));
+        QString path;
+        for (QDirIterator it(r.tmp.path(), {QStringLiteral("items.json")}, QDir::Files, QDirIterator::Subdirectories); it.hasNext();)
+            path = it.next();
+        QVERIFY(!path.isEmpty());
+        auto& writer = eMule::BackgroundFileWriter::instance();
+        const auto savedAt = [&path] {
+            return QJsonDocument::fromJson(bytesOf(path)).array().at(0).toObject().value(QStringLiteral("links"))
+                .toArray().at(0).toObject().value(QStringLiteral("checkedAt")).toInteger();
+        };
+        const qint64 before = savedAt();
+        QTRY_VERIFY_WITH_TIMEOUT(r.join->sharedLinks(id)[0].checkedAt > before, 20000);
+        // removed here: any write of it shows. An unfinished item saves meanwhile (5 s debounce)
+        writer.flush();
+        QVERIFY(QFile::remove(path));
+        r.resolver.goneUrls << QStringLiteral("https://fake.example/s/dead");
+        QCOMPARE(r.join->addLinks(QStringLiteral("https://fake.example/s/dead")).size(), 1);   // a user's action: written
+        writer.flush();
+        QVERIFY(QFile::remove(path));
+        QTest::qWait(6500);
+        writer.flush();
+        QVERIFY(!QFile::exists(path));
+        // a stop writes all, the check's time too
+        QVERIFY(r.restart());
+        QVERIFY(r.join->sharedLinks(id)[0].checkedAt > before);
+
+        // a finished item that changed is written by the debounced save
+        writer.flush();
+        QVERIFY(QFile::remove(path));
+        r.resolver.goneUrls << u;
+        QVERIFY(r.restart(stale));
+        QTRY_VERIFY_WITH_TIMEOUT(r.join->sharedLinks(id)[0].offline, 20000);
+        QTRY_VERIFY_WITH_TIMEOUT((writer.flush(), bytesOf(path).contains("\"offline\": true")), 10000);
+    }
+
+    /// the check time alone is written once its wait is over
+    void itemsJson_checkTimesWrittenLater()
+    {
+        Rig r;
+        QVERIFY(r.start(true));
+        const quint32 id = r.completeOne(QStringLiteral("https://fake.example/s/later"));
+        QVERIFY(id);
+        QVERIFY(r.restart(stale));
+        r.join->setChecksSaveMsForTests(1500);
+        QString path;
+        for (QDirIterator it(r.tmp.path(), {QStringLiteral("items.json")}, QDir::Files, QDirIterator::Subdirectories); it.hasNext();)
+            path = it.next();
+        const QByteArray before = bytesOf(path);
+        QTRY_VERIFY_WITH_TIMEOUT(QDateTime::currentMSecsSinceEpoch() - r.join->sharedLinks(id)[0].checkedAt < 60000, 20000);
+        const QByteArray at = QByteArray::number(r.join->sharedLinks(id)[0].checkedAt);
+        QVERIFY(!before.contains(at));
+        QTRY_VERIFY_WITH_TIMEOUT((eMule::BackgroundFileWriter::instance().flush(), bytesOf(path).contains(at)), 10000);
+    }
+
     /// what the user adds, retries or checks goes ahead at the resolver; a recheck does not
     void check_usersFirst()
     {
@@ -3842,6 +3905,58 @@ private slots:
         QCOMPARE(int(r.resolver.opened.size()), 2);
         for (const quint32 id : ids)
             QCOMPARE(r.state(id), Ed3kHosterJoin::State::Paused);
+    }
+
+    /// writeBacklogMB: what other downloads left waiting for a drive holds up the feeds to it,
+    /// not those to another drive
+    void writes_backlogPerDrive_data()
+    {
+        QTest::addColumn<bool>("sameDrive");
+        QTest::addColumn<int>("limit");
+        QTest::addColumn<bool>("waits");
+        QTest::newRow("same drive") << true << 1 << true;
+        QTest::newRow("another drive") << false << 1 << false;
+        QTest::newRow("same drive, no limit") << true << 0 << false;
+    }
+    void writes_backlogPerDrive()
+    {
+        QFETCH(bool, sameDrive);
+        QFETCH(int, limit);
+        QFETCH(bool, waits);
+        QSemaphore entered, gate;   // outlive the writer
+        Rig r;
+        r.prefs.writeBacklogMB = limit;
+        QVERIFY(r.start(true));
+        const QString stuck = r.tmp.filePath(QStringLiteral("stuck/other.part"));
+        BlockFileWriter& w = r.join->writerForTests();
+        w.setDriveResolver([stuck, sameDrive](const QString& path) {
+            return path == stuck && !sameDrive ? QStringLiteral("other") : QStringLiteral("main");
+        });
+        w.setBeforeWriteHook([&](const QString& path) {
+            if (path == stuck) {
+                entered.release();
+                gate.acquire();
+            }
+        });
+        const auto open = qScopeGuard([&gate] { gate.release(1000); });
+        w.write(stuck, 0, QByteArray(2 << 20, 's'), {});
+        QVERIFY(entered.tryAcquire(1, 5000));
+
+        const auto ids = r.join->addLinks(QStringLiteral("https://fake.example/backlog"));
+        QCOMPARE(ids.size(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(r.resolver.opens > 0, 20000);
+        if (waits) {
+            QTest::qWait(1500);
+            QCOMPARE(w.queuedBytes(), std::uint64_t(2 << 20));   // nothing of the download
+            QCOMPARE(r.join->item(ids[0])->done, std::uint64_t(0));
+        } else if (sameDrive) {
+            QTRY_VERIFY_WITH_TIMEOUT(w.queuedBytes() > std::uint64_t(2 << 20), 20000);
+        } else {
+            QTRY_COMPARE_WITH_TIMEOUT(r.state(ids[0]), Ed3kHosterJoin::State::Complete, 60000);
+            QCOMPARE(w.queuedBytes(), std::uint64_t(2 << 20));   // the other drive still stands
+        }
+        gate.release(1000);
+        QTRY_COMPARE_WITH_TIMEOUT(r.state(ids[0]), Ed3kHosterJoin::State::Complete, 60000);
     }
 
     /// maxPerHoster: off, a premium hoster first in the list takes every global slot (JD

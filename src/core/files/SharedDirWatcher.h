@@ -18,9 +18,12 @@
 ///
 /// No change is lost while a watch is set up: a root is compared with what it was
 /// before, once the OS watches it. Every platform reports what comes after that
-/// (inotify and Windows at once; macOS from a snapshot of its own).
+/// (inotify and Windows at once; macOS from an event number taken before).
 ///
-/// The OS calls run on a worker thread: on macOS QFileSystemWatcher::addPath()
+/// On Windows WinDirWatcher holds the watches: QFileSystemWatcher locked shared folders
+/// against renaming. On macOS MacDirWatcher does: it kept the name of every file in RAM.
+///
+/// The OS calls run on a worker thread: on macOS starting a watch
 /// waits for fseventsd, which took 19-38 s at startup and froze the core. A root
 /// counts as neither watched nor polled until the worker answers.
 
@@ -33,12 +36,16 @@
 #include <QTimer>
 
 #include <functional>
+#include <memory>
 #include <optional>
 
 class QFileSystemWatcher;
 class QThread;
 
 namespace eMule {
+
+class MacDirWatcher;
+class WinDirWatcher;
 
 /// One file of a polled directory, its stat taken on the worker.
 struct ListedFile {
@@ -47,12 +54,13 @@ struct ListedFile {
 };
 using DirListing = QList<ListedFile>;
 
-/// Owns the QFileSystemWatcher; lives on SharedDirWatcher's worker thread.
+/// Owns the OS watches; lives on SharedDirWatcher's worker thread.
 class SharedDirWatchWorker : public QObject {
     Q_OBJECT
 
 public:
     explicit SharedDirWatchWorker(QObject* parent = nullptr);
+    ~SharedDirWatchWorker() override;
 
     struct Request {
         QString dir;
@@ -90,9 +98,17 @@ private:
     /// Plain files, stat cached; used when no lister is set.
     [[nodiscard]] static DirListing listFiles(const QString& dir);
 
+    [[nodiscard]] bool isWatched(const QString& dir);
+    /// Returns those that failed
+    [[nodiscard]] QStringList addWatches(QStringList dirs);
     QFileSystemWatcher* watcher();   // created on first use, on the worker thread
 
-    QFileSystemWatcher* m_watcher = nullptr;
+    QFileSystemWatcher* m_watcher = nullptr;   // Windows: removable drives only; macOS: unused
+#ifdef Q_OS_WIN
+    std::unique_ptr<WinDirWatcher> m_winWatcher;
+#elif defined(Q_OS_MACOS)
+    std::unique_ptr<MacDirWatcher> m_macWatcher;
+#endif
 };
 
 class SharedDirWatcher : public QObject {

@@ -4,6 +4,7 @@
 
 #include "utils/ClientIcons.h"
 #include "app/SkinIcons.h"
+#include "prefs/Preferences.h"
 
 #include <QCoreApplication>
 #include <QGuiApplication>
@@ -328,15 +329,21 @@ QIcon sourceStateIcon(SourceStateIcon kind)
 
 BuddyRole buddyRoleOf(const QString& token)
 {
-    return token == QLatin1String("served") ? BuddyRole::Served
-         : token == QLatin1String("ours")   ? BuddyRole::Ours
-                                            : BuddyRole::None;
+    return token == QLatin1String("served")   ? BuddyRole::Served
+         : token == QLatin1String("served4")  ? BuddyRole::ServedV4
+         : token == QLatin1String("served6")  ? BuddyRole::ServedV6
+         : token == QLatin1String("served46") ? BuddyRole::ServedBoth
+         : token == QLatin1String("ours")     ? BuddyRole::Ours
+                                              : BuddyRole::None;
 }
 
 QIcon withBuddyIcon(const QIcon& base, BuddyRole role)
 {
     switch (role) {
-    case BuddyRole::Served: return iconPair(base, skinIcon(QStringLiteral(":/icons/BuddyServed.ico")));
+    case BuddyRole::Served:
+    case BuddyRole::ServedV4:
+    case BuddyRole::ServedV6:
+    case BuddyRole::ServedBoth: return iconPair(base, skinIcon(QStringLiteral(":/icons/BuddyServed.ico")));
     case BuddyRole::Ours:   return iconPair(base, skinIcon(QStringLiteral(":/icons/BuddyOurs.ico")));
     case BuddyRole::None:   break;
     }
@@ -347,8 +354,14 @@ QString buddyText(BuddyRole role, bool ed3k)
 {
     switch (role) {
     case BuddyRole::Served:
-        return ed3k ? QCoreApplication::translate("ClientIcons", "We are a relay (buddy) for this firewalled node")
+        return ed3k ? QCoreApplication::translate("ClientIcons", "We are a relay (buddy) for this node")
                     : QCoreApplication::translate("ClientIcons", "We are the buddy of this firewalled client");
+    case BuddyRole::ServedV4:
+    case BuddyRole::ServedV6:
+        return QCoreApplication::translate("ClientIcons", "We are a relay (buddy) for this node over %1")
+            .arg(role == BuddyRole::ServedV4 ? QStringLiteral("IPv4") : QStringLiteral("IPv6"));
+    case BuddyRole::ServedBoth:
+        return QCoreApplication::translate("ClientIcons", "We are a relay (buddy) for this node over IPv4 and IPv6");
     case BuddyRole::Ours:
         return ed3k ? QCoreApplication::translate("ClientIcons", "Our relay (buddy): other nodes reach us through it")
                     : QCoreApplication::translate("ClientIcons", "Our buddy: other clients reach us through it");
@@ -511,6 +524,23 @@ QString transferNetsText(const QList<TransferNet>& nets)
     return names.join(QStringLiteral(", "));
 }
 
+QVariant transferNetsCell(const QList<TransferNet>& nets, int role, const QString& names)
+{
+    switch (role) {
+    case Qt::DecorationRole:
+        return thePrefs.showNetworkNames() ? QVariant() : QVariant(transferNetsIcon(nets));
+    case Qt::DisplayRole:
+        if (!thePrefs.showNetworkNames())
+            return {};
+        [[fallthrough]];
+    case Qt::ToolTipRole:
+    case Qt::UserRole:
+        return names.isEmpty() ? transferNetsText(nets) : names;
+    default:
+        return {};
+    }
+}
+
 std::optional<CandidateNet> candidateNetOf(const QString& token)
 {
     if (token == QLatin1String("ed2k"))
@@ -558,7 +588,8 @@ QList<TransferCandidate> TransferCandidate::listOf(const QCborArray& list)
         if (!net)
             continue;
         out.append(TransferCandidate{*net, m.value(QStringLiteral("proven")).toBool(), m.value(QStringLiteral("name")).toString(),
-                                     m.value(QStringLiteral("bytes")).toInteger()});
+                                     m.value(QStringLiteral("bytes")).toInteger(),
+                                     m.value(QStringLiteral("rate")).toInteger() > 0});
     }
     return out;
 }
