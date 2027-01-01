@@ -122,6 +122,7 @@ QString trackerCountry(const QString& url)
 #endif
 I2pRouter* s_router = nullptr;
 bool s_connected = true;   // setConnected()
+bool s_ownDisconnect = false;   // off by the Torrents window's button
 
 IpcMessage unavailable(const IpcMessage& msg)
 {
@@ -351,6 +352,7 @@ QCborMap addResultToCbor(const bt::BtAddResult& r)
 struct AddPlace {
     int category = 0;
     QString savePath;
+    bool ownRoot = true;   ///< no folder picked by the user: never in another torrent's folder
 };
 
 AddPlace placeOf(int category, const QString& name, const QString& savePath)
@@ -361,10 +363,17 @@ AddPlace placeOf(int category, const QString& name, const QString& savePath)
     if (out.category == 0 && !name.isEmpty())
         out.category = matchAutoCategory(thePrefs.categories(), name);
     out.savePath = savePath;
+    out.ownRoot = savePath.isEmpty();
     if (out.savePath.isEmpty() && out.category > 0) {
         // a folder of its own only; none or gone = the BitTorrent download dir
-        if (const QString dir = thePrefs.category(out.category).incomingPath; !dir.isEmpty() && QDir(dir).exists())
-            out.savePath = dir;
+        if (const QString dir = thePrefs.category(out.category).incomingPath; !dir.isEmpty()) {
+            if (QDir(dir).exists())
+                out.savePath = dir;
+            else
+                thePrefs.logCategoryFallback(out.category, thePrefs.btDownloadDir().isEmpty() ? thePrefs.incomingDir()
+                                                                                            : thePrefs.btDownloadDir(),
+                                             name);
+        }
     }
     return out;
 }
@@ -781,7 +790,7 @@ QString moveTo([[maybe_unused]] const QString& id, [[maybe_unused]] const QStrin
     const QString target = QDir::cleanPath(QDir::fromNativeSeparators(dir));
     if (target.isEmpty() || QDir::isRelativePath(target))
         return QStringLiteral("not an absolute folder");
-    return s_session->moveStorage(id, target) ? QString() : QStringLiteral("no such torrent or folder");
+    return s_session->moveStorage(id, target) ? QString() : QStringLiteral("no such torrent or folder, or its files are being renamed");
 #else
     return QStringLiteral("BitTorrent is off");
 #endif
@@ -908,9 +917,15 @@ QCborArray listenSockets()
     return out;
 }
 
-bool setConnected(bool on)
+bool setConnected(bool on, bool own)
 {
+    s_ownDisconnect = !on && (own || s_ownDisconnect);
     return std::exchange(s_connected, on) != on;
+}
+
+bool resumeConnected()
+{
+    return !s_ownDisconnect && setConnected(true);
 }
 
 bool isBtRequest(IpcMsgType type)
@@ -1146,7 +1161,7 @@ QCborMap addTorrentData(const QByteArray& data, bool paused, const QList<int>& w
 #ifdef EMULE_HAVE_BITTORRENT
     if (s_session && s_session->isRunning()) {
         const AddPlace place = placeOf(category, torrentNameOf(data), {});
-        return filed(s_session->addTorrentFile(data, place.savePath, paused, std::nullopt, std::nullopt, wantedFiles),
+        return filed(s_session->addTorrentFile(data, place.savePath, paused, std::nullopt, std::nullopt, wantedFiles, place.ownRoot),
                      place.category);
     }
 #else
@@ -1164,7 +1179,7 @@ QCborMap addMagnetUri(const QString& uri, bool paused, int category)
 #ifdef EMULE_HAVE_BITTORRENT
     if (s_session && s_session->isRunning()) {
         const AddPlace place = placeOf(category, magnetNameOf(uri), {});
-        return filed(s_session->addMagnet(uri, place.savePath, paused), place.category);
+        return filed(s_session->addMagnet(uri, place.savePath, paused, std::nullopt, std::nullopt, place.ownRoot), place.category);
     }
 #else
     Q_UNUSED(uri)
@@ -1388,14 +1403,14 @@ void dispatchRequest(const IpcMessage& msg, const std::function<void(const IpcMe
         const QByteArray data = msg.field(0).toByteArray();
         const AddPlace place = placeOf(categoryOf(msg), torrentNameOf(data), msg.fieldString(1));
         const auto added = s_session->addTorrentFile(data, place.savePath, msg.fieldBool(2), i2pOnlyOf(msg),
-                                                     stopAfterMetadataOf(msg), wantedFilesOf(msg));
+                                                     stopAfterMetadataOf(msg), wantedFilesOf(msg), place.ownRoot);
         reply(IpcMessage::makeResult(seq, true, filed(added, place.category)));
         break;
     }
     case IpcMsgType::AddMagnet: {
         const AddPlace place = placeOf(categoryOf(msg), magnetNameOf(id), msg.fieldString(1));
         const auto added = s_session->addMagnet(id, place.savePath, msg.fieldBool(2), i2pOnlyOf(msg),
-                                                stopAfterMetadataOf(msg));
+                                                stopAfterMetadataOf(msg), place.ownRoot);
         reply(IpcMessage::makeResult(seq, true, filed(added, place.category)));
         break;
     }
@@ -1431,6 +1446,11 @@ void dispatchRequest(const IpcMessage& msg, const std::function<void(const IpcMe
                                                              {QStringLiteral("partial"), r->partial},
                                                              {QStringLiteral("copied"), r->copied},
                                                              {QStringLiteral("failed"), r->failed}}));
+        });
+        break;
+    case IpcMsgType::RenameTorrent:
+        s_session->renameRoot(id, msg.fieldString(1).trimmed(), [seq, reply](const QString& error) {
+            reply(error.isEmpty() ? IpcMessage::makeResult(seq, true, true) : IpcMessage::makeError(seq, 409, error));
         });
         break;
     case IpcMsgType::GetTorrentFilePreview: {

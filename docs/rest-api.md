@@ -83,7 +83,8 @@ per type. Statistics, log lines and chat are not pushed; poll `/stats` and `/log
 
 ## Media player links
 
-The stream routes answer HTTP ranges, so a media player can seek in them. They take a stream
+The stream routes answer HTTP ranges, so a media player can seek in them: `bytes=a-b`, `bytes=a-`
+and the last n bytes as `bytes=-n`; several ranges in one request get a 416. They take a stream
 token in `?token=`, not the API key, because a player cannot send a header. A REST client gets
 the link with its key:
 
@@ -258,7 +259,9 @@ folder copied into a new `eMuleQt-config-<date>` below it (`folder`, `files`, `b
 `422` when the folder is missing, not writable or inside the config folder or any shared,
 incoming, category or temp folder. The copy holds keys and passwords: it is made readable by its
 owner only, and the call is no MCP tool. Where that is not possible (FAT, exFAT) also `422`, unless
-`allowReadable` is `true`: then anybody with the drive can read them.
+`allowReadable` is `true`: then anybody with the drive can read them. Downloads are never in it, also
+where the incoming or temp folder sits inside the config folder. Restoring is GUI only (Tools › Restore
+Config).
 
 Added for the web pages, open to any API client:
 

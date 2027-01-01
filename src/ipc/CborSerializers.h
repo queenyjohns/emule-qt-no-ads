@@ -404,6 +404,12 @@ inline void insertDownloadSeed(QCborMap& m, const SearchFile& f)
     m.insert(QStringLiteral("length"),  static_cast<qint64>(f.getIntTagValue(FT_MEDIA_LENGTH)));
     m.insert(QStringLiteral("bitrate"), static_cast<qint64>(f.getIntTagValue(FT_MEDIA_BITRATE)));
     m.insert(QStringLiteral("codec"),   f.getStrTagValue(FT_MEDIA_CODEC));
+    if (!f.audioLanguages().isEmpty())
+        m.insert(QStringLiteral("audioLanguages"), QCborArray::fromStringList(f.audioLanguages()));
+    if (!f.subtitleLanguages().isEmpty())
+        m.insert(QStringLiteral("subtitleLanguages"), QCborArray::fromStringList(f.subtitleLanguages()));
+    if (const QStringList quality = f.videoQuality(); !quality.isEmpty())
+        m.insert(QStringLiteral("videoQuality"), QCborArray::fromStringList(quality));
     // Hidden-by-default columns of MFC's list: Folder and AICH Hash
     m.insert(QStringLiteral("directory"), f.directory());
     if (f.fileIdentifier().hasAICHHash())
@@ -543,9 +549,16 @@ inline void insertDownloadSeed(QCborMap& m, const SearchFile& f)
     return arr;
 }
 
+/// GetClientDetails key of a client whose user hash is not known: this + rowId.
+inline constexpr QLatin1StringView kClientRowKeyPrefix{"client:"};
+
 [[nodiscard]] inline QCborMap toCbor(const UpDownClient& c)
 {
     QCborMap m;
+    m.insert(QStringLiteral("rowId"),           static_cast<qint64>(c.rowId()));
+    // no hello yet, or a URL source: the all-zero hash names no one (#370)
+    if (isnulmd4(c.userHash()))
+        m.insert(QStringLiteral("detailsKey"),  QString(kClientRowKeyPrefix + QString::number(c.rowId())));
     m.insert(QStringLiteral("userName"),        c.userName());
     m.insert(QStringLiteral("userHash"),        md4str(c.userHash()));
     m.insert(QStringLiteral("software"),        c.dbgGetFullClientSoftVer());

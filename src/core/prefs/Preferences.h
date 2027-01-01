@@ -730,6 +730,10 @@ public:
     /// fallback as incomingDirForCategory().
     [[nodiscard]] QString usenetDirForCategory(int index) const;
 
+    /// Logs an error when @p name is delivered to @p usedDir because the folder of its
+    /// category @p index is gone. Nothing for a category without a folder of its own.
+    void logCategoryFallback(int index, const QString& usedDir, const QString& name) const;
+
     /// Every distinct directory a completed download can land in: the global
     /// incoming dir, usenetDownloadDir() and every category that overrides it. The shared-file
     /// scan roots, in other words (MFC: srchybrid/SharedFileList.cpp:577-580).
@@ -961,6 +965,8 @@ public:
     [[nodiscard]] static QStringList defaultSkippedShareExtensions();
     /// Folder entries of the default list (added once to lists saved before them).
     [[nodiscard]] static QStringList defaultSkippedShareFolders();
+    /// Keys and password stores of the default list (added once, like the folders).
+    [[nodiscard]] static QStringList defaultSkippedSecrets();
     /// Trims, lowers; folder entries end in '/'; drops blanks and repeats.
     [[nodiscard]] static QStringList normalizedExtensions(const QStringList& val);
     /// Whether @p fileName ends in one of the file entries of @p exts.
@@ -2674,6 +2680,10 @@ public:
     [[nodiscard]] uint32 deadServerBlockDays() const;
     /// files.staleRecordDays (YAML-only): known.met / sharedfiles.dat cleanup age, 0 = off
     [[nodiscard]] uint32 staleRecordDays() const;
+    /// files.upgradeSharedFiles (YAML-only): files shared by an older build are read again in the
+    /// background when an update needs it (SharedFileUpgrade)
+    [[nodiscard]] bool upgradeSharedFiles() const;
+    void setUpgradeSharedFiles(bool val);
     /// files.ownVolumeFolders (YAML-only): folders that count as their own drive for hashing
     /// and upload reads, polled like network shares (cloud drive mounted into a folder)
     [[nodiscard]] QStringList ownVolumeFolders() const;
@@ -2800,6 +2810,13 @@ public:
     /// Who can browse our shared files: 0=nobody, 1=friends, 2=everybody.
     [[nodiscard]] int viewSharedFilesAccess() const;
     void setViewSharedFilesAccess(int val);
+    /// The same for the ed3k node (browse.md): 0=nobody, 1=friends (default), 2=everybody. Live.
+    [[nodiscard]] int ed3kBrowseAccess() const;
+    void setEd3kBrowseAccess(int val);
+    /// The ed3k list also shows files shared under the anonymous key: ties them to this node.
+    /// Default off; live.
+    [[nodiscard]] bool ed3kBrowseAnon() const;
+    void setEd3kBrowseAnon(bool val);
 
     // -- Download behavior ----------------------------------------------------
 
@@ -2948,7 +2965,7 @@ public:
 
     /// More categories than this: the rest leaves the tab bar for a drop-down list of all.
     /// 0 = every category is a tab
-    static constexpr int kDefaultCategoryTabLimit = 5;
+    static constexpr int kDefaultCategoryTabLimit = 8;
     [[nodiscard]] int categoryTabLimit() const;
     void setCategoryTabLimit(int val);
 

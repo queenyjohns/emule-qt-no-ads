@@ -7,6 +7,7 @@
 /// via FileNotifier signal emissions.
 
 #include "files/KnownFile.h"
+#include "files/SharedFileUpgrade.h"
 #include "app/AppContext.h"
 #include "files/SharedFileList.h"
 #include "files/Collection.h"
@@ -24,6 +25,7 @@
 #include "prefs/Preferences.h"
 #include "protocol/Tag.h"
 #include "utils/DiskLoadLimiter.h"
+#include "utils/PathUtils.h"
 #include "utils/ReadOnceHint.h"
 #include "utils/Log.h"
 #include "utils/TimeUtils.h"
@@ -352,9 +354,9 @@ bool KnownFile::loadTagsFromFile(FileDataIO& file)
                 fileIdentifier().loadAICHHashsetFromFile(hashsetFile, false);
             }
             break;
-        case FT_MEDIAEXTRACTVER:
+        case FT_UPGRADEVER:
             if (tag.isInt())
-                m_mediaExtractVer = tag.intValue();
+                m_upgradeVer = tag.intValue();
             break;
         case FT_KADNOTECACHE:
             // Consume here (don't fall through to addTagUnique) so it isn't both
@@ -455,8 +457,8 @@ bool KnownFile::writeToFile(FileDataIO& file) const
     tagCount += 1; // FT_ULPRIORITY
     if (m_metaDataVer > 0)
         tagCount += 1; // FT_FLAGS
-    if (m_mediaExtractVer > 0)
-        tagCount += 1; // FT_MEDIAEXTRACTVER
+    if (m_upgradeVer > 0)
+        tagCount += 1; // FT_UPGRADEVER
     if (statistic.lastRequested() > 0)
         ++tagCount;    // FT_LASTREQUESTED
 
@@ -558,8 +560,8 @@ bool KnownFile::writeToFile(FileDataIO& file) const
     // Flags: the metadata version, only when there is one (MFC KnownFile.cpp:897-909)
     if (m_metaDataVer > 0)
         Tag(FT_FLAGS, static_cast<uint32>(m_metaDataVer & 0x0F)).writeNewEd2kTag(file);
-    if (m_mediaExtractVer > 0)
-        Tag(FT_MEDIAEXTRACTVER, m_mediaExtractVer).writeNewEd2kTag(file);
+    if (m_upgradeVer > 0)
+        Tag(FT_UPGRADEVER, m_upgradeVer).writeNewEd2kTag(file);
     if (statistic.lastRequested() > 0)
         Tag(FT_LASTREQUESTED, statistic.lastRequested()).writeNewEd2kTag(file);
 
@@ -1063,7 +1065,7 @@ void KnownFile::applyMetaData(const MetaDataRead& read)
     // Stamped before the result is known: "read, nothing found" is an answer too.
     // A file that cannot be opened right now keeps its old stamp and is tried again.
     if (read.readable)
-        m_mediaExtractVer = kMediaExtractVersion;
+        m_upgradeVer = kSharedFileVersion;
     if (!read.readable || !read.info) {
         noteChanged();
         return;
@@ -1113,6 +1115,19 @@ void KnownFile::applyMetaData(const MetaDataRead& read)
     if (!info.title.isEmpty())
         addTagUnique(Tag(FT_MEDIA_TITLE, info.title.left(kMaxED2KMetaTagLen)));
 
+    // published over ed3k only (Ed3kShared), never as an eD2K / Kad tag
+    const auto addLanguages = [&](MediaTrack::Kind kind, uint8 tag) {
+        QStringList languages;
+        for (const MediaTrack& track : info.tracks)
+            if (track.kind == kind)
+                languages.append(track.language);
+        languages = normalizedLanguages(languages);
+        if (!languages.isEmpty())
+            addTagUnique(Tag(tag, languages.join(u',')));
+    };
+    addLanguages(MediaTrack::Kind::Audio, FT_AUDIOLANGUAGES);
+    addLanguages(MediaTrack::Kind::Subtitle, FT_SUBTITLELANGUAGES);
+
     // Only a file that got a tag carries a version (MFC KnownFile.cpp:1480-1540):
     // the version is what makes the publishers look for media tags at all.
     if (hasMetaDataTags())
@@ -1138,9 +1153,9 @@ uint32 KnownFile::upPriorityTagValue() const
     return m_autoUpPriority ? kPrAuto : m_upPriority;
 }
 
-bool KnownFile::mediaExtractIsStale() const
+bool KnownFile::needsUpgrade() const
 {
-    return thePrefs.extractMetaData() != 0 && m_mediaExtractVer < kMediaExtractVersion;
+    return thePrefs.extractMetaData() != 0 && m_upgradeVer < kSharedFileVersion;
 }
 
 bool KnownFile::hasMetaDataTags() const
@@ -1154,7 +1169,8 @@ void KnownFile::removeMetaDataTags()
 {
     static constexpr uint8 mediaTagIds[] = {
         FT_MEDIA_ARTIST, FT_MEDIA_ALBUM, FT_MEDIA_TITLE,
-        FT_MEDIA_LENGTH, FT_MEDIA_BITRATE, FT_MEDIA_CODEC
+        FT_MEDIA_LENGTH, FT_MEDIA_BITRATE, FT_MEDIA_CODEC, FT_AUDIOLANGUAGES,
+        FT_SUBTITLELANGUAGES
     };
     for (auto id : mediaTagIds)
         deleteTag(id);
@@ -1615,6 +1631,8 @@ bool KnownFile::createFromFile(const QString& directory, const QString& filename
     const auto length = static_cast<uint64>(fileSize());
 
     if (length == 0) {
+        if (changedWhileHashed(file))
+            return false;
         // Empty file — single null hash
         uint8 nullHash[16]{};
         MD4Hasher hasher;
@@ -1692,7 +1710,7 @@ bool KnownFile::createFromFile(const QString& directory, const QString& filename
 
     // Still being written: the hash would be stored under a size and date the file no
     // longer has. The caller tries again later.
-    if (changedWhileHashed())
+    if (changedWhileHashed(file))
         return false;
 
     // Compute final file hash
@@ -1765,7 +1783,7 @@ bool KnownFile::createFromFileEd3kOnly(const QString& directory, const QString& 
             progressCallback(done);
     }
 
-    if (changedWhileHashed())
+    if (changedWhileHashed(file))
         return false;
     const QByteArray root = side->root();
     if (root.size() != 32)
@@ -1808,7 +1826,7 @@ bool KnownFile::buildAICHHashSet(const QString& path, uint64 expectedSize,
         return false;
 
     QFile file(path);
-    if (!file.open(QIODevice::ReadOnly))
+    if (!openReadShared(file, /*sequential*/ true))   // a long read: the file can still be deleted
         return false;
     if (static_cast<uint64>(file.size()) != expectedSize)
         return false;
@@ -2118,7 +2136,7 @@ bool KnownFile::openForHashing(QFile& file, const QString& directory, const QStr
         DiskLoadLimiter& diskLoad = DiskLoadLimiter::thisThread();
         diskLoad.setFile(directory);   // the volume's budget, with ed3k's hashing
         const DiskLoadLimiter::Read timed(diskLoad);
-        if (!file.open(QIODevice::ReadOnly)) {
+        if (!openReadShared(file, /*sequential*/ true)) {   // a removed torrent's file can still go
             logError(QStringLiteral("KnownFile: cannot open '%1' for hashing").arg(fullPath));
             return false;
         }
@@ -2141,10 +2159,13 @@ bool KnownFile::openForHashing(QFile& file, const QString& directory, const QStr
     return true;
 }
 
-bool KnownFile::changedWhileHashed() const
+bool KnownFile::changedWhileHashed([[maybe_unused]] QFile& file) const
 {
+#ifdef Q_OS_WIN
+    file.close();   // a file deleted meanwhile goes only now; elsewhere ReadOnceHint still needs it
+#endif
     const QFileInfo fi(filePath());
-    if (static_cast<uint64>(fi.size()) == static_cast<uint64>(fileSize())
+    if (fi.isFile() && static_cast<uint64>(fi.size()) == static_cast<uint64>(fileSize())
         && static_cast<time_t>(fi.lastModified().toSecsSinceEpoch()) == utcFileDate())
         return false;
     logSharedVerbose(QStringLiteral("File changed while it was hashed: %1").arg(filePath()));

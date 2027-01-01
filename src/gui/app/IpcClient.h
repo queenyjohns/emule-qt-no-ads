@@ -125,6 +125,8 @@ public:
     void setAuthToken(const QString& token);
     /// The auth token sent on connect (empty for an unauthenticated local core).
     [[nodiscard]] QString authToken() const { return m_authToken; }
+    /// The core's token: the one we log in with, else what a core on this machine told us.
+    [[nodiscard]] QString coreToken() const { return m_authToken.isEmpty() ? m_toldToken : m_authToken; }
 
     /// Return the daemon host address as a string (hostname or IP).
     [[nodiscard]] QString daemonHost() const {
@@ -262,6 +264,8 @@ public:
     /// -> {running, searching, asking, friendsNext, friendsAsked, friendsAnswered, rooms: [{link, title, about, ...}]}
     void requestEd3kRoomDirectory(const QObject* owner, ResponseCallback callback);
     int findEd3kRooms(const QString& words, ResponseCallback callback = nullptr);
+    /// Lists the shared files of an ed3k node in a Search tab (clientSharedFilesReceived).
+    int browseEd3kNode(const QString& node, const QString& title, const QString& addr = {}, int port = 0);
     /// -16: one runs or ran within 5 min; -18: no friends
     int askEd3kFriendRooms(ResponseCallback callback = nullptr);
     int setEd3kRoomListed(const QString& room, bool on, ResponseCallback callback = nullptr);
@@ -710,6 +714,7 @@ private:
     int64_t m_lastServerMsgId = 0;
     QString m_daemonToken;
     QString m_authToken;
+    QString m_toldToken;   ///< from HandshakeOk, local core only
     class KnownCores* m_knownCores = nullptr;
     /// Fingerprint presented by a core whose pin did not match; reconnects wait.
     QString m_pendingFingerprint;

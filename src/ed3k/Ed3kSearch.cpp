@@ -6,6 +6,7 @@
 #include "Ed3kSession.h"
 
 #include "app/AppContext.h"
+#include "media/MediaInfo.h"
 #include "protocol/Tag.h"
 #include "search/SearchFile.h"
 #include "search/SearchList.h"
@@ -24,6 +25,8 @@
 namespace eMule::ed3k {
 
 namespace {
+
+constexpr qsizetype kQueryLangsMax = 128;   // Query.audio_langs, sub_langs each (Protocol.md §10.3)
 
 QByteArray bytesOf(std::span<const std::uint8_t> b)
 {
@@ -215,6 +218,11 @@ std::unique_ptr<SearchFile> Ed3kSearch::toSearchFile(const ::ed3k::FoundFile& fo
         if (const QString s = QString::fromUtf8(v.data(), qsizetype(v.size())).trimmed(); !s.isEmpty())
             file->addTagUnique(Tag(tag, s));
     }
+    // cleaned there: unknown tags dropped, each language once
+    if (!found.audioLangs.empty())
+        file->addAudioLanguages({QString::fromUtf8(found.audioLangs.data(), qsizetype(found.audioLangs.size()))});
+    if (!found.subLangs.empty())
+        file->addSubtitleLanguages({QString::fromUtf8(found.subLangs.data(), qsizetype(found.subLangs.size()))});
     file->setEd3k(bytesOf(found.root.bytes), found.ed2k ? bytesOf(*found.ed2k) : QByteArray());
     // AUTHOR of filter lists: the record's publisher (filter-list.md §1)
     file->setEd3kPublisher(bytesOf(found.publisher.bytes));
@@ -286,6 +294,11 @@ int Ed3kSearch::rejudge()
     f.codec = params.codec.trimmed().toUtf8().toStdString();
     f.keyword = params.targetKeyword.toUtf8().toStdString();
     f.indexOnly = params.ed3kIndexOnly;
+    // older nodes ignore it: SearchList checks every row too, also when it is over the limit
+    if (const QByteArray langs = params.audioLanguages.join(u',').toUtf8(); langs.size() <= kQueryLangsMax)
+        f.audioLangs = langs.toStdString();
+    if (const QByteArray langs = params.subtitleLanguages.join(u',').toUtf8(); langs.size() <= kQueryLangsMax)
+        f.subLangs = langs.toStdString();
     return f;
 }
 
@@ -308,17 +321,15 @@ void Ed3kSearch::applyChannel(SearchFile& file, const Ed3kLiveChannelInfo* info)
         return;
     if (info->kbps != 0)
         file.addTagUnique(Tag(FT_MEDIA_BITRATE, uint32(info->kbps)));
-    // the codec column: media and codecs, the language after them
+    // the codec column: media and codecs
     QStringList codec;
     if (!info->media.isEmpty())
         codec << info->media;
     if (!info->codecs.isEmpty())
         codec << info->codecs;
-    QString shown = codec.join(QLatin1Char(' '));
-    if (!info->lang.isEmpty())
-        shown += QStringLiteral(" [%1]").arg(info->lang);
-    if (!shown.isEmpty())
-        file.addTagUnique(Tag(FT_MEDIA_CODEC, shown.trimmed()));
+    if (!codec.isEmpty())
+        file.addTagUnique(Tag(FT_MEDIA_CODEC, codec.join(QLatin1Char(' ')).trimmed()));
+    file.addAudioLanguages({info->lang});
 }
 
 void Ed3kSearch::startMetaSearch(uint32 searchID, SearchType type, const SearchParams& params,
@@ -337,6 +348,8 @@ void Ed3kSearch::startMetaSearch(uint32 searchID, SearchType type, const SearchP
         // channel files only (§1.2): their extension, at most 64 KiB
         filter.ext = "ed3klive";
         filter.exts.clear();
+        filter.audioLangs.clear();   // a channel's language is in its file, not in the record
+        filter.subLangs.clear();
         filter.maxSize = filter.maxSize == 0 ? Ed3kLiveFiles::kFileMax : std::min<std::uint64_t>(filter.maxSize, Ed3kLiveFiles::kFileMax);
     }
     // hops.md §1 global switch: while hiding the anonymous node searches (through a last hop).
@@ -654,6 +667,12 @@ void Ed3kSearch::onNamesFound(const QByteArray& root, const ::ed3k::event::KadFo
         take(rec.shown.album, f.album);
         take(rec.shown.title, f.title);
         take(rec.shown.codec, f.codec);
+        const auto takeLangs = [](QString& field, const std::string& v) {
+            if (field.isEmpty() && !v.empty())
+                field = normalizedLanguages({QString::fromUtf8(v.data(), qsizetype(v.size()))}).join(QStringLiteral(", "));
+        };
+        takeLangs(rec.shown.audioLangs, f.audioLangs);
+        takeLangs(rec.shown.subLangs, f.subLangs);
         if (rec.shown.duration == 0)
             rec.shown.duration = f.duration;
         if (rec.shown.bitrate == 0)
@@ -703,7 +722,8 @@ bool Ed3kSearch::retryNames(const QByteArray& root)
         return false;
     const std::vector<FoundName> names = namesOf(root);
     const bool tagged = std::ranges::any_of(names, [](const FoundName& n) {
-        return n.duration || n.bitrate || !n.artist.isEmpty() || !n.album.isEmpty() || !n.title.isEmpty() || !n.codec.isEmpty();
+        return n.duration || n.bitrate || !n.artist.isEmpty() || !n.album.isEmpty() || !n.title.isEmpty() || !n.codec.isEmpty()
+            || !n.audioLangs.isEmpty() || !n.subLangs.isEmpty();
     });
     const int left = kNameRetryWords - run->second.retried;
     if (tagged || left <= 0)

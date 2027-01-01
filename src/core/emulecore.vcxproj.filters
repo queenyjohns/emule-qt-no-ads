@@ -156,6 +156,9 @@
     <ClCompile Include="client\DeadSourceList.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="files\SharedFileUpgrade.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="files\KadPublishStore.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -435,6 +438,9 @@
     <ClCompile Include="crypto\MD5Hash.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="media\MediaFilter.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="media\MediaInfo.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -513,6 +519,9 @@
     <ClCompile Include="utils\StorageWatch.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="utils\DriveWatch.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="utils\BlockFileWriter.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -556,6 +565,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="utils\RoomIdentity.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="utils\SmileyCodes.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="utils\SearchMerge.cpp">
@@ -675,6 +687,9 @@
     <ClCompile Include="server\DeadServers.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="server\ForeignIPv6.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="server\ServerList.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -688,6 +703,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="files\SharedDirSet.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="files\ShareScan.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="files\MacDirWatcher.cpp">
@@ -926,6 +944,9 @@
     <ClInclude Include="crypto\AICHHashTree.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <QtMoc Include="utils\DriveWatch.h">
+      <Filter>Header Files</Filter>
+    </QtMoc>
     <QtMoc Include="crypto\AICHSyncThread.h">
       <Filter>Header Files</Filter>
     </QtMoc>
@@ -1068,6 +1089,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="server\ServerFailure.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="files\SharedFileUpgrade.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="files\KadPublishStore.h">
@@ -1379,6 +1403,9 @@
     <ClInclude Include="utils\MapKey.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="media\MediaFilter.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="media\MediaInfo.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -1586,6 +1613,9 @@
     <ClInclude Include="files\SharedDirSet.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="files\ShareScan.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="utils\DriveTable.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -1599,6 +1629,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="utils\RoomIdentity.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="utils\SmileyCodes.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="utils\SearchMerge.h">
@@ -1752,6 +1785,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="server\DeadServers.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="server\ForeignIPv6.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="server\Server.h">

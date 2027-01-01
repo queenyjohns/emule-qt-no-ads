@@ -37,6 +37,8 @@ enum class NotifierEvent : int {
     /// text: file name: an ed3k download of a root or eD2K hash in decline.txt was added
     /// paused (ed3k declined-records.md §2)
     Ed3kDeclinedAdded = 6,
+    /// text: mount point, drive or share, field 2: [our folders on it]. Once per loss
+    DriveLost        = 7,
 };
 
 enum class IpcMsgType : int {
@@ -99,8 +101,8 @@ enum class IpcMsgType : int {
     ConnectToServer      = 141,  ///< [] or [ip: int64, port: int64, addr: string, indexNode?: bool] — indexNode: only its ed3k index node, the eD2K session stays
     DisconnectFromServer = 142,
     ReleaseConnectHold   = 143,  ///< [] — first start wizard closed: do the auto-connect a `--hold-connect` daemon deferred
-    StartSearch          = 150,  ///< [expression, fileType, method, minSize, maxSize, avail, ext, completeSrc, codec, minBitrate, minLength, title, album, artist, blendMeta, targetKeyword] — targetKeyword: Kad / ed3k, the word to look up; empty = the longest
-    GetSearchResults     = 151,  ///< [searchID, since?: int64] — since = the stamp of the last answer: only rows changed after it. Answer: [ok, rows, stamp, total, more: bool] — more = ask again with stamp
+    StartSearch          = 150,  ///< [expression, fileType, method, minSize, maxSize, avail, ext, completeSrc, codec, minBitrate, minLength, title, album, artist, blendMeta, targetKeyword, ed3kIndexOnly, audioLanguages: [string], allAudioLanguages: bool, subtitleLanguages: [string], videoQuality: [string]] — targetKeyword: Kad / ed3k, the word to look up; empty = the longest. audioLanguages: any of them, all of them with allAudioLanguages; results that state none left out; [] = any. subtitleLanguages: the same, any of them. videoQuality: any of the resolutions ("2160p", "1080p", "720p", "SD") and any of "HDR", "DV" (MediaFilter)
+    GetSearchResults     = 151,  ///< [searchID, since?: int64] — since = the stamp of the last answer: only rows changed after it. Answer: [ok, rows, stamp, total, more: bool] — more = ask again with stamp. A row's audioLanguages (["fr", "pt-BR"]; absent: unknown): stated by its source, with audioLanguagesOwn read from our copy; subtitleLanguages and subtitleLanguagesOwn likewise; videoQuality (["2160p", "DV", "HDR"]): from the name or the indexer
     StopSearch           = 152,  ///< [searchID: int]
     RemoveSearch         = 153,  ///< [searchID: int]
     ClearAllSearches     = 154,  ///< []
@@ -213,6 +215,14 @@ enum class IpcMsgType : int {
     /// destFolder/eMuleQt-config-<stamp> on the core's disk (#268). readable: others could read
     /// it there; asked again with allowReadable it is made
     BackupConfig         = 229,
+    /// [folder: string] -> [ok, {folder, version, newer, created: secs, files, bytes, failed, nick,
+    /// parts: [string], missing: [string]}] | [false, error] — what a config backup holds (#371)
+    InspectConfigBackup  = 234,
+    /// [folder: string] -> [ok, {configDir}] | [false, error] — the backup is copied beside the
+    /// live config, then the core restarts and swaps it in at its start (ConfigBackup)
+    RestoreConfig        = 235,
+    /// [] -> [ok, {done: bool, error, undoFolder, files}] — what this core's start did with it
+    GetRestoreResult     = 236,
     SaveSchedules        = 222,  ///< [enabled: bool, schedules: CborArray] — replace all
     ScanImportFolder     = 230,  ///< [folder: string, removeSource: bool] → scan + queue + return jobs
     GetConvertJobs       = 231,  ///< [] → current job list with statuses
@@ -233,7 +243,7 @@ enum class IpcMsgType : int {
     GetDownloadDetails   = 249,  ///< [hash: string, generalOnly?: bool] → extended info (filePath, comments); generalOnly: General page fields only (live refresh)
     PreviewDownload      = 250,  ///< [hash: string] — preview partial file on daemon
     RequestClientSharedFiles = 251, ///< [clientHash: string, addr: string, port] — ask client for shared list; addr+port of a friend when hash empty
-    GetClientDetails     = 252, ///< [clientHash: string] → extended client info for detail dialog
+    GetClientDetails     = 252, ///< [key: string] → extended client info for detail dialog; key: user hash, a row's detailsKey (hash unknown; echoed) or an ed3k row's
     GetSharedFileDetails = 253, ///< [hash: string] → extended shared file info for detail dialog
     GetServerState       = 254, ///< [] → connected/connecting/firewalled/clientID/serverId
     SearchKadNotes       = 255, ///< [hash: string, fileName: string] — trigger Kad notes lookup for file
@@ -326,9 +336,14 @@ enum class IpcMsgType : int {
     /// hasSubfolders]...], home: string] or [false, error]. Folder pickers and share trees
     /// for a GUI on another host. tree: path and every folder below it (labels empty).
     ListFolders             = 298,
-    /// [paths: [string]] → [ok, [state: int]] one per path: 0 missing, 1 folder, 2 file.
+    /// [paths: [string], details?: bool] → [ok, [state: int]] one per path: 0 missing, 1 folder,
+    /// 2 file, 3 its drive is gone. details: [[state, readable, writable, free: int (-1 unknown)]]
     /// Read on a worker: a sleeping disk answers late, never stalls the core.
     CheckFolders            = 159,
+    /// [dirs: [string]] → [ok, files: int, sensitive: int, listed: [path], cut: bool]: what
+    /// sharing these folders (not their subfolders) would offer, names that look like keys or
+    /// passwords listed (ShareScan)
+    ScanShareFolders        = 168,
     /// [value: string] -> [ok, error, listen: string, addresses: [string], notOwn: bool]
     /// Moves the IPC server to ipc.listenAddress @p value now and saves it; "" only
     /// reports where it listens ("*" = dual stack). notOwn: @p value is no address of this machine.
@@ -502,7 +517,9 @@ enum class IpcMsgType : int {
     /// The cached capabilities, so the search form can grey out what this
     /// indexer does not advertise instead of sending a query it will reject.
     GetIndexerCaps          = 703,
-    /// [query, cat: [int], mode, indexers: [string], kind: 0 Usenet | 1 torrent]
+    /// [query, cat: [int], mode, indexers: [string], kind: 0 Usenet | 1 torrent, season, episode,
+    ///  imdbId, minSize, maxSize, audioLanguages: [string], allAudioLanguages: bool,
+    ///  subtitleLanguages: [string], videoQuality: [string]] — the last four as StartSearch
     ///   -> [ok, searchId | error, "noIndexer"?]
     /// searchId is 0 with an error when nothing is configured — which is worth
     /// saying, because an empty result list reads as "nothing matched". Field 2
@@ -1030,10 +1047,15 @@ enum class IpcMsgType : int {
     /// [ids: [string], category: int (0 = none)] -> [ok, changed: int]. Files stay where they
     /// are; the category's folder only decides where a new torrent is saved.
     SetTorrentCategory      = 827,
-    /// [on: bool] -> [ok] — toolbar Connect / Disconnect: off = no DHT and no tracker requests,
+    /// [on: bool, own?: bool] -> [ok] — toolbar Connect / Disconnect: off = no DHT and no tracker requests,
     /// torrents and their peers go on. This run only; a user's eD2K, Kad or ed3k connect turns
-    /// it on again. GetBtStatus: `connected`.
+    /// it on again, but not after an off with own (the Torrents window's button): that ends with
+    /// on only. GetBtStatus: `connected`.
     SetBtConnected          = 828,
+    /// [id: string, name: string] -> [ok] or error. Renames the torrent's folder (single file:
+    /// the file) on disk; its name in GetTorrents follows. All files or none, the reply when
+    /// done. Refused: name in use there, no metadata, files being moved or located.
+    RenameTorrent           = 829,
 
     // -- ed3k (1000-1049; more in 1100-1149) -----------------------------------------------------
     //
@@ -1360,6 +1382,10 @@ enum class IpcMsgType : int {
     /// [key, name (empty: none)] -> [ok] — an ed3k friend's name here (Ed3kFriendsBridge); a paired
     /// phone's name in ipc.tunnelPeers follows
     RenameEd3kFriend        = 1270,
+    /// [node (hex), title, addr, port] -> [ok] or [false, {error: Ed3kBrowse::Refusal}] — lists the shared
+    /// files of an ed3k node (browse.md); addr + port "" / 0 for a friend. PushClientSharedFiles
+    /// (node as the hash) per folder; why it failed goes to the status log
+    BrowseEd3kNode          = 1276,
     /// [image: bytes (PNG/JPEG/GIF/BMP), type: string ("" = IMAGE, JD's CAPTCHA_TYPE), solver: string (a solver
     /// domain, "local", "" = any), length: int (letters, 0 = any; local OCR only)] -> [ok, {text, solver}]
     /// once a solver answered (seconds; minutes for 9kw.eu). The captcha solver accounts of Options › Hoster
@@ -1784,7 +1810,7 @@ enum class IpcMsgType : int {
 
     // -- Responses (Core -> GUI) ---------------------------------------------
 
-    HandshakeOk          = 300,  ///< [version, motd, sessionToken, loading: bool, loadStage: string, pid, autoUpdate: bool, appVersion, updatesThisGui: bool]
+    HandshakeOk          = 300,  ///< [version, motd, sessionToken, loading: bool, loadStage: string, pid, autoUpdate: bool, appVersion, updatesThisGui: bool, coreToken (GUI on this machine only, else empty)]
     Result               = 301,  ///< [success, data]
     Error                = 302,  ///< [code, message]
     /// [last: bool, bytes] — either way: a piece of a message above MaxPayloadSize. The pieces

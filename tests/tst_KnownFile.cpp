@@ -10,6 +10,7 @@
 #include "crypto/MD4Hash.h"
 #include "client/UpDownClient.h"
 #include "files/KnownFile.h"
+#include "files/SharedFileUpgrade.h"
 #include "media/MediaInfo.h"
 #include "prefs/Preferences.h"
 #include "protocol/Tag.h"
@@ -211,11 +212,15 @@ private slots:
     void createFromFile_partBoundaryAddsTheEmptyPartHash();
     void createFromFile_nonExistent();
     void createFromFile_stopsWhenCancelled();
+    void createFromFile_allowsDeletionWhileHashing_data();
+    void createFromFile_allowsDeletionWhileHashing();
     void createFromFile_aichOnItsOwnThreadMatchesInline_data();
     void createFromFile_aichOnItsOwnThreadMatchesInline();
     void createFromFile_setsDate();
     void createFromFile_refusesAFileThatChangedSinceTheScan();
-    void mediaExtractVersion_isStampedStoredAndComparedOnLoad();
+    void upgradeVersion_isStampedStoredAndComparedOnLoad();
+    void upgrade_doesOnlyTheWorkAFileMissed();
+    void audioLanguages_areKeptInKnownMet();
     void containerCheck_isKeptInKnownMet();
     void createFromFile_progressCallback();
     void updatePartsInfo_noClients();
@@ -1012,6 +1017,54 @@ void tst_KnownFile::createFromFile_stopsWhenCancelled()
     QVERIFY(after.createFromFile(dir.path(), name, {}, nullptr, nullptr, &cancel));
 }
 
+void tst_KnownFile::createFromFile_allowsDeletionWhileHashing_data()
+{
+    QTest::addColumn<QString>("root");
+    QTest::newRow("local") << QDir::tempPath();
+#ifdef Q_OS_WIN
+    // Optional real SMB test on the runner; never a user's download folder.
+    const QString unc = qEnvironmentVariable("EMULE_TEST_UNC_ROOT");
+    if (!unc.isEmpty())
+        QTest::newRow("unc") << unc;
+#endif
+}
+
+void tst_KnownFile::createFromFile_allowsDeletionWhileHashing()
+{
+    QFETCH(QString, root);
+    QTemporaryDir dir(QDir(root).filePath(QStringLiteral("emule-hash-delete-XXXXXX")));
+    QVERIFY(dir.isValid());
+    const QString name = QStringLiteral("payload.bin");
+    const QString path = dir.filePath(name);
+    {
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(QByteArray(10000, 'P')), qint64{10000});
+    }
+    const QString unrelatedPath = dir.filePath(QStringLiteral("unrelated.bin"));
+    {
+        QFile file(unrelatedPath);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write("keep"), qint64{4});
+    }
+    bool attempted = false;
+    bool removed = false;
+    KnownFile kf;
+    const bool hashed = kf.createFromFile(dir.path(), name, [&](uint64) {
+        if (!attempted) {
+            attempted = true;
+            removed = QFile::remove(path);   // the actual hash reader is still open
+        }
+    });
+    QVERIFY(attempted);
+    QVERIFY2(removed, "hashing must not prevent an explicit deletion");
+    QVERIFY(!hashed);   // a deleted file must not be added as a new known file
+    QVERIFY(!QFileInfo::exists(path));
+    QFile unrelated(unrelatedPath);
+    QVERIFY(unrelated.open(QIODevice::ReadOnly));
+    QCOMPARE(unrelated.readAll(), QByteArray("keep"));
+}
+
 void tst_KnownFile::createFromFile_nonExistent()
 {
     KnownFile kf;
@@ -1078,7 +1131,7 @@ void tst_KnownFile::createFromFile_refusesAFileThatChangedSinceTheScan()
 
 // The stamp is what lets a better extractor have another go at an old library,
 // without reading files with nothing in them again on every start.
-void tst_KnownFile::mediaExtractVersion_isStampedStoredAndComparedOnLoad()
+void tst_KnownFile::upgradeVersion_isStampedStoredAndComparedOnLoad()
 {
     QVERIFY(thePrefs.extractMetaData() != 0);
 
@@ -1087,15 +1140,15 @@ void tst_KnownFile::mediaExtractVersion_isStampedStoredAndComparedOnLoad()
         SafeMemFile in(knownRecord({}));
         KnownFile old;
         QVERIFY(old.loadFromFile(in));
-        QCOMPARE(old.mediaExtractVer(), uint32{0});
-        QVERIFY(old.mediaExtractIsStale());
+        QCOMPARE(old.upgradeVersion(), uint32{0});
+        QVERIFY(old.needsUpgrade());
     }
     {
-        SafeMemFile in(knownRecord({Tag(FT_MEDIAEXTRACTVER, uint32{kMediaExtractVersion})}));
+        SafeMemFile in(knownRecord({Tag(FT_UPGRADEVER, uint32{kSharedFileVersion})}));
         KnownFile current;
         QVERIFY(current.loadFromFile(in));
-        QVERIFY(!current.mediaExtractIsStale());
-        QVERIFY2(current.getTag(FT_MEDIAEXTRACTVER) == nullptr, "not kept as a stray tag");
+        QVERIFY(!current.needsUpgrade());
+        QVERIFY2(current.getTag(FT_UPGRADEVER) == nullptr, "not kept as a stray tag");
     }
 
     // A file with nothing in it for the extractor is stamped all the same, and the
@@ -1110,16 +1163,83 @@ void tst_KnownFile::mediaExtractVersion_isStampedStoredAndComparedOnLoad()
     KnownFile plain;
     QVERIFY(plain.createFromFile(tmpDir.path(), filename));
     QVERIFY(!plain.hasMetaDataTags());
-    QCOMPARE(plain.mediaExtractVer(), uint32{kMediaExtractVersion});
-    QVERIFY(!plain.mediaExtractIsStale());
+    QCOMPARE(plain.upgradeVersion(), uint32{kSharedFileVersion});
+    QVERIFY(!plain.needsUpgrade());
 
     SafeMemFile out;
     QVERIFY(plain.writeToFile(out));
     SafeMemFile in(out.takeBuffer());
     KnownFile reloaded;
     QVERIFY(reloaded.loadFromFile(in));
-    QCOMPARE(reloaded.mediaExtractVer(), uint32{kMediaExtractVersion});
-    QVERIFY(!reloaded.mediaExtractIsStale());
+    QCOMPARE(reloaded.upgradeVersion(), uint32{kSharedFileVersion});
+    QVERIFY(!reloaded.needsUpgrade());
+}
+
+// Every older stamp gets the work of the steps it missed, and only a file they concern
+void tst_KnownFile::upgrade_doesOnlyTheWorkAFileMissed()
+{
+    using U = SharedFileUpgrade;
+    KnownFile f;
+    f.setFileName(QStringLiteral("manual.pdf"));
+    QCOMPARE(f.upgradeVersion(), uint32{0});
+    QCOMPARE(U::workFor(f), uint32{U::MediaInfo});   // never read
+    f.setUpgradeVersion(3);
+    QVERIFY(f.needsUpgrade());
+    QCOMPARE(U::workFor(f), uint32{U::None});
+    f.setFileName(QStringLiteral("film.mkv"));
+    QCOMPARE(U::workFor(f), uint32{U::MediaInfo});   // audio languages
+    // no media name, but media was found in it
+    f.setFileName(QStringLiteral("film.bin"));
+    QCOMPARE(U::workFor(f), uint32{U::None});
+    f.addTagUnique(Tag(FT_MEDIA_LENGTH, uint32{60}));
+    QCOMPARE(U::workFor(f), uint32{U::MediaInfo});
+    f.setUpgradeVersion(kSharedFileVersion);
+    QCOMPARE(U::workFor(f), uint32{U::None});
+    QVERIFY(!f.needsUpgrade());
+
+    const int load = thePrefs.hashingDiskLoad();
+    thePrefs.setHashingDiskLoad(80);
+    QCOMPARE(U::diskLoad(), 40);
+    thePrefs.setHashingDiskLoad(100);
+    QCOMPARE(U::diskLoad(), 50);
+    thePrefs.setHashingDiskLoad(load);
+}
+
+// #360: audio and subtitle tracks apart, each language once; back from known.met without opening the file
+void tst_KnownFile::audioLanguages_areKeptInKnownMet()
+{
+    eMule::testing::TempDir tmpDir;
+    const QString filename = QStringLiteral("film.bin");
+    QFile f(tmpDir.filePath(filename));
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    f.write(QByteArray(300, 'n'));
+    f.close();
+    KnownFile file;
+    QVERIFY(file.createFromFile(tmpDir.path(), filename));
+
+    auto info = std::make_shared<MediaInfo>();
+    info->lengthSec = 60;
+    using Kind = MediaTrack::Kind;
+    for (const auto& [kind, lang] : {std::pair{Kind::Audio, "fre"}, {Kind::Subtitle, "ger"}, {Kind::Audio, "eng"}, {Kind::Audio, "fra"}}) {
+        MediaTrack t;
+        t.kind = kind;
+        t.language = QString::fromLatin1(lang);
+        info->addTrack(t);
+    }
+    file.applyMetaData({.readable = true, .info = info});
+    QCOMPARE(file.getStrTagValue(FT_AUDIOLANGUAGES), QStringLiteral("fr,en"));
+    QCOMPARE(file.getStrTagValue(FT_SUBTITLELANGUAGES), QStringLiteral("de"));
+
+    SafeMemFile out;
+    QVERIFY(file.writeToFile(out));
+    SafeMemFile in(out.takeBuffer());
+    KnownFile reloaded;
+    QVERIFY(reloaded.loadFromFile(in));
+    QCOMPARE(reloaded.getStrTagValue(FT_AUDIOLANGUAGES), QStringLiteral("fr,en"));
+    QCOMPARE(reloaded.getStrTagValue(FT_SUBTITLELANGUAGES), QStringLiteral("de"));
+    reloaded.removeMetaDataTags();
+    QVERIFY(!reloaded.getTag(FT_AUDIOLANGUAGES));
+    QVERIFY(!reloaded.getTag(FT_SUBTITLELANGUAGES));
 }
 
 // The fake-file verdict comes back from known.met without opening the file (big shares)

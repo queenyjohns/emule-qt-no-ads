@@ -380,6 +380,7 @@ HEADERS += \
     dialogs/AddNzbUrlDialog.h \
     dialogs/MetaAccountDialog.h \
     utils/ClientIcons.h \
+    utils/ClientIdentity.h \
     utils/BadgeIcons.h \
     utils/CountryFlags.h \
     utils/HexId.h \
@@ -450,6 +451,7 @@ HEADERS += controls/TorrentListModel.h controls/TorrentProgressDelegate.h
     SOURCES += \
         utils/TorrentAdd.cpp \
         controls/TorrentFilterProxy.cpp \
+        controls/TorrentFilesView.cpp \
         controls/TorrentListsPane.cpp \
         controls/TorrentPieceGrid.cpp \
         controls/TorrentOptionsForm.cpp \
@@ -464,6 +466,7 @@ HEADERS += controls/TorrentListModel.h controls/TorrentProgressDelegate.h
     HEADERS += \
         utils/TorrentAdd.h \
         controls/TorrentFilterProxy.h \
+        controls/TorrentFilesView.h \
         controls/TorrentListsPane.h \
         controls/TorrentPieceGrid.h \
         controls/TorrentOptionsForm.h \

@@ -10,6 +10,7 @@
 #include "utils/Types.h"
 
 #include <QString>
+#include <QStringList>
 
 #include <vector>
 
@@ -132,6 +133,15 @@ struct MediaInfo {
 /// An unknown tag comes back as it is.
 [[nodiscard]] QString mediaLanguageName(const QString& tag);
 
+/// Languages as short tags ("fr", "pt-BR"), each once, in order. @p stated: tags of any
+/// kind ("fre", "fr-CA") or English names, one entry may list several ("English, French").
+/// A plain language goes when a regional one of it is there too; what is no language is left out.
+[[nodiscard]] QStringList normalizedLanguages(const QStringList& stated);
+
+/// One of @p stated is one of @p wanted or a regional form of it ("pt" finds "pt-BR", not the
+/// other way). Nothing wanted: true; nothing stated: false (Protocol.md §10.3).
+[[nodiscard]] bool languagesMatch(const QStringList& stated, const QStringList& wanted);
+
 /// Case-insensitive FourCC comparison (byte-by-byte tolower).
 [[nodiscard]] bool isEqualFourCC(uint32 a, uint32 b);
 
@@ -198,9 +208,7 @@ inline constexpr qint64 kMediaGateBytes = 4096;
 inline constexpr qint64 kMediaSniffBytes = 12;
 /// All a shared file may cost the extractor, whatever it claims to contain.
 inline constexpr qint64 kMediaReadBudget = 2 * 1024 * 1024;
-/// Bumped whenever the extractor learns something: files stamped with an older
-/// value are read again.
-inline constexpr uint32 kMediaExtractVersion = 3;   // 2: misnamed containers are read, 3: Ogg video
+// The extractor learned something shared files should have: add a step in SharedFileUpgrade.cpp
 
 /// True for an extension the gate holds to a container signature.
 [[nodiscard]] bool isGatedMediaExtension(const QString& fileName);

@@ -74,12 +74,13 @@ class UsenetPanel;
 
 /// Small status bar widget showing a world globe with two arrows:
 /// left arrow = eD2K status, right arrow = Kad status.
-/// Colors: red = disconnected, yellow = firewalled, green = open/connected.
+/// Colors: red = disconnected, yellow = firewalled, green = open/connected,
+/// blue (Kad only, not MFC) = firewalled without a buddy.
 class ConnectionStatusWidget : public QWidget {
     Q_OBJECT
 
 public:
-    enum State { Disconnected, Firewalled, Connected };
+    enum State { Disconnected, Firewalled, Connected, NoBuddy };
 
     explicit ConnectionStatusWidget(QWidget* parent = nullptr);
 
@@ -234,7 +235,7 @@ public:
 
     /// Update the Kad status label in the footer.
     void setKadStatus(bool running, bool kadConnected, bool firewalled,
-                      bool firewalledVerified = false);
+                      bool firewalledVerified = false, bool buddyMissing = false);
 
     /// The ed3k label next to Kad's (GetEd3kStatus / PushEd3kStatus map). Hidden while
     /// the node does not run: ed3k is opt-in and has no MFC original.
@@ -366,6 +367,8 @@ protected:
 private slots:
     void onToolbarAction(QAction* action);
     void onConnectToggle();
+    /// eD2K server, Kad and ed3k; @p torrents: DHT and trackers too (toolbar, tray).
+    void toggleNetworks(bool torrents);
     void onTrayIconClicked(QSystemTrayIcon::ActivationReason reason);
     void onOptionsClicked();
     void showNetworkInfo();
@@ -387,6 +390,12 @@ private slots:
     void onBackupConfig();
     /// Tools › Backup Config into @p dir; asks first where others could read the copy.
     void requestConfigBackup(const QString& dir, bool allowReadable);
+    /// Tools › Restore Config (#371): picks a backup folder on the core's disk, shows what is in it
+    void onRestoreConfig();
+    void confirmConfigRestore(const QCborMap& info);
+    void requestConfigRestore(const QString& folder);
+    /// The core is back after a restore: what its start did
+    void showRestoreResult();
     void onPasteLinks();
     void onSchedulerToggle();
     void onToolbarContextMenu(const QPoint& pos);

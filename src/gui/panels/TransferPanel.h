@@ -104,6 +104,9 @@ public:
     /// Kad state, for the client menus' Bootstrap entry.
     void setKadStatus(bool running, bool connected);
 
+    /// eD2K server, Kad and ed3k together, for the sidebar's Connect button.
+    void setNetworksState(bool connected, bool connecting, const QStringList& networks);
+
     /// Set the stream token for preview streaming (received from daemon GetStats).
     void setStreamToken(const QString& token);
 
@@ -123,6 +126,8 @@ signals:
     void networkPreviewRequested(const QString& network, const QString& id);
     /// The closed ports hint of "Why Is This Slow?": open Options › Connection.
     void connectionOptionsRequested();
+    /// Sidebar Connect / Disconnect: eD2K server, Kad and ed3k at once.
+    void connectToggleRequested();
 
 private slots:
     void onRefreshTimer();
@@ -328,10 +333,10 @@ private:
     // over download rows and source rows separately.
     [[nodiscard]] QModelIndex downloadIndexFor(const QString& fileHash) const;
     [[nodiscard]] QModelIndex sourceIndexFor(const QString& fileHash,
-                                             const QString& userHash) const;
+                                             const QString& rowKey) const;
     [[nodiscard]] QModelIndex clientIndexFor(const QTreeView* view,
                                              const ClientListModel* model,
-                                             const QString& userHash) const;
+                                             const QString& rowKey) const;
     [[nodiscard]] DetailWalker makeDownloadWalker(const QString& fileHash);
 
     // -- Download list commands (MFC CDownloadListCtrl::OnCommand) -------------
@@ -352,9 +357,9 @@ private:
     void cleanupSelectedDownloadNames();   ///< Ctrl+F2, or F2 with several files selected
     void pasteDownloadLinks();        ///< MP_PASTE (Ctrl+V): eD2K and ed3k links
     [[nodiscard]] DetailWalker makeSourceWalker(const QString& parentHash,
-                                                const QString& userHash);
+                                                const ClientIdentity& source);
     [[nodiscard]] DetailWalker makeClientWalker(QTreeView* view, ClientListModel* model,
-                                                const QString& userHash);
+                                                const ClientIdentity& client);
 
     // Data models
     DownloadListModel* m_downloadModel = nullptr;

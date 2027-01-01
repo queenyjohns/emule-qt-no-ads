@@ -556,7 +556,7 @@
 // eMuleQt
 // collision-free for known.met / .part.met under the FT_ prefix.
 #define FT_KADNOTECACHE             0x90  // cached Kad notes-search results (filenames + comments, keyed by publisher)
-#define FT_MEDIAEXTRACTVER          0x91  // known.met only: version of the media extractor that last read the file
+#define FT_UPGRADEVER               0x91  // known.met only: version the file was last brought to (SharedFileUpgrade.h)
 #define FT_LASTREQUESTED            0x92  // known.met only: uint32 UTC time of the last upload request
 #define FT_NAMELOCKED               0x93  // .part.met only: uint8 1 = no auto-rename (user or auto renamed it)
 #define FT_CONTAINERCHECK           0x94  // known.met only: blob, fake-file header verdict (packContainerCheck)
@@ -564,7 +564,10 @@
 #define FT_POWERSHAREMODE           0x97  // known.met only: uint8 PowerShareMode override (0x96 is MorphXT's FT_ATSHARED)
 #define FT_SOURCEAVAILABILITY       0x98  // known.met only: blob, SourceAvailability::serialize
 #define FT_ED3KUPLOADED             0x99  // known.met only: uint64 bytes uploaded over ed3k (FT_ATTRANSFERRED is eD2K's)
+#define FT_AUDIOLANGUAGES           0x9B  // known.met only (ed3k: FileInfo.audio_langs): string, audio track languages, "fr,en" (normalizedLanguages)
 #define FT_POWERSHAREAUTO           0x9A  // known.met only: blob, uint8 flags (1 on, 2 guessed) + uint32 UTC of the last switch
+#define FT_SUBTITLELANGUAGES        0x9D  // known.met only (ed3k: FileInfo.sub_langs): string, subtitle track languages, as FT_AUDIOLANGUAGES
+#define FT_ADDEDON                  0x9C  // .part.met only: uint32 UTC time the download was added
 
 // eNode meta search rows (torrent/Usenet/web/container in eD2K results) — enodemeta/tags/tags.go.
 // 0x60-0x6F is unused under FT_ in stock, MorphXT and eMuleAI.
@@ -832,7 +835,8 @@
 #define ST_NATT_PROOF               0xA9    // u32 = 1: ed2k-server 0.9.88 takes the 36-byte proof 0x9F (OP_SERVERIDENT tag, not the c2c opcode)
 #define ST_NATT_IPV6                0xA7    // uint8 (NATTIPV6_*): ed2k-server#69 IPv6 hole punch (OP_SERVERIDENT tag)
 #define NATTIPV6_KEEPALIVE          0x01    // proof 0x9F taken over IPv6, 0x61 may carry the peer's IPv6 UDP endpoint
-#define NATTIPV6_OBFUSCATED         0x02    // server-key UDP over IPv6, key per /64 (unused: our proof 0x9F goes plain)
+#define NATTIPV6_OBFUSCATED         0x02    // server-key UDP over IPv6, key per /64 (our proof 0x9F goes plain, the foreign 0xA6 needs it)
+#define NATTIPV6_FOREIGN            0x04    // ed2k-server#70: takes the foreign 0xA6 over IPv6 (OP_SERVER_DESC_RES, next to its IPv6 in CT_MOD_IP_V6)
 #define ST_ED3K                     0xE3    // string: the server's index node as an ed3k:node link (ed3k ed2k-signals.md §3; OP_SERVERIDENT, OP_SERVER_DESC_RES)
 #define ST_NATT_TOKEN               0xAC    // hash16: ed2k-server 0.9.87 per-login 0x9F token (OP_SERVERIDENT tag, not the c2c opcode below); eNode-go: sent back in a login to the same server, it takes the live session over without a gap
 // c2c opcode, NOT a tag: 16 raw IPv6 bytes, no tag wrapper. Sent under OP_EDONKEYPROT (0xE3),

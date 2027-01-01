@@ -10,6 +10,8 @@
 #include "IndexerCaps.h"
 #include "IndexerConfig.h"
 
+#include "media/MediaFilter.h"
+
 #include <QList>
 #include <QString>
 #include <QUrl>
@@ -40,6 +42,9 @@ struct IndexerQuery {
     /// parameter); IndexerSearch drops rows outside them.
     qint64 minSize = 0;
     qint64 maxSize = 0;
+
+    /// Languages and video quality. Never sent either: IndexerSearch drops rows that don't match.
+    MediaFilter media;
 };
 
 /// @p query as asked of an indexer: unchanged, unless @p caps were probed and lack

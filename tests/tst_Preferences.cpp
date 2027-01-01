@@ -2,6 +2,7 @@
 /// @brief Unit tests for Preferences class (Module 16).
 
 #include "TestHelpers.h"
+#include "TestPorts.h"
 
 #include "app/AppConfig.h"
 #include "app/CoreSession.h"
@@ -241,9 +242,8 @@ private slots:
     void freeIpcPort_skipsHeldAndAvoided()
     {
         QTcpServer held;
-        QVERIFY(held.listen(QHostAddress::LocalHost, 0));
+        QVERIFY(held.listen(QHostAddress::LocalHost, eMule::testing::freePort()));
         const uint16 from = held.serverPort();
-        QVERIFY(from < 65000);
         QTcpServer next;
         const bool nextHeld = next.listen(QHostAddress::LocalHost, from + 1);
         const uint16 got = Preferences::freeIpcPort(QString(), from - 1, {uint16(from + 2)});
@@ -689,6 +689,26 @@ private slots:
         Preferences loaded;
         loaded.load(file);
         QCOMPARE(loaded.ed3kHideFallbackDays(), 0);
+    }
+
+    // who may browse the ed3k shares: friends by default, files of the anonymous key left out
+    void ed3kBrowse_roundTrips()
+    {
+        QTemporaryDir dir;
+        const QString file = dir.filePath(QStringLiteral("preferences.yml"));
+        Preferences prefs;
+        prefs.load(file);
+        QCOMPARE(prefs.ed3kBrowseAccess(), 1);
+        QVERIFY(!prefs.ed3kBrowseAnon());
+        prefs.setEd3kBrowseAccess(9);
+        QCOMPARE(prefs.ed3kBrowseAccess(), 2);
+        prefs.setEd3kBrowseAccess(0);
+        prefs.setEd3kBrowseAnon(true);
+        QVERIFY(prefs.save());
+        Preferences loaded;
+        loaded.load(file);
+        QCOMPARE(loaded.ed3kBrowseAccess(), 0);
+        QVERIFY(loaded.ed3kBrowseAnon());
     }
 
     // ed3k Kad record store RAM: 0 = engine default, clamped; YAML and IPC round trip
@@ -3073,6 +3093,20 @@ private slots:
         QCOMPARE(p2.hashingDiskLoad(), 55);
     }
 
+    void upgradeSharedFiles_isOnAndRoundTrips()
+    {
+        TempDir tmp;
+        const auto file = tmp.filePath(QStringLiteral("upgrade.yaml"));
+        Preferences p1;
+        p1.load(tmp.filePath(QStringLiteral("nonexistent_upgrade.yaml")));
+        QVERIFY(p1.upgradeSharedFiles());
+        p1.setUpgradeSharedFiles(false);
+        QVERIFY(p1.saveTo(file));
+        Preferences p2;
+        QVERIFY(p2.load(file));
+        QVERIFY(!p2.upgradeSharedFiles());
+    }
+
     // YAML-only: no IPC key, so it has to survive the file on its own
     void webServerCorsAllowedOrigins_roundTrip()
     {
@@ -3214,13 +3248,51 @@ private slots:
         Preferences p1;
         QVERIFY(p1.load(file));
         QCOMPARE(p1.skippedShareExtensions(),
-                 QStringList{QStringLiteral(".dctmp")} + Preferences::defaultSkippedShareFolders());
+                 QStringList{QStringLiteral(".dctmp")} + Preferences::defaultSkippedShareFolders()
+                     + Preferences::defaultSkippedSecrets());
         // removed by the user: stays removed
         p1.setSkippedShareExtensions({QStringLiteral(".dctmp")});
         QVERIFY(p1.saveTo(file));
         Preferences p2;
         QVERIFY(p2.load(file));
         QCOMPARE(p2.skippedShareExtensions(), QStringList{QStringLiteral(".dctmp")});
+
+        // saved with the folders, before keys and password stores were added (#371)
+        {
+            QFile f(file);
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            f.write("files:\n  skippedShareExtensions: [.dctmp, .env]\n  skippedShareDefaultsRev: 2\n");
+        }
+        Preferences p3;
+        QVERIFY(p3.load(file));
+        const QStringList now = p3.skippedShareExtensions();
+        QVERIFY(now.contains(QStringLiteral(".ssh/")) && now.contains(QStringLiteral("id_rsa")));
+        QVERIFY(!now.contains(QStringLiteral("@eadir/")));   // the user had removed it
+        QCOMPARE(now.count(QStringLiteral(".env")), 1);
+    }
+
+    void categoryFallback_keepsIncoming()
+    {
+        TempDir tmp;
+        Preferences p;
+        p.load(tmp.filePath(QStringLiteral("none.yaml")));
+        const QString incoming = tmp.filePath(QStringLiteral("in"));
+        const QString own = tmp.filePath(QStringLiteral("cat"));
+        QVERIFY(QDir().mkpath(incoming) && QDir().mkpath(own));
+        p.setIncomingDir(incoming);
+        DownloadCategory all;
+        DownloadCategory cat;
+        cat.title = QStringLiteral("NAS");
+        cat.incomingPath = own;
+        p.setCategories({all, cat});
+        QCOMPARE(p.incomingDirForCategory(1), QDir::cleanPath(own));
+        QVERIFY(QDir(own).removeRecursively());
+        QCOMPARE(p.incomingDirForCategory(1), incoming);
+        QTest::ignoreMessage(QtCriticalMsg, QRegularExpression(QStringLiteral("NAS.*not available.*film.mkv.*goes to")));
+        p.logCategoryFallback(1, incoming, QStringLiteral("film.mkv"));
+        QTest::failOnWarning(QRegularExpression(QStringLiteral("goes to")));
+        p.logCategoryFallback(1, own, QStringLiteral("film.mkv"));
+        p.logCategoryFallback(0, incoming, QStringLiteral("film.mkv"));
     }
 
     // -- Validation for new settings ------------------------------------------

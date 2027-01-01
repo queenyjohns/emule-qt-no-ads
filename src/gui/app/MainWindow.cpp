@@ -24,6 +24,8 @@
 #include "dialogs/SkinBrowserDialog.h"
 #include "dialogs/NetworkInfoDialog.h"
 #include "utils/AsyncMessageBox.h"
+#include "utils/BackgroundFileWriter.h"
+#include "utils/FileDialogs.h"
 #include "utils/RichTextCopy.h"
 #include "dialogs/ImportDownloadsDialog.h"
 #include "dialogs/IPFilterDialog.h"
@@ -95,6 +97,7 @@
 #include <QDragEnterEvent>
 #include <QActionGroup>
 #include <QAbstractButton>
+#include <QHash>
 #include <QApplication>
 #include <QPushButton>
 #include <QTreeView>
@@ -106,7 +109,6 @@
 #include <QTimer>
 #include <QCursor>
 #include <QDir>
-#include <QFileDialog>
 #include <QFont>
 #include <QHBoxLayout>
 #include <QIcon>
@@ -541,6 +543,7 @@ void MainWindow::applyFeatureTabs()
     m_torrentsShown = !isTabHidden(TabTorrents);
     m_hosterShown = !isTabHidden(TabHoster);
     m_usenetShown = !isTabHidden(TabUsenet);
+    updateConnectButton();   // names the enabled networks
 }
 
 void MainWindow::applyFeatureSwitches()
@@ -572,6 +575,11 @@ void MainWindow::onToolbarAction(QAction* action)
 
 void MainWindow::onConnectToggle()
 {
+    toggleNetworks(true);
+}
+
+void MainWindow::toggleNetworks(bool torrents)
+{
     if (!m_ipc || !m_ipc->isConnected())
         return;
 
@@ -592,22 +600,25 @@ void MainWindow::onConnectToggle()
             m_ipc->sendRequest(std::move(req));
         }
         // torrents go on, without DHT and trackers
-        if (thePrefs.btEnabled()) {
+        if (torrents && thePrefs.btEnabled()) {
             Ipc::IpcMessage req(Ipc::IpcMsgType::SetBtConnected);
             req.append(false);
             m_ipc->sendRequest(std::move(req));
         }
     } else {
-        Ipc::IpcMessage reqBt(Ipc::IpcMsgType::SetBtConnected);
-        reqBt.append(true);
-        m_ipc->sendRequest(std::move(reqBt));
+        if (torrents) {
+            Ipc::IpcMessage reqBt(Ipc::IpcMsgType::SetBtConnected);
+            reqBt.append(true);
+            m_ipc->sendRequest(std::move(reqBt));
+        }
 
         // The toolbar Connect brings up the networks the user has enabled (its
         // "auto" set). If both are disabled there is nothing to connect — surface
         // a popup instead of a silent no-op. (Explicit per-server connects go
         // through other paths and are not gated by these prefs.)
-        const bool ed2kEnabled = thePrefs.networkED2K();
-        const bool kadEnabled  = thePrefs.kadEnabled();
+        // "Disable eD2K" covers Kad too: the core refuses both
+        const bool ed2kEnabled = thePrefs.networkED2K() && !thePrefs.disableEd2k();
+        const bool kadEnabled  = thePrefs.kadEnabled() && !thePrefs.disableEd2k();
         const bool ed3kEnabled = thePrefs.ed3kEnabled();
 
         if (ed3kEnabled) {
@@ -963,7 +974,7 @@ void MainWindow::setConnectionOffline(bool offline, const QString& reason)
 }
 
 void MainWindow::setKadStatus(bool running, bool kadConnected, bool firewalled,
-                              bool firewalledVerified)
+                              bool firewalledVerified, bool buddyMissing)
 {
     m_kadRunning = running;
     m_kadConnected = kadConnected;
@@ -974,10 +985,16 @@ void MainWindow::setKadStatus(bool running, bool kadConnected, bool firewalled,
         m_transferPanel->setKadStatus(running, kadConnected);
 
     // Pane shows the full state where it fits, else the network name; colour carries the state
+    QString tip;
     if (kadConnected && !firewalled) {
         m_kadPaneText = tr("Kad: Connected");
         setStatusRole(m_statusKad, static_cast<int>(TextRole::Good));
         m_connStatus->setKadState(ConnectionStatusWidget::Connected);
+    } else if (kadConnected && buddyMissing) {
+        m_kadPaneText = tr("Kad: Connected (Firewalled, no buddy)");
+        tip = tr("No Kad buddy found yet: other firewalled clients cannot reach you through Kad");
+        setStatusRole(m_statusKad, static_cast<int>(TextRole::Info));
+        m_connStatus->setKadState(ConnectionStatusWidget::NoBuddy);
     } else if (kadConnected && firewalled) {
         m_kadPaneText = tr("Kad: Connected (Firewalled)");
         setStatusRole(m_statusKad, static_cast<int>(TextRole::Caution));
@@ -991,7 +1008,7 @@ void MainWindow::setKadStatus(bool running, bool kadConnected, bool firewalled,
         setStatusRole(m_statusKad, -1);
         m_connStatus->setKadState(ConnectionStatusWidget::Disconnected);
     }
-    m_statusKad->setToolTip(m_kadPaneText);
+    m_statusKad->setToolTip(tip.isEmpty() ? m_kadPaneText : m_kadPaneText + QLatin1Char('\n') + tip);
     updateNetworkPaneTexts();
     updateConnectButton();
     scheduleLowIdHint();
@@ -1950,12 +1967,17 @@ void MainWindow::buildToolsMenu()
         tr("Import Downloads (eM,eD,ON)..."),
         this, &MainWindow::onImportDownloads);
 
-    // #268, extended controls only (declutter switch)
-    if (thePrefs.showExtControls())
+    // #268, #371, extended controls only (declutter switch)
+    if (thePrefs.showExtControls()) {
         m_toolsMenu->addAction(
             skinIcon(QStringLiteral(":/icons/Incoming.ico")),
             tr("Backup Config..."),
             this, &MainWindow::onBackupConfig);
+        m_toolsMenu->addAction(
+            skinIcon(QStringLiteral(":/icons/Convert.ico")),
+            tr("Restore Config..."),
+            this, &MainWindow::onRestoreConfig);
+    }
 
     m_toolsMenu->addAction(
         skinIcon(QStringLiteral(":/icons/IPFilter.ico")),
@@ -2177,7 +2199,8 @@ void MainWindow::onBackupConfig()
     }
     // on the core's disk: a remote core gets its folder tree
     const QString dir = FolderPickerDialog::getExistingDirectory(
-        this, m_ipc, tr("Backup Config: folder for the backup"), QDir::homePath());
+        this, m_ipc, QStringLiteral("backupConfig"), tr("Backup Config: folder for the backup"), {},
+        QDir::homePath());
     if (!dir.isEmpty())
         requestConfigBackup(dir, false);
 }
@@ -2220,9 +2243,154 @@ void MainWindow::requestConfigBackup(const QString& dir, bool allowReadable)
                                 argStr(formatByteSize(m.value(QStringLiteral("bytes")).toInteger())));
         if (const auto failed = m.value(QStringLiteral("failed")).toInteger(); failed > 0)
             text += u'\n' + tr("%1 files could not be copied, see the log.").arg(failed);
-        text += QStringLiteral("\n\n") + tr("To restore: quit eMule Qt and its core, then copy the "
-                                              "folder's contents over the config folder.");
+        text += QStringLiteral("\n\n") + tr("To restore: Tools > Restore Config.");
         AsyncMessageBox::information(self, tr("Backup Config"), text);
+    });
+}
+
+void MainWindow::onRestoreConfig()
+{
+    if (!m_ipc || !m_ipc->isConnected()) {
+        QMessageBox::warning(this, tr("Restore Config"), tr("Not connected to the core."));
+        return;
+    }
+    // the folder backups were made in last
+    const QString dir = FolderPickerDialog::getExistingDirectory(
+        this, m_ipc, QStringLiteral("backupConfig"), tr("Restore Config: the eMuleQt-config-... folder of the backup"),
+        {}, QDir::homePath());
+    if (dir.isEmpty() || !m_ipc->isConnected())
+        return;
+    Ipc::IpcMessage req(Ipc::IpcMsgType::InspectConfigBackup);
+    req.append(dir);
+    m_ipc->sendRequest(std::move(req), [self = QPointer<MainWindow>(this)](const Ipc::IpcMessage& resp) {
+        if (!self || !resp.isValid())
+            return;
+        if (!resp.fieldBool(0)) {
+            AsyncMessageBox::warning(self, tr("Restore Config"),
+                                     tr("This folder cannot be restored: %1").arg(resp.fieldString(1)));
+            return;
+        }
+        self->confirmConfigRestore(resp.fieldMap(1));
+    });
+}
+
+void MainWindow::confirmConfigRestore(const QCborMap& info)
+{
+    const auto text = [&info](QLatin1StringView key) { return info.value(key).toString(); };
+    const auto number = [&info](QLatin1StringView key) { return info.value(key).toInteger(); };
+    const QString folder = text(QLatin1StringView("folder"));
+    const QString version = text(QLatin1StringView("version"));
+
+    const QHash<QString, QString> names{
+        {QStringLiteral("settings"), tr("settings and categories")},
+        {QStringLiteral("identity"), tr("identity keys")},
+        {QStringLiteral("credits"), tr("credits")},
+        {QStringLiteral("knownFiles"), tr("known files")},
+        {QStringLiteral("ed3k"), QStringLiteral("ed3k")},
+        {QStringLiteral("torrents"), tr("torrents")},
+        {QStringLiteral("usenet"), QStringLiteral("Usenet")},
+    };
+    QStringList parts;
+    for (const QCborValue& p : info.value(QLatin1StringView("parts")).toArray())
+        if (const QString name = names.value(p.toString()); !name.isEmpty())
+            parts.append(name);
+
+    QStringList lines{
+        QDir::toNativeSeparators(folder),
+        QString(),
+        tr("Made: %1").arg(epochToDisplayString(number(QLatin1StringView("created")))),
+        tr("eMule Qt version: %1").arg(version.isEmpty() ? tr("unknown") : version),
+        tr("Nick: %1").arg(text(QLatin1StringView("nick"))),
+        tr("%1 files, %2").arg(argStr(number(QLatin1StringView("files"))),
+                               argStr(formatByteSize(number(QLatin1StringView("bytes"))))),
+        tr("Contains: %1").arg(parts.join(QStringLiteral(", "))),
+    };
+    QStringList warnings;
+    if (info.value(QLatin1StringView("newer")).toBool())
+        warnings += tr("It was made by a newer version than the core's: settings this version does not know are lost.");
+    if (const auto failed = number(QLatin1StringView("failed")); failed > 0)
+        warnings += tr("It is incomplete: %1 files could not be copied when it was made.").arg(failed);
+    QStringList missing;
+    for (const QCborValue& m : info.value(QLatin1StringView("missing")).toArray())
+        missing.append(QDir::toNativeSeparators(m.toString()));
+    if (!missing.isEmpty())
+        warnings += tr("Incoming or temp folders of this backup are not there now: %1")
+                        .arg(missing.join(QStringLiteral(", ")));
+    if (!warnings.isEmpty())
+        lines << QString() << tr("Warning:") << warnings;
+    lines << QString()
+          << tr("The core restarts with this config. Everything since the backup (settings, credits, lists) goes "
+                "back to how it was. The current config is kept in a restore-backup folder inside the config "
+                "folder. Files in the incoming and temp folders are not touched, and the connection to the core "
+                "stays as it is set now.");
+
+    // Not exec(): this is an IPC reply (AsyncMessageBox.h)
+    auto* box = new QMessageBox(warnings.isEmpty() ? QMessageBox::Question : QMessageBox::Warning,
+                                tr("Restore Config"), lines.join(u'\n'), QMessageBox::Cancel, this);
+    box->setTextFormat(Qt::PlainText);
+    auto* restore = box->addButton(tr("Restore"), QMessageBox::AcceptRole);
+    box->setDefaultButton(QMessageBox::Cancel);
+    box->setAttribute(Qt::WA_DeleteOnClose);
+    connect(restore, &QAbstractButton::clicked, this, [this, folder] { requestConfigRestore(folder); });
+    ModalHost::open(box);
+}
+
+void MainWindow::requestConfigRestore(const QString& folder)
+{
+    if (!m_ipc || !m_ipc->isConnected()) {
+        AsyncMessageBox::warning(this, tr("Restore Config"), tr("Not connected to the core."));
+        return;
+    }
+    StatusBarNotifier::post(tr("Copying the config backup, then the core restarts..."));
+    Ipc::IpcMessage req(Ipc::IpcMsgType::RestoreConfig);
+    req.append(folder);
+    m_ipc->sendRequest(std::move(req), [self = QPointer<MainWindow>(this)](const Ipc::IpcMessage& resp) {
+        if (!self || !resp.isValid())
+            return;
+        if (!resp.fieldBool(0)) {
+            AsyncMessageBox::warning(self, tr("Restore Config"),
+                                     tr("Nothing was restored: %1").arg(resp.fieldString(1)));
+            return;
+        }
+        // One folder for both: the restored uistate.yml and searches are for the next GUI start
+        const QString coreDir = resp.fieldMap(1).value(QStringLiteral("configDir")).toString();
+        if (self->m_ipc->isLocalConnection() && AppConfig::sameDir(coreDir, AppConfig::configDir())) {
+            theUiState.setSavesHeld(true);
+            BackgroundFileWriter::instance().flush();   // queued ones before the core swaps the files
+        }
+        connect(self->m_ipc, &IpcClient::connected, self, &MainWindow::showRestoreResult,
+                static_cast<Qt::ConnectionType>(Qt::QueuedConnection | Qt::SingleShotConnection));
+    });
+}
+
+void MainWindow::showRestoreResult()
+{
+    if (!m_ipc)
+        return;
+    m_ipc->sendRequest(Ipc::IpcMessage(Ipc::IpcMsgType::GetRestoreResult),
+                       [self = QPointer<MainWindow>(this)](const Ipc::IpcMessage& resp) {
+        if (!self)
+            return;
+        const QCborMap m = resp.fieldMap(1);
+        const QString error = m.value(QStringLiteral("error")).toString();
+        const QString undo = QDir::toNativeSeparators(m.value(QStringLiteral("undoFolder")).toString());
+        if (!resp.isValid() || !resp.fieldBool(0) || !m.value(QStringLiteral("done")).toBool() || !error.isEmpty()) {
+            theUiState.setSavesHeld(false);
+            QString text = tr("The config was not restored: %1")
+                               .arg(error.isEmpty() ? tr("see the log of the core") : error);
+            if (!undo.isEmpty())
+                text += u'\n' + tr("Some files of the previous config are still in %1").arg(undo);
+            AsyncMessageBox::warning(self, tr("Restore Config"), text);
+            return;
+        }
+        QString text = tr("Config restored, %1 files.").arg(m.value(QStringLiteral("files")).toInteger())
+                       + QStringLiteral("\n\n")
+                       + tr("The previous config is in\n%1\nRestore that folder to undo this, or delete it once "
+                            "all is well.").arg(undo);
+        if (theUiState.savesHeld())
+            text += QStringLiteral("\n\n") + tr("Restart eMule Qt to load the restored window layout. Layout "
+                                                 "changes until then are not saved.");
+        AsyncMessageBox::information(self, tr("Restore Config"), text);
     });
 }
 
@@ -2579,10 +2747,9 @@ void MainWindow::onToolbarContextMenu(const QPoint& pos)
     auto* skinsMenu = menu.addMenu(tr("Toolbar Skins"));
 
     skinsMenu->addAction(tr("Select Toolbar Bitmap..."), this, [this]() {
-        const QString path = QFileDialog::getOpenFileName(
-            this, tr("Select Toolbar Bitmap"),
-            skinsDir(),
-            tr("Images (*.bmp *.png *.jpg);;All Files (*)"));
+        const QString path = FileDialogs::openFile(
+            this, QStringLiteral("toolbarBitmap"), tr("Select Toolbar Bitmap"),
+            tr("Images (*.bmp *.png *.jpg);;All Files (*)"), {}, skinsDir());
         if (path.isEmpty())
             return;
         theUiState.setToolbarSkinPath(path);
@@ -2591,8 +2758,8 @@ void MainWindow::onToolbarContextMenu(const QPoint& pos)
     });
 
     skinsMenu->addAction(tr("Select Toolbar Bitmap Directory..."), this, [this]() {
-        const QString dir = QFileDialog::getExistingDirectory(
-            this, tr("Select Toolbar Bitmap Directory"));
+        const QString dir = FileDialogs::folder(
+            this, QStringLiteral("toolbarBitmapFolder"), tr("Select Toolbar Bitmap Directory"));
         if (dir.isEmpty())
             return;
         // Look for first BMP/PNG in directory
@@ -2646,17 +2813,15 @@ void MainWindow::onToolbarContextMenu(const QPoint& pos)
     profilesMenu->menuAction()->setVisible(thePrefs.showExtControls());   // advanced mode only
 
     profilesMenu->addAction(tr("Select Skin File..."), this, [this]() {
-        const QString path = QFileDialog::getOpenFileName(
-            this, tr("Select Skin Profile"),
-            skinsDir(),
-            tr("Skin Files (*.eMuleSkin.ini);;All Files (*)"));
+        const QString path = FileDialogs::openFile(
+            this, QStringLiteral("skinProfile"), tr("Select Skin Profile"),
+            tr("Skin Files (*.eMuleSkin.ini);;All Files (*)"), {}, skinsDir());
         if (!path.isEmpty())
             applySkinProfile(path);
     });
 
     profilesMenu->addAction(tr("Select Skin Directory..."), this, [this]() {
-        const QString dir = QFileDialog::getExistingDirectory(
-            this, tr("Select Skin Directory"));
+        const QString dir = FileDialogs::folder(this, QStringLiteral("skinProfileFolder"), tr("Select Skin Directory"));
         if (dir.isEmpty())
             return;
         QDir d(dir);
@@ -2747,6 +2912,21 @@ void MainWindow::onToolbarContextMenu(const QPoint& pos)
 
 void MainWindow::updateConnectButton()
 {
+    if (m_transferPanel) {
+        const ConnectButtonState state = connectButtonState();
+        // names what a click acts on, as toggleNetworks()
+        const bool connects = state == ConnectButtonState::Connect;
+        const bool ed2kOff = thePrefs.disableEd2k();
+        QStringList networks;
+        if (connects ? thePrefs.networkED2K() && !ed2kOff : m_ed2kConnected || m_ed2kConnecting)
+            networks << QStringLiteral("eD2K");
+        if (connects ? thePrefs.kadEnabled() && !ed2kOff : m_kadRunning)
+            networks << QStringLiteral("Kad");
+        if (connects ? thePrefs.ed3kEnabled() : m_ed3kRunning)
+            networks << QStringLiteral("ed3k");
+        m_transferPanel->setNetworksState(state == ConnectButtonState::Disconnect,
+                                          state == ConnectButtonState::Cancel, networks);
+    }
     // Connect can be removed via Customize Toolbar (#93)
     if (!m_connectAction) {
         updateTrayIcon();
@@ -3153,6 +3333,7 @@ void MainWindow::setupPages()
 
     connect(m_transferPanel, &TransferPanel::networkDetailsRequested, this, &MainWindow::showNetworkDetails);
     connect(m_transferPanel, &TransferPanel::networkPreviewRequested, this, &MainWindow::previewNetworkJob);
+    connect(m_transferPanel, &TransferPanel::connectToggleRequested, this, [this] { toggleNetworks(false); });
     connect(m_transferPanel, &TransferPanel::connectionOptionsRequested, this,
             [this] { showOptionsDialog(OptionsDialog::PageConnection); });
 
@@ -3325,6 +3506,7 @@ QColor ConnectionStatusWidget::colorForState(State s)
     switch (s) {
     case Connected:    return QColor(0x00, 0xAA, 0x00); // green
     case Firewalled:   return QColor(0xDD, 0xAA, 0x00); // yellow/amber
+    case NoBuddy:      return QColor(0x1E, 0x6F, 0xFF); // blue
     case Disconnected: return QColor(0xCC, 0x22, 0x22); // red
     }
     return QColor(0xCC, 0x22, 0x22);
@@ -3332,12 +3514,14 @@ QColor ConnectionStatusWidget::colorForState(State s)
 
 void ConnectionStatusWidget::paintEvent(QPaintEvent* /*event*/)
 {
-    // When using original icons, draw one of the 9 ConnectedXY.ico icons
+    // When using original icons, draw one of the 9 ConnectedXY.ico icons, or for Kad
+    // without a buddy one of our 3 (scripts/generate_nobuddy_icons.py)
     if (thePrefs.useOriginalIcons()) {
         auto stateTag = [](State s) -> QLatin1String {
             switch (s) {
             case Connected:    return QLatin1String("High");
             case Firewalled:   return QLatin1String("Low");
+            case NoBuddy:      return QLatin1String("NoBuddy");
             case Disconnected: return QLatin1String("Not");
             }
             return QLatin1String("Not");

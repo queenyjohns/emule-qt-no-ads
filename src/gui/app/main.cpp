@@ -78,11 +78,13 @@ static void unixSignalHandler(int)
 #include "utils/Appearance.h"
 #include "utils/BackgroundFileWriter.h"
 #include "utils/ColumnTooltip.h"
+#include "utils/FocusMarker.h"
 #include "utils/SafeRemove.h"
 #include "utils/PreviewLauncher.h"
 #include "utils/MessageBoxButtonOrder.h"
 #include "utils/SpinBoxWidth.h"
 #include "utils/CountryFlags.h"
+#include "utils/FileTypeIcons.h"
 #include "utils/FileAssociation.h"
 #include "utils/FileMissingNotice.h"
 #include "utils/StatusBarNotifier.h"
@@ -1101,6 +1103,7 @@ int main(int argc, char* argv[])
     if (!cli.screenshotMode())
         eMule::theUiState.countStart();
     eMule::CountryFlags::setSettings(eMule::theUiState.showCountryFlags());
+    eMule::setSystemFileIcons(eMule::theUiState.systemFileIcons());
 
     // Start the core now, so it loads while the window is built instead of after.
     // After the seeding above: the daemon seeds the same files. A core that is
@@ -1152,6 +1155,9 @@ int main(int argc, char* argv[])
     // Yes/No order of every message box per platform style guide, native or not
     eMule::MessageBoxButtonOrder messageBoxOrder;
     app.installEventFilter(&messageBoxOrder);
+
+    // The widget with the keyboard focus gets a frame
+    new eMule::FocusMarker(&app);
 
     // Number fields of every dialog wide enough for their text, one width per dialog
     eMule::SpinBoxWidth::DialogFilter spinBoxWidth;
@@ -1500,7 +1506,8 @@ int main(int argc, char* argv[])
                     info.value(QStringLiteral("running")).toBool(),
                     info.value(QStringLiteral("connected")).toBool(),
                     info.value(QStringLiteral("firewalled")).toBool(),
-                    info.value(QStringLiteral("firewalledVerified")).toBool());
+                    info.value(QStringLiteral("firewalledVerified")).toBool(),
+                    info.value(QStringLiteral("buddyMissing")).toBool());
                 mainWindow.setNetworkStats(
                     static_cast<quint32>(info.value(QStringLiteral("ed2kUsers")).toInteger()),
                     static_cast<quint32>(info.value(QStringLiteral("ed2kFiles")).toInteger()),
@@ -1773,7 +1780,8 @@ int main(int argc, char* argv[])
                 info.value(QStringLiteral("running")).toBool(),
                 info.value(QStringLiteral("connected")).toBool(),
                 info.value(QStringLiteral("firewalled")).toBool(),
-                info.value(QStringLiteral("firewalledVerified")).toBool());
+                info.value(QStringLiteral("firewalledVerified")).toBool(),
+                info.value(QStringLiteral("buddyMissing")).toBool());
             mainWindow.setNetworkStats(
                 static_cast<quint32>(info.value(QStringLiteral("ed2kUsers")).toInteger()),
                 static_cast<quint32>(info.value(QStringLiteral("ed2kFiles")).toInteger()),
@@ -1801,8 +1809,17 @@ int main(int argc, char* argv[])
             const auto kind = static_cast<NotifierEvent>(msg.fieldInt(0));
             const bool added = kind == NotifierEvent::DownloadAdded;
             const QCborArray exposed = kind == NotifierEvent::Ed3kAnonExposed ? msg.fieldArray(2) : QCborArray();
-            const eMule::NotifierText note = eMule::notifierEventText(
-                kind, msg.fieldString(1), added ? msg.fieldInt(2) : exposed.at(1).toInteger(), exposed.at(0).toString());
+            qint64 total = added ? msg.fieldInt(2) : exposed.at(1).toInteger();
+            QString more = exposed.at(0).toString();
+            if (kind == NotifierEvent::DriveLost) {
+                constexpr qsizetype kFoldersMax = 3;
+                QStringList folders;
+                for (const QCborValue& v : msg.fieldArray(2))
+                    folders << QDir::toNativeSeparators(v.toString());
+                total = folders.size();
+                more = folders.mid(0, kFoldersMax).join(u'\n');
+            }
+            const eMule::NotifierText note = eMule::notifierEventText(kind, msg.fieldString(1), total, more);
             const bool wanted = added ? eMule::thePrefs.notifyOnDownloadAdded()
                               : note.urgent ? eMule::thePrefs.notifyOnUrgent()
                                             : eMule::thePrefs.notifyOnDownloadFinished();

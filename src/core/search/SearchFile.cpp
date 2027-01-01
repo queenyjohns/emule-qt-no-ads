@@ -3,6 +3,7 @@
 /// @brief Search result file entry — port of MFC CSearchFile.
 
 #include "search/SearchFile.h"
+#include "media/MediaInfo.h"
 #include "protocol/Tag.h"
 #include "utils/Log.h"
 
@@ -267,7 +268,27 @@ SearchFile::SearchFile(const SearchFile* other)
     , m_ed3kSetFiles(other->m_ed3kSetFiles)
     , m_ed3kSetSize(other->m_ed3kSetSize)
     , m_ed3kJudged(other->m_ed3kJudged)
+    , m_audioLanguages(other->m_audioLanguages)
+    , m_subtitleLanguages(other->m_subtitleLanguages)
+    , m_statedResolution(other->m_statedResolution)
 {
+}
+
+void SearchFile::addAudioLanguages(const QStringList& stated)
+{
+    if (!stated.isEmpty())
+        m_audioLanguages = normalizedLanguages(m_audioLanguages + stated);
+}
+
+void SearchFile::addSubtitleLanguages(const QStringList& stated)
+{
+    if (!stated.isEmpty())
+        m_subtitleLanguages = normalizedLanguages(m_subtitleLanguages + stated);
+}
+
+QStringList SearchFile::videoQuality() const
+{
+    return videoQualityOf(fileName(), m_statedResolution);
 }
 
 void SearchFile::addAICHVoter(const Address& from)

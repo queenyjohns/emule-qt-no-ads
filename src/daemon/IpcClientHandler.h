@@ -239,8 +239,8 @@ private:
     void handleGetKadStats(const Ipc::IpcMessage& msg);
     void handleGetClientStats(const Ipc::IpcMessage& msg);
     void handleBootstrapKad(const Ipc::IpcMessage& msg);
-    /// BtBridge::setConnected(), applied to the engine
-    void setBtConnected(bool on);
+    /// BtBridge::resumeConnected(), applied to the engine
+    void resumeBt();
     void handleImportKadNodes(const Ipc::IpcMessage& msg);
     void handleDisconnectKad(const Ipc::IpcMessage& msg);
     void handleGetKadSearches(const Ipc::IpcMessage& msg);
@@ -261,6 +261,9 @@ private:
     void handleFindLegacyProfiles(const Ipc::IpcMessage& msg);
     void handleImportLegacyProfile(const Ipc::IpcMessage& msg);
     void handleBackupConfig(const Ipc::IpcMessage& msg);
+    void handleInspectConfigBackup(const Ipc::IpcMessage& msg);
+    void handleRestoreConfig(const Ipc::IpcMessage& msg);
+    void handleGetRestoreResult(const Ipc::IpcMessage& msg);
     void handleRemoveConvertJob(const Ipc::IpcMessage& msg);
     void handleRetryConvertJob(const Ipc::IpcMessage& msg);
     void handleStopDownload(const Ipc::IpcMessage& msg);
@@ -285,6 +288,7 @@ private:
     void handleBrowseDirectory(const Ipc::IpcMessage& msg);
     void handleListFolders(const Ipc::IpcMessage& msg);
     void handleCheckFolders(const Ipc::IpcMessage& msg);
+    void handleScanShareFolders(const Ipc::IpcMessage& msg);
     void handleListenIpcAddress(const Ipc::IpcMessage& msg);
     void handleGetSharedDirState(const Ipc::IpcMessage& msg);
 

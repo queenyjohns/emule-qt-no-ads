@@ -56,6 +56,7 @@ constexpr qint64 kCopyChunk = 1 << 20;
 constexpr qsizetype kNickMax = 64;
 constexpr qsizetype kMediaTagMax = 128;
 constexpr qsizetype kCodecMax = 32;
+constexpr qsizetype kLangsMax = 64;
 /// the index while hashing: rewritten at most this often (values are on disk at once)
 constexpr int kHashRunSaveDelayMs = 30'000;
 /// a file read this long is named in the progress line (a cloud mount: minutes per file)
@@ -247,12 +248,23 @@ std::optional<SharedEntry> Ed3kShared::entryOf(const KnownFile& file)
     extra.album = clipUtf8(file.getStrTagValue(FT_MEDIA_ALBUM), kMediaTagMax);
     extra.title = clipUtf8(file.getStrTagValue(FT_MEDIA_TITLE), kMediaTagMax);
     e.codec = clipUtf8(file.getStrTagValue(FT_MEDIA_CODEC), kCodecMax);
-    if (!extra.comment.isEmpty() || !extra.artist.isEmpty() || !extra.album.isEmpty() || !extra.title.isEmpty())
+    e.audioLangs = clipLangs(file.getStrTagValue(FT_AUDIOLANGUAGES), kLangsMax);
+    extra.subLangs = clipLangs(file.getStrTagValue(FT_SUBTITLELANGUAGES), kLangsMax);
+    if (!extra.comment.isEmpty() || !extra.subLangs.isEmpty() || !extra.artist.isEmpty() || !extra.album.isEmpty() || !extra.title.isEmpty())
         e.extra = std::move(extra);
     e.ed3kOnly = file.isEd3kOnly();
     e.fileDate = file.utcFileDate();
     e.powerShared = file.isPowerShared();
     return e;
+}
+
+QString Ed3kShared::clipLangs(const QString& langs, qsizetype bytes)
+{
+    // whole tags only: half a tag is another language
+    QString out = langs;
+    while (out.toUtf8().size() > bytes)
+        out.truncate(std::max<qsizetype>(0, out.lastIndexOf(u',')));
+    return out;
 }
 
 QString Ed3kShared::clipUtf8(const QString& s, qsizetype bytes)
@@ -344,6 +356,7 @@ void Ed3kShared::stop()
     }
     closeAll();
     m_files.clear();
+    emit browsableChanged();
     m_aliasPending.clear();
     m_members.clear();
     m_hashQueues.clear();
@@ -395,6 +408,20 @@ void Ed3kShared::forEachSharedRoot(const std::function<void(const QByteArray&, c
         if (const auto c = m_cache.find(md4); c != m_cache.end())
             fn(md4, c->second.root);
     }
+}
+
+std::vector<Ed3kShared::Browsable> Ed3kShared::browsable(bool anonToo) const
+{
+    std::vector<Browsable> out;
+    for (const auto& [md4, f] : m_files) {
+        if (!f.shared || f.declined || f.aliasOnly)
+            continue;
+        const auto c = m_cache.find(md4);
+        if (c == m_cache.end() || (!anonToo && keyOf(c->second.root) == ffi::KeyKind::Anon))
+            continue;
+        out.push_back({f.entry.path, fileInfoOf(f, c->second.root, c->second.size)});
+    }
+    return out;
 }
 
 bool Ed3kShared::reopen(const ffi::Root& root)
@@ -521,6 +548,7 @@ bool Ed3kShared::moveFileKey(const ffi::Root& root, ffi::KeyKind key, const QByt
         }
         m_session.hide().record(root, key);
         share(f, c->second);
+        emit browsableChanged(true);   // also when it could not be shared again
         pumpSession();
         return true;
     }
@@ -564,6 +592,7 @@ void Ed3kShared::onHideChanged(bool hiding)
             share(f, c->second);
         }
     }
+    emit browsableChanged();
 }
 
 QString Ed3kShared::cachePath() const
@@ -769,6 +798,7 @@ void Ed3kShared::onFileRelocated(const SharedEntry& entry)
             c->second.path = entry.path;
             scheduleSave(kOwner);
         }
+        emit browsableChanged();
         return;
     }
     remove(entry.md4);
@@ -1078,6 +1108,7 @@ void Ed3kShared::remove(const QByteArray& md4)
         m_members.erase(f.member);
     m_files.erase(it);
     // a queued hash of it finds no file and is skipped
+    emit browsableChanged();
 }
 
 void Ed3kShared::share(File& f, Hashed& h)
@@ -1133,6 +1164,7 @@ void Ed3kShared::share(File& f, Hashed& h)
     }
     publishFile(f, h.root, h.size);
     emit publishedChanged(f.entry.md4);
+    emit browsableChanged();
     emit fileShared(f.entry.md4);
 }
 
@@ -1141,16 +1173,8 @@ void Ed3kShared::publishFile(File& f, const ffi::Root& root, std::uint64_t size)
     auto* e = m_session.engine();
     if (!e)
         return;
-    const std::string name = utf8(f.entry.name);
     const bool anon = keyOf(root) == ffi::KeyKind::Anon;
-    const auto ed2k = anon ? std::nullopt : ed2kOf(f.entry);
-    // sources 1: this node, the file held complete (Protocol.md §10.7)
-    // was: const ffi::FileInfo info{h.root, h.size, name, ed2k, 1, 0, 0, 0, 0, 0};
-    ffi::FileInfo info{root, size, name, ed2k, 1, 0, f.entry.duration, f.entry.bitrate, 0, 0};
-    info.artist = utf8(f.entry.extra->artist);
-    info.album = utf8(f.entry.extra->album);
-    info.title = utf8(f.entry.extra->title);
-    info.codec = utf8(f.entry.codec);
+    const ffi::FileInfo info = fileInfoOf(f, root, size);
     // was: ToDo: keywords (Publish::Both) for files the user wants found over ed3k search
     // (done: every shared file, as eD2K's share list; only the source while holding back)
     // if (auto ok = e->publish(t, info, ffi::Publish::Source); !ok)
@@ -1192,6 +1216,21 @@ void Ed3kShared::publishFile(File& f, const ffi::Root& root, std::uint64_t size)
     // was: publishEd2kAlias(f, root, size); (one engine call per file in the scan's pass)
     if (!m_holdBack && !anon && !declined && ed2kOf(f.entry))
         queueEd2kAlias(f, f.entry.md4);
+}
+
+ffi::FileInfo Ed3kShared::fileInfoOf(const File& f, const ffi::Root& root, std::uint64_t size) const
+{
+    const auto ed2k = keyOf(root) == ffi::KeyKind::Anon ? std::nullopt : ed2kOf(f.entry);
+    // sources 1: this node, the file held complete (Protocol.md §10.7)
+    // was: const ffi::FileInfo info{h.root, h.size, name, ed2k, 1, 0, 0, 0, 0, 0};
+    ffi::FileInfo info{root, size, utf8(f.entry.name), ed2k, 1, 0, f.entry.duration, f.entry.bitrate, 0, 0};
+    info.artist = utf8(f.entry.extra->artist);
+    info.album = utf8(f.entry.extra->album);
+    info.title = utf8(f.entry.extra->title);
+    info.codec = utf8(f.entry.codec);
+    info.audioLangs = utf8(f.entry.audioLangs);
+    info.subLangs = utf8(f.entry.extra->subLangs);
+    return info;
 }
 
 void Ed3kShared::publishEd2kAlias(File& f, const ffi::Root& root, std::uint64_t size)
@@ -1296,6 +1335,8 @@ void Ed3kShared::onDeclinedChanged()
         emit publishedChanged(md4);
     }
     if (out > 0 || again > 0)
+        emit browsableChanged(true);
+    if (out > 0 || again > 0)
         logInfo(QStringLiteral("decline list changed: %1 shared file(s) withdrawn, %2 published again").arg(out).arg(again));
     pumpSession();
 }
@@ -1345,6 +1386,12 @@ void Ed3kShared::hashNext()
                     f->second.mtimeMs = stat.mtimeMs;
                 if (shareCached(md4, path, stat, volume))
                     return;
+                // gone: tried again later. was: read anyway; back before the read, its date
+                // never fit and it was left out for good
+                if (!stat.isFile) {
+                    hashDone(md4, path, stat.mtimeMs, std::nullopt, volume);
+                    return;
+                }
                 startHash(md4, path, stat.mtimeMs, volume);
             });
             break;
@@ -1386,8 +1433,6 @@ void Ed3kShared::startHash(const QByteArray& md4, const QString& path, qint64 mt
     auto step = std::make_shared<FileStep>();
     m_hashReads[volume] = HashRead{path, f != m_files.end() ? f->second.entry.size : 0, step, fileTimer};
     hashInBackground(path, [this, md4, path, mtime, fileTimer, volume](std::optional<FileHash> hashed) {
-        m_hashingVolumes.erase(volume);
-        m_hashReads.erase(volume);
         if (hashed) {
             ++m_runFiles;
             m_runBytes += static_cast<qint64>(hashed->size);
@@ -1395,12 +1440,20 @@ void Ed3kShared::startHash(const QByteArray& md4, const QString& path, qint64 mt
                 logInfo(QStringLiteral("Hashed \"%1\" (%2 bytes) in %3 ms")
                             .arg(argStr(QDir::toNativeSeparators(path)), argStr(hashed->size), argStr(fileTimer.elapsed())));
         }
-        onHashed(md4, path, mtime, hashed);
-        hashNext();
-        if (m_hashingVolumes.empty())
-            endHashRun();
-        pumpSession();
+        hashDone(md4, path, mtime, hashed, volume);
     }, withEd2k, std::move(step));
+}
+
+void Ed3kShared::hashDone(const QByteArray& md4, const QString& path, qint64 mtimeMs, const std::optional<FileHash>& hashed,
+                          const QString& volume)
+{
+    m_hashingVolumes.erase(volume);
+    m_hashReads.erase(volume);
+    onHashed(md4, path, mtimeMs, hashed);
+    hashNext();
+    if (m_hashingVolumes.empty())
+        endHashRun();
+    pumpSession();
 }
 
 void Ed3kShared::onHashed(const QByteArray& md4, const QString& path, qint64 mtimeMs, const std::optional<FileHash>& hashed)
@@ -1554,6 +1607,23 @@ void Ed3kShared::refreshPriorities()
             f.entry.extra.edit().comment = e->extra->comment;
         if (c != m_cache.end() && changed)
             publishNote(f, c->second.root);
+        // media info read again (SharedFileUpgrade): the engine swaps the tags and stores
+        // the keyword records again within 24 h
+        if (!e->sameMedia(f.entry)) {
+            f.entry.duration = e->duration;
+            f.entry.bitrate = e->bitrate;
+            f.entry.codec = e->codec;
+            f.entry.audioLangs = e->audioLangs;
+            if (f.entry.extra || e->extra) {
+                auto& extra = f.entry.extra.edit();
+                extra.artist = e->extra->artist;
+                extra.album = e->extra->album;
+                extra.title = e->extra->title;
+                extra.subLangs = e->extra->subLangs;
+            }
+            if (c != m_cache.end() && f.keywords && !f.declined && !m_holdBack)
+                (void)publishShared(fileInfoOf(f, c->second.root, c->second.size));
+        }
     }
 }
 
@@ -2058,7 +2128,7 @@ HeapEstimate::Parts Ed3kShared::memoryParts() const
     std::size_t files = table(m_aliasOnly);
     for (const auto& [md4, f] : m_files) {
         // path and MD4 are shared with m_cache as a rule: counted there
-        files += kHeapNode + sizeof(md4) + sizeof(f) + of(f.entry.name) + of(f.entry.codec);
+        files += kHeapNode + sizeof(md4) + sizeof(f) + of(f.entry.name) + of(f.entry.codec) + of(f.entry.audioLangs);
         if (f.alias)
             files += sizeof(AliasOut) + kHeapBlock / 2;
     }

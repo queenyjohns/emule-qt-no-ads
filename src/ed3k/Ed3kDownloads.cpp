@@ -158,6 +158,28 @@ void Ed3kDownloads::setDirs(const QStringList& tempDirs, const QString& incoming
         saveNow();
 }
 
+void Ed3kDownloads::updateDirs(const QStringList& tempDirs, const QString& incomingDir)
+{
+    if (incomingDir != m_incomingDir) {
+        m_incomingDir = incomingDir;
+        // targets under the old dir are relative in their .met: written again, else they move at the next start
+        bool dirty = false;
+        for (auto& [root, e] : m_entries)
+            if (e.info.state != Ed3kDownloadInfo::State::Complete && !e.info.targetPath.isEmpty())
+                e.metDirty = dirty = true;
+        if (dirty)
+            saveNow();
+    }
+    QStringList temps;
+    for (const QString& d : tempDirs)
+        if (!d.isEmpty() && !temps.contains(d))
+            temps.append(d);
+    if (temps == m_tempDirs)
+        return;
+    m_tempDirs = temps;
+    scanTempDirs();
+}
+
 std::expected<void, QString> Ed3kDownloads::add(const Ed3kDownloadSpec& spec)
 {
     if (spec.size == 0)
@@ -1182,8 +1204,11 @@ void Ed3kDownloads::endCompletion(Entry& e)
 QString Ed3kDownloads::targetOf(const Entry& e)
 {
     QString target = e.info.targetPath;
-    if (target.isEmpty())
-        target = QDir(destDirOf(e.info)).filePath(e.info.name);
+    if (target.isEmpty()) {
+        const QString dir = destDirOf(e.info);
+        thePrefs.logCategoryFallback(e.info.category, dir, e.info.name);
+        target = QDir(dir).filePath(e.info.name);
+    }
     // a target of another machine (an imported .met) that cannot be made here: the incoming dir
     if (!QDir().mkpath(QFileInfo(target).absolutePath()) && !m_incomingDir.isEmpty()) {
         logWarning(QStringLiteral("cannot create the folder of %1: \"%2\" goes to the incoming dir").arg(target, e.info.name));
@@ -1595,7 +1620,12 @@ void Ed3kDownloads::launchScan()
             // opened at once: its .hashes too, not on the main thread
             if (*e && (*e)->info.state == Ed3kDownloadInfo::State::Downloading)
                 loadHashes(**e);
-            return [this, metPath, e] { takeUp(metPath, std::move(*e)); };
+            return [this, metPath, incoming, e] {
+                // updateDirs() meanwhile: the relative target is written again
+                if (*e && incoming != m_incomingDir && !(*e)->info.targetPath.isEmpty())
+                    (*e)->metDirty = true;
+                takeUp(metPath, std::move(*e));
+            };
         },
         [this](bool last) {
             if (last)

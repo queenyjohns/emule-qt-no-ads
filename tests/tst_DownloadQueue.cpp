@@ -7,6 +7,7 @@
 #include "app/CoreOps.h"
 #include "TestFixtures.h"
 #include "TestHelpers.h"
+#include "TestPorts.h"
 #include "utils/BackgroundFileWriter.h"
 #include "utils/TimeUtils.h"
 #include "app/AppContext.h"
@@ -154,6 +155,7 @@ private slots:
     void udpFileNotFound_ignoredWhileDownloading();
     void deadSource_ipv6SourcesAreToldApartByAddress();
     void checkAndAddSource_adoptsKnownClient();
+    void adoptTempDir_tellsTheHookOnce();
     void checkAndAddSource_ipv6Dedup();
     void sourceIndex_followsAnIdentityThatChanges();
     void sourceIndex_forgetsARemovedSource();
@@ -3281,7 +3283,7 @@ void tst_DownloadQueue::process_udpReaskWindowIsDisjointFromTheTcpReask()
     // ...nor with nowhere to send the datagram. The flag under test is only raised once
     // the packet is actually handed to the socket, so the socket has to exist.
     ClientUDPSocket clientUDP;
-    QVERIFY(clientUDP.rebind(0));
+    QVERIFY(clientUDP.rebind(eMule::testing::freePort()));
     theApp.clientUDP = &clientUDP;
     const auto restoreUDP = qScopeGuard([] { theApp.clientUDP = nullptr; });
 
@@ -4727,6 +4729,28 @@ void tst_DownloadQueue::deadSource_ipv6SourcesAreToldApartByAddress()
     dq.deleteAll();
 }
 
+// "Move to folder": the engines with their own temp dir list hear of a new one, once
+void tst_DownloadQueue::adoptTempDir_tellsTheHookOnce()
+{
+    const QStringList saved = thePrefs.tempDirs();
+    int calls = 0;
+    const auto restore = qScopeGuard([&saved] {
+        ops::setTempDirAdoptedHook({});
+        thePrefs.setTempDirs(saved);
+    });
+    QTemporaryDir dir;
+    QStringList seen;
+    ops::setTempDirAdoptedHook([&] {
+        ++calls;
+        seen = thePrefs.tempDirs();
+    });
+    ops::adoptTempDir(dir.path());
+    QCOMPARE(calls, 1);
+    QCOMPARE(seen, saved + QStringList{QDir::cleanPath(dir.path())});
+    ops::adoptTempDir(dir.path());   // listed already
+    QCOMPARE(calls, 1);
+}
+
 // A new source for a peer we already know (say, one on our upload queue) adopts that
 // instance instead of adding a second one. MFC DownloadQueue.cpp:508-521.
 void tst_DownloadQueue::checkAndAddSource_adoptsKnownClient()
@@ -4963,6 +4987,8 @@ void tst_DownloadQueue::clientDetails_carryWhatMfcsDialogNeeds()
     client.setDownDatarate(1234);
 
     QCborMap m = Ipc::toCborDetailed(client, theApp);
+    // no hello yet: named by its row, not by the zero hash (issue #370)
+    QCOMPARE(m.value(QStringLiteral("detailsKey")).toString(), QStringLiteral("client:%1").arg(client.rowId()));
     QCOMPARE(m.value(QStringLiteral("creditsKnown")).toBool(), false);
     QCOMPARE(m.value(QStringLiteral("uploadIdle")).toBool(), true);
     QCOMPARE(m.value(QStringLiteral("identification")).toString(), QStringLiteral("none"));
@@ -4981,6 +5007,9 @@ void tst_DownloadQueue::clientDetails_carryWhatMfcsDialogNeeds()
     // no crypto set up here: MFC reads that as "not supported"
     QCOMPARE(m.value(QStringLiteral("identification")).toString(), QStringLiteral("none"));
     client.setCredits(nullptr);
+
+    client.setUserHash(userHash);
+    QVERIFY(!Ipc::toCbor(client).contains(QStringLiteral("detailsKey")));
 }
 
 QTEST_GUILESS_MAIN(tst_DownloadQueue)

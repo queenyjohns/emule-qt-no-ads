@@ -102,6 +102,10 @@ static QString ipcMsgTypeName(Ipc::IpcMsgType type)
     case T::GetSchedules:         return QStringLiteral("GetSchedules");
     case T::SaveSchedules:        return QStringLiteral("SaveSchedules");
     case T::ScanImportFolder:     return QStringLiteral("ScanImportFolder");
+    case T::BackupConfig:         return QStringLiteral("BackupConfig");
+    case T::InspectConfigBackup:  return QStringLiteral("InspectConfigBackup");
+    case T::RestoreConfig:        return QStringLiteral("RestoreConfig");
+    case T::GetRestoreResult:     return QStringLiteral("GetRestoreResult");
     case T::GetConvertJobs:       return QStringLiteral("GetConvertJobs");
     case T::RemoveConvertJob:     return QStringLiteral("RemoveConvertJob");
     case T::RetryConvertJob:      return QStringLiteral("RetryConvertJob");
@@ -119,6 +123,7 @@ static QString ipcMsgTypeName(Ipc::IpcMsgType type)
     case T::MoveDownloads:        return QStringLiteral("MoveDownloads");
     case T::ListFolders:          return QStringLiteral("ListFolders");
     case T::CheckFolders:         return QStringLiteral("CheckFolders");
+    case T::ScanShareFolders:     return QStringLiteral("ScanShareFolders");
     case T::ListenIpcAddress:     return QStringLiteral("ListenIpcAddress");
     case T::DeleteSharedFile:     return QStringLiteral("DeleteSharedFile");
     case T::UnshareFile:          return QStringLiteral("UnshareFile");
@@ -239,6 +244,7 @@ static QString ipcMsgTypeName(Ipc::IpcMsgType type)
     case T::InspectTorrentFile:   return QStringLiteral("InspectTorrentFile");
     case T::SetBtConnected:       return QStringLiteral("SetBtConnected");
     case T::SetTorrentCategory:   return QStringLiteral("SetTorrentCategory");
+    case T::RenameTorrent:        return QStringLiteral("RenameTorrent");
     case T::GetBtStats:           return QStringLiteral("GetBtStats");
     case T::CreateTorrent:        return QStringLiteral("CreateTorrent");
     case T::CancelTorrentCreation: return QStringLiteral("CancelTorrentCreation");
@@ -262,6 +268,7 @@ static QString ipcMsgTypeName(Ipc::IpcMsgType type)
     case T::AddEd3kFriend:        return QStringLiteral("AddEd3kFriend");
     case T::RemoveEd3kFriend:     return QStringLiteral("RemoveEd3kFriend");
     case T::AnswerEd3kFriendRequest: return QStringLiteral("AnswerEd3kFriendRequest");
+    case T::BrowseEd3kNode:       return QStringLiteral("BrowseEd3kNode");
     case T::GetEd3kMyFriendLink:  return QStringLiteral("GetEd3kMyFriendLink");
     case T::SendEd3kChat:         return QStringLiteral("SendEd3kChat");
     case T::EndEd3kChat:          return QStringLiteral("EndEd3kChat");
@@ -1423,6 +1430,16 @@ int IpcClient::setEd3kRoomRecommended(const QString& room, bool on, ResponseCall
     return sendRequest(std::move(msg), std::move(callback));
 }
 
+int IpcClient::browseEd3kNode(const QString& node, const QString& title, const QString& addr, int port)
+{
+    IpcMessage msg(IpcMsgType::BrowseEd3kNode);
+    msg.append(node);
+    msg.append(title);
+    msg.append(addr);
+    msg.append(qint64(port));
+    return sendRequest(std::move(msg));
+}
+
 int IpcClient::startEd3kPrivateChat(const QString& room, const QString& member, ResponseCallback callback)
 {
     IpcMessage msg(IpcMsgType::Ed3kRoomPrivateChat);
@@ -1642,6 +1659,8 @@ void IpcClient::onMessageReceived(const IpcMessage& msg)
         m_coreVersion = msg.fieldString(7);
         // Field 8: its auto-update replaces this GUI too
         m_coreUpdatesGui = msg.fieldBool(8);
+        // Field 9: its token, when we run on its machine
+        m_toldToken = msg.fieldString(9);
         setCoreLink(msg.fieldBool(3) ? CoreLink::Loading : CoreLink::Ready);
         logInfo(QStringLiteral("IPC handshake complete — daemon version: %1")
                     .arg(msg.fieldString(0)));

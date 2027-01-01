@@ -22,12 +22,14 @@
 #include "controls/TorrentProgressDelegate.h"
 #include "dialogs/AddTorrentDialog.h"
 #include "dialogs/EditTrackersDialog.h"
+#include "dialogs/RenameFileDialog.h"
 #include "dialogs/TorrentCreatorDialog.h"
 #include "dialogs/TorrentOptionsDialog.h"
 #include "dialogs/TorrentDetailsDialog.h"
 #include "media/PreviewApps.h"
 #include "prefs/Preferences.h"
 #include "utils/Clipboard.h"
+#include "utils/FileDialogs.h"
 #include "utils/FileMissingNotice.h"
 #include "utils/CountryFlags.h"
 #include "utils/Ed3kFolderFile.h"
@@ -58,7 +60,6 @@
 #include <QDragMoveEvent>
 #include <QDropEvent>
 #include <QFile>
-#include <QFileDialog>
 #include <QFileInfo>
 #include <QTemporaryDir>
 #include <QHBoxLayout>
@@ -270,8 +271,8 @@ void TorrentPanel::promptAddTorrentFiles()
         QMessageBox::warning(this, tr("Add Torrent Files"), tr("Not connected to the eMule core."));
         return;
     }
-    const QStringList paths = QFileDialog::getOpenFileNames(
-        this, tr("Add Torrent Files"), QString(),
+    const QStringList paths = FileDialogs::openFiles(
+        this, QStringLiteral("torrentAdd"), tr("Add Torrent Files"),
         tr("Torrent files (*.torrent);;All files (*)"));
     promptAddTorrentPaths(paths);
 }
@@ -360,6 +361,7 @@ void TorrentPanel::applyDisplayOptions()
 {
     m_filterBar->setRowOn(theUiState.showTorrentStatusFilter());
     m_textFilter->setShown(thePrefs.showExtControls());
+    updateConnectAction();
     m_categoryTabBar->applyDisplayOptions();   // the active tab may turn bold
     updateSummary();   // DHT v4/v6 split follows ext controls, the tab info its option
     m_pane->filesTree()->viewport()->update();   // bars or text
@@ -410,6 +412,8 @@ void TorrentPanel::setupUi()
     connect(m_optionsAction, &QAction::triggered, this, &TorrentPanel::onEditOptions);
     m_moveAction = new QAction(menuIcon("Folders.ico"), MoveDownloadsAction::menuText(), this);
     connect(m_moveAction, &QAction::triggered, this, &TorrentPanel::onMoveToFolder);
+    m_renameAction = new QAction(menuIcon("FileRename.ico"), tr("Rename…"), this);
+    connect(m_renameAction, &QAction::triggered, this, &TorrentPanel::onRename);
     m_locateAction = new QAction(menuIcon("Folders.ico"), LocateFilesAction::menuText(), this);
     connect(m_locateAction, &QAction::triggered, this, [this] {
         const TorrentRow* first = currentRow();
@@ -472,15 +476,7 @@ void TorrentPanel::setupUi()
             [this](int category, const QStringList& ids) { sendSetCategory(ids, category); });
     // drag the selection onto a category tab (MFC CTransferWnd::OnLvnBegindrag)
     m_view->setDragEnabled(true);
-    m_view->setDragDropMode(QAbstractItemView::DragOnly);
-    view->setDragPayload([this]() -> QMimeData* {
-        const QStringList ids = selectedIds();
-        if (ids.isEmpty())
-            return nullptr;
-        auto* mime = new QMimeData;
-        mime->setData(QLatin1String(CategoryTabBar::kDownloadsMime), ids.join(QLatin1Char('\n')).toUtf8());
-        return mime;
-    });
+    view->setDragPayload([this] { return CategoryTabBar::rowsMime(selectedIds()); });
 
     m_textFilter->setIgnoredColumns({TorrentListModel::ColNetworks});   // icons only
     m_textFilter->setHeader(m_view->header());
@@ -566,6 +562,8 @@ void TorrentPanel::setupUi()
     keys.escapeDeselects = true;
     bindListKeys(m_view, std::move(keys));
     m_sidebar->addFind(m_view);
+    m_connectAction = m_sidebar->addConnect(tr("Connect DHT and Trackers"));
+    connect(m_connectAction, &QAction::triggered, this, &TorrentPanel::onConnectToggle);
 
     m_pane = new TorrentListsPane(m_splitter);
     connect(m_pane, &TorrentListsPane::previewRequested, this, &TorrentPanel::previewTorrentFile);
@@ -700,8 +698,10 @@ void TorrentPanel::onContextMenu(const QPoint& pos)
         m_categoryTabBar->addAssignMenu(&menu, [this, ids](int category) { sendSetCategory(ids, category); })
             ->setEnabled(engineRunning());
         menu.addSeparator();
-        if (thePrefs.showExtControls())
-            menu.addAction(m_moveAction);   // #187
+        if (thePrefs.showExtControls()) {
+            menu.addAction(m_moveAction);     // #187
+            menu.addAction(m_renameAction);   // #367
+        }
         menu.addAction(m_locateAction);     // #224
         menu.addAction(m_openFolderAction);
         menu.addAction(m_previewAction);
@@ -776,6 +776,25 @@ void TorrentPanel::onMoveToFolder()
                                  if (self)
                                      self->m_poller->refreshNow();
                              });
+}
+
+void TorrentPanel::onRename()
+{
+    const QStringList ids = selectedIds();
+    const TorrentRow* row = ids.size() == 1 ? m_model->findById(ids.first()) : nullptr;
+    if (!row || !IpcFeedback::requireConnection(m_ipc, tr("Rename")))
+        return;
+    QPointer<TorrentPanel> self(this);
+    const auto name = RenameFileDialog::ask(this, row->name, tr("Folder or file name on disk:"));
+    if (!name || !self || !m_ipc)
+        return;
+    IpcMessage msg(IpcMsgType::RenameTorrent);
+    msg.append(ids.first());
+    msg.append(*name);
+    m_ipc->sendRequest(std::move(msg), [self](const IpcMessage& resp) {
+        if (self && IpcFeedback::checkOrWarn(resp, self, tr("Rename")))
+            self->m_poller->refreshNow();
+    });
 }
 
 void TorrentPanel::onOpenFolder()
@@ -1029,24 +1048,20 @@ void TorrentPanel::onSaveTorrentFiles()
             picked.append({row->id, fileName(*row)});
     if (picked.isEmpty() || !IpcFeedback::requireConnection(m_ipc, tr("Save Torrent File")))
         return;
-    QString startDir = theUiState.metaFileSaveDir();   // shared with Search › Save Torrent File
-    if (startDir.isEmpty() || !QDir(startDir).exists())
-        startDir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
-
+    // "torrentSave" is shared with Search › Save Torrent File
     QList<std::pair<QString, QString>> targets;   // id, path
     if (picked.size() == 1) {
-        const QString path = QFileDialog::getSaveFileName(this, tr("Save Torrent File"),
-                                                          QDir(startDir).filePath(picked.first().second),
-                                                          tr("Torrent files (*.torrent)"));
+        const QString path = FileDialogs::saveFile(
+            this, QStringLiteral("torrentSave"), tr("Save Torrent File"), picked.first().second,
+            tr("Torrent files (*.torrent)"));
         if (path.isEmpty())
             return;
-        theUiState.setMetaFileSaveDir(QFileInfo(path).absolutePath());
         targets.append({picked.first().first, path});
     } else {
-        const QString dir = QFileDialog::getExistingDirectory(this, tr("Save Torrent Files To"), startDir);
+        const QString dir = FileDialogs::folder(this, QStringLiteral("torrentSave"), tr("Save Torrent Files To"), {},
+                                                QStandardPaths::writableLocation(QStandardPaths::DownloadLocation));
         if (dir.isEmpty())
             return;
-        theUiState.setMetaFileSaveDir(dir);
         for (const auto& [id, name] : picked)
             targets.append({id, QDir(dir).filePath(name)});
     }
@@ -1172,6 +1187,28 @@ void TorrentPanel::createSidebar()
                                   [this] { sendForSelection(IpcMsgType::ReannounceTorrent); });
 }
 
+void TorrentPanel::onConnectToggle()
+{
+    if (!m_ipc || !m_ipc->isConnected())
+        return;
+    IpcMessage msg(IpcMsgType::SetBtConnected);
+    msg.append(!m_status.value(QStringLiteral("connected")).toBool(true));
+    msg.append(true);   // off stays off when eD2K, Kad or ed3k connect
+    m_ipc->sendRequest(std::move(msg), [self = QPointer<TorrentPanel>(this)](const IpcMessage&) {
+        if (self)
+            self->requestStatus();
+    });
+}
+
+void TorrentPanel::updateConnectAction()
+{
+    const bool on = engineRunning() && m_status.value(QStringLiteral("connected")).toBool(true);
+    m_sidebar->setConnectState(on ? ActionSidebar::ConnectState::Disconnect : ActionSidebar::ConnectState::Connect,
+                               on ? tr("Disconnect DHT and Trackers") : tr("Connect DHT and Trackers"));
+    m_connectAction->setEnabled(engineRunning() && m_ipc && m_ipc->isConnected());
+    m_sidebar->applyExtControls();   // the core's prefs come after the bar was built
+}
+
 QWidget* TorrentPanel::createFilterBar()
 {
     QStringList names;
@@ -1260,10 +1297,12 @@ void TorrentPanel::updateActions()
         return index.parent().isValid() && !m_model->fileAt(m_proxy->mapToSource(index));
     });
     m_previewAction->setEnabled(running && one && one->hasMetadata && !folder);
+    m_renameAction->setEnabled(running && one && one->hasMetadata);
     m_copyMagnetAction->setEnabled(hasMagnet);
     m_saveTorrentAction->setEnabled(running && hasMetadata);
     m_detailsAction->setEnabled(running && any);
     m_categoryAction->setEnabled(running && any);
+    updateConnectAction();
 }
 
 void TorrentPanel::updateSummary()

@@ -92,6 +92,9 @@ Priority eD2K > Usenet > BitTorrent. The daemon's `BandwidthCoordinator` recompu
   peers, PEX and LSD go on; a torrent paused, removed or at quit still tells its trackers
   "stopped". Ends with Connect or any eD2K, Kad or ed3k connect by the user, and with a restart
   of the core. Trackers due meanwhile are asked within 10 s.
+- Torrents sidebar, last icon ("Show more controls" only): the same for BitTorrent alone (`SetBtConnected`
+  with `own`). Off by it, an eD2K, Kad or ed3k connect does not turn it on again; this button or
+  the toolbar's Connect does.
 - Stop: trackers are told "stopped" and waited for at most `bittorrent.stopTrackerTimeoutSecs`
   (YAML only, default 2, 0–30; libtorrent's own default is 5). 0 = not told, no wait: they list
   us as a peer until they time us out.
@@ -241,6 +244,8 @@ Half-open connection attempts are not listed.
 Per-torrent options (IPC 810): speed limits and max peers are libtorrent's (in the resume data,
 speed limits clamped to the global limits, max peers 0 = `btMaxConnectionsPerTorrent`);
 seed ratio, seed time and minimum seeds override the global ones from `<config>/BT/torrent-options.json`.
+A torrent the user resumes at its limit seeds on, over restarts too (`<config>/BT/seed-limit-override.json`,
+kept with the global limits of that time), until its own or the global limits change.
 Minimum seeds (`btSeedMinSeeds`, 0 = off): a finished torrent stops once the swarm has that many
 seeds besides us, `max(connected seeds, scrape complete - 1)`. A seed has no seed peers (libtorrent
 drops seed-to-seed links), so it needs a tracker scrape; DHT-only torrents never hit it. libtorrent
@@ -423,6 +428,22 @@ MCP tools: `torrents_list`, `torrents_get`, `torrents_add_magnet`, `torrents_set
 
 - ToDo: Visual Studio projects for `tst_TorrentDetailsGui` (and the other BitTorrent GUI tests)
 - ToDo: a Torrents page in the web UI (the REST routes exist)
+
+## Two torrents of one name
+
+libtorrent saves under the name in the torrent, so two torrents both called `Movies` shared one folder and, for equal file names, one file. A new torrent whose name is taken by a listed one is saved as `Movies (2)` (single file: `film (2).mkv`).
+
+- `session/BtRoots` knows each torrent's place. Decided in `BtJoinDiskIo::new_torrent`, before libtorrent looks at any file; for a magnet that is when its metadata comes. The new root is libtorrent file renames (`renamed_files`, `mapped_files` in the resume data).
+- The row's name and the file paths carry the new root, so `savePath/name` is always where it is. An exported .torrent keeps its own name.
+- Only listed torrents count, not what is on disk: a torrent removed and added again finds its files.
+- A folder picked in the add dialog (or sent over the API) is taken as it is: cross-seeding from the same files stays possible. A category's own folder is not picked.
+- `moveStorage` to a folder where the name is taken renames first, picked or not, and moves only once every file is renamed.
+- Torrents list › **Rename…** ("Show more controls" only, IPC `RenameTorrent` 829): another name for that folder or single file. Refused: a name on disk no torrent uses, or a single file's. Files inside keep their names.
+- The name of another torrent's folder shares that folder. First `clashingPath` compares both file lists (missing files too; a file where the other has a folder; case on Windows/macOS), then a worker looks for files of nobody's torrent. One clash: refused, its path in the answer. Move and remove take only the torrent's own files. Moved elsewhere where the name is taken: `Name (2)` as always.
+- In a shared folder `BtShareGuard` judges by file (`setFiles`): a private torrent's file is not let out by a public torrent next to it, an unfinished torrent does not hold back a finished one's.
+- A rename is all or nothing (`BtSession::Impl::RootRename`): the name is held, libtorrent answers per file, one failure (locked file) takes the others back. At stop the answers are waited for.
+- Magnets still waiting for metadata: `own-folder-wait.json`. Torrents mixed by older versions stay as they are.
+- Test: `tst_BtRoots`.
 
 ## Locate Files (#224)
 

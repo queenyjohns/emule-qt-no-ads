@@ -123,6 +123,7 @@ SOURCES += \
     files/ShareableFile.cpp \
     files/ShareDiskWorker.cpp \
     files/SharedFileList.cpp \
+    files/SharedFileUpgrade.cpp \
     files/SourceSaver.cpp \
     files/StatisticFile.cpp \
     friends/Friend.cpp \
@@ -157,6 +158,7 @@ SOURCES += \
     media/FrameGrabThread.cpp \
     media/ContainerSniffer.cpp \
     media/MediaContainers.cpp \
+    media/MediaFilter.cpp \
     media/MediaInfo.cpp \
     media/PreviewApps.cpp \
     media/PreviewThread.cpp \
@@ -259,6 +261,7 @@ SOURCES += \
     utils/CandidateName.cpp \
     utils/SearchMerge.cpp \
     utils/RoomIdentity.cpp \
+    utils/SmileyCodes.cpp \
     utils/LocalCaptchaOcr.cpp \
     utils/FileTypeNames.cpp \
     utils/OpenLocalPath.cpp \
@@ -350,6 +353,7 @@ HEADERS += \
     files/ShareableFile.h \
     files/ShareDiskWorker.h \
     files/SharedFileList.h \
+    files/SharedFileUpgrade.h \
     files/SourceSaver.h \
     files/StatisticFile.h \
     friends/Friend.h \
@@ -389,6 +393,7 @@ HEADERS += \
     media/FfmpegLog.h \
     media/FrameGrabThread.h \
     media/ContainerSniffer.h \
+    media/MediaFilter.h \
     media/MediaInfo.h \
     media/PreviewApps.h \
     media/PreviewThread.h \
@@ -517,6 +522,7 @@ HEADERS += \
     utils/CandidateName.h \
     utils/SearchMerge.h \
     utils/RoomIdentity.h \
+    utils/SmileyCodes.h \
     utils/LocalCaptchaOcr.h \
     utils/FileTypeNames.h \
     utils/Base32.h \

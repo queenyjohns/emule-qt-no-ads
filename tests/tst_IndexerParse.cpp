@@ -111,6 +111,10 @@ const QByteArray kSearch = R"(<?xml version="1.0" encoding="UTF-8"?>
       <newznab:attr name="category" value="2000"/>
       <newznab:attr name="category" value="2040"/>
       <newznab:attr name="grabs" value="42"/>
+      <newznab:attr name="language" value="English, French"/>
+      <newznab:attr name="language" value="eng"/>
+      <newznab:attr name="subs" value="English - German"/>
+      <newznab:attr name="resolution" value="1920x800 2.40:1"/>
       <newznab:attr name="files" value="97"/>
       <newznab:attr name="password" value="0"/>
       <newznab:attr name="group" value="alt.binaries.test"/>
@@ -308,6 +312,9 @@ void tst_IndexerParse::search_readsTitleSizeDateAndAttrs()
     QCOMPARE(row.title, QStringLiteral("Some.Release.2160p.WEB.H265"));
     QCOMPARE(row.guid, QStringLiteral("abc123"));
     QCOMPARE(row.grabs, 42);
+    QCOMPARE(row.audioLanguages, (QStringList{QStringLiteral("en"), QStringLiteral("fr")}));
+    QCOMPARE(row.subtitleLanguages, (QStringList{QStringLiteral("en"), QStringLiteral("de")}));
+    QCOMPARE(row.videoQuality(), QStringList{QStringLiteral("1080p")});   // the attribute, not the title's
     QCOMPARE(row.files, 97);
     QCOMPARE(row.group, QStringLiteral("alt.binaries.test"));
     QVERIFY(!row.passwordProtected);

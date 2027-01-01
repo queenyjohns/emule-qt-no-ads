@@ -6,6 +6,7 @@
 #include "search/SearchStarter.h"
 #include "app/AppContext.h"
 #include "files/SharedFileList.h"
+#include "media/MediaInfo.h"
 #include "transfer/DownloadQueue.h"
 #include "kademlia/KadSearch.h"
 #include "prefs/Preferences.h"
@@ -66,6 +67,7 @@ uint32 SearchList::newSearch(const QString& resultFileType, const SearchParams& 
     entry.keywords = searchKeywordTokens(params.expression);
     entry.minSources = params.availability;
     entry.minCompleteSources = params.completeSources;
+    entry.media = params;
     m_fileLists.push_back(std::move(entry));
 
     m_foundFilesCount[m_currentSearchID] = 0;
@@ -143,6 +145,7 @@ void SearchList::setSourceLimits(uint32 searchID, const SearchParams& params)
     if (SearchListEntry* entry = findEntry(searchID)) {
         entry->minSources = params.availability;
         entry->minCompleteSources = params.completeSources;
+        entry->media = params;
     }
 }
 
@@ -377,24 +380,28 @@ SearchList::TcpSearchAnswer SearchList::processSearchAnswer(const uint8* packet,
 // Result processing — a peer's shared file list
 // ---------------------------------------------------------------------------
 
+uint32 SearchList::openClientList(uint32 current, const QString& title)
+{
+    if (current != 0 && findEntry(current))
+        return current;
+    const uint32 searchID = takeSearchID(0);
+    SearchListEntry newEntry;
+    newEntry.searchID = searchID;
+    newEntry.title = title;
+    newEntry.clientSharedFiles = true;
+    m_fileLists.push_back(std::move(newEntry));
+    m_foundFilesCount[searchID] = 0;
+    m_foundSourcesCount[searchID] = 0;
+    return searchID;
+}
+
 uint32 SearchList::processClientSharedFiles(UpDownClient& sender, const uint8* packet,
                                             uint32 size, const QString& directory)
 {
     // MFC SearchList.cpp:182-220. One tab per peer, reused across answers; a closed
     // tab (entry removed) gets a fresh ID so the GUI opens a new one.
-    uint32 searchID = sender.searchID();
-    if (searchID == 0 || !findEntry(searchID)) {
-        searchID = takeSearchID(0);
-        sender.setSearchID(searchID);
-
-        SearchListEntry newEntry;
-        newEntry.searchID = searchID;
-        newEntry.title = sender.userName();
-        newEntry.clientSharedFiles = true;
-        m_fileLists.push_back(std::move(newEntry));
-        m_foundFilesCount[searchID] = 0;
-        m_foundSourcesCount[searchID] = 0;
-    }
+    const uint32 searchID = openClientList(sender.searchID(), sender.userName());
+    sender.setSearchID(searchID);
 
     const uint32 senderIP = sender.userAddress().toNetworkUint32();
     const uint32 serverIP = sender.serverAddress().toNetworkUint32();
@@ -562,6 +569,11 @@ void SearchList::addToList(SearchFile* rawFile, bool clientResponse,
         && !meetsSourceLimits(*fileOwner, entry->minSources, entry->minCompleteSources))
         return;
 
+    // servers and Kad know neither languages nor quality; ed3k nodes only "any of" the audio languages
+    if (!parent && !clientResponse && !entry->media.isEmpty()
+        && !entry->media.matches(fileOwner->audioLanguages(), fileOwner->subtitleLanguages(), fileOwner->videoQuality()))
+        return;
+
     // Per-search cap on distinct files: flood guard, known files still merge.
     // A peer's list is shown whole (MFC has no cap)
     const uint32 cap = m_maxResultsPerSearch ? m_maxResultsPerSearch : kMaxResultsPerSearch;
@@ -619,6 +631,10 @@ void SearchList::addToList(SearchFile* rawFile, bool clientResponse,
         // The parent knows every server that has the file (MFC SearchList.cpp:529-538)
         for (const auto& server : fileOwner->servers())
             parent->addServer(server);
+        parent->addAudioLanguages(fileOwner->audioLanguages());
+        parent->addSubtitleLanguages(fileOwner->subtitleLanguages());
+        if (parent->statedResolution().isEmpty())
+            parent->setStatedResolution(fileOwner->statedResolution());
         // found by a server and an indexer: either can give the file
         if (parent->meta().indexerResult.isEmpty() && !fileOwner->meta().indexerResult.isEmpty())
             parent->setIndexerResult(fileOwner->meta().indexerResult);

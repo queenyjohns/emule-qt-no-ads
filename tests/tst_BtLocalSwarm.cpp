@@ -237,6 +237,7 @@ class tst_BtLocalSwarm : public QObject {
 private slots:
     void initTestCase();
     void seedAndLeech();
+    void downloadsToUncShare();
     void joinHookPassesEveryPiece_data();
     void joinHookPassesEveryPiece();
     void joinHookSpoilsAPiece_data();
@@ -367,6 +368,38 @@ void tst_BtLocalSwarm::seedAndLeech()
     QCOMPARE(flushed.first().first().toString(), added.id);
     leecher.stop();
     seeder.stop();
+}
+
+// #359: the default folder on a Windows share, in Qt's spelling, set while running
+void tst_BtLocalSwarm::downloadsToUncShare()
+{
+#ifndef Q_OS_WIN
+    QSKIP("UNC paths are Windows only");
+#else
+    const QString onDisk = QFileInfo(m_dir.path()).canonicalFilePath();
+    const QString unc = QStringLiteral("//localhost/%1$%2/unc").arg(onDisk.left(1), onDisk.mid(2));
+    if (!QDir().mkpath(unc))
+        QSKIP("no access to the administrative share");
+
+    BtSession seeder;
+    quint16 port = 0;
+    startSeeder(seeder, m_v1, port);
+
+    BtSettings settings = settingsIn(m_dir, QStringLiteral("leechUnc"));
+    BtSession leecher;
+    leecher.start(settings);
+    settings.downloadDir = unc;
+    leecher.applySettings(settings);
+    QSignalSpy finished(&leecher, &BtSession::torrentFinished);
+    const BtAddResult added = leecher.addMagnet(magnet(m_v1, port));
+    QCOMPARE(added.outcome, BtAddOutcome::Added);
+    QTRY_VERIFY_WITH_TIMEOUT(finished.count() > 0, kTimeoutMs);
+    QCOMPARE(QDir::fromNativeSeparators(leecher.torrent(added.id)->savePath), unc);
+    QCOMPARE(readDownloaded(leecher, added.id), m_payload);
+    QCOMPARE(QFileInfo(onDisk + QStringLiteral("/unc/payload.bin")).size(), kPayload);
+    leecher.stop();
+    seeder.stop();
+#endif
 }
 
 void tst_BtLocalSwarm::joinHookPassesEveryPiece_data()
@@ -1321,6 +1354,37 @@ void tst_BtLocalSwarm::seedLimitStopsPartialTorrent()
     QTest::qWait(2500);
     QVERIFY(!partial.torrent(added.id)->paused);
     partial.stop();
+
+    // report 108: ... over a restart too, the state read at once or on a worker (daemon)
+    const auto restart = [&](BtSession& s, bool background) {
+        s.setBackgroundResumeReads(background);
+        s.start(limited);
+        QTRY_VERIFY_WITH_TIMEOUT(!s.isResuming(added.id) && s.torrent(added.id)
+                                     && s.torrent(added.id)->state == BtState::Finished, kTimeoutMs);
+    };
+    for (const bool background : {false, true}) {
+        BtSession again;
+        restart(again, background);
+        if (QTest::currentTestFailed())
+            return;
+        QTest::qWait(2500);
+        QVERIFY(!again.torrent(added.id)->paused);
+        again.stop();
+    }
+
+    // other global limits while it was off: they apply again, and the override is gone for good
+    const QString overrides = QDir(limited.stateDir).filePath(QStringLiteral("seed-limit-override.json"));
+    eMule::BackgroundFileWriter::instance().flush();
+    QVERIFY(QFileInfo::exists(overrides));
+    limited.seedRatioPercent = 2;
+    BtSession changed;
+    restart(changed, true);
+    if (QTest::currentTestFailed())
+        return;
+    QTRY_VERIFY_WITH_TIMEOUT(changed.torrent(added.id)->paused, 5000);
+    changed.stop();
+    eMule::BackgroundFileWriter::instance().flush();
+    QVERIFY(!QFileInfo::exists(overrides));
 }
 
 void tst_BtLocalSwarm::moveStorageTakesTheFiles()

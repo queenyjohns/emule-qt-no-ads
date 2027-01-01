@@ -172,8 +172,7 @@ const QString kArticleCheckPrefix = QStringLiteral("\x01check:");
     if (const QString ext = name.mid(dot + 1); dot > 0 && ext.size() >= 3
         && std::ranges::all_of(ext, [](QChar c) { return c.isDigit(); }))
         base = name.left(dot);   // x.iso.001
-    const ED2KFileType type = getED2KFileTypeID(base);
-    return type == ED2KFileType::Archive || type == ED2KFileType::CDImage;
+    return isListableArchive(base);
 }
 
 /// Bytes landed for @p st, but its file (published or scratch) is not on disk: moved or deleted
@@ -4427,6 +4426,7 @@ void UsenetQueue::beginPostProcessing(ItemRuntime& rt)
     // directory on every call, so an unmounted volume falls back rather than
     // stranding a finished release.
     job.destDir = thePrefs.usenetDirForCategory(rt.item->category);
+    thePrefs.logCategoryFallback(rt.item->category, job.destDir, rt.item->name);
     job.password = rt.item->nzb.password;
     job.extraPasswords = thePrefs.archivePasswords();
     for (auto k = rt.item->keptEntries.cbegin(); k != rt.item->keptEntries.cend(); ++k)

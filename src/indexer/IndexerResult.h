@@ -13,11 +13,14 @@
 /// carried today with nothing consuming them — that is the point of building the
 /// module shared rather than building it twice.
 
+#include "media/MediaFilter.h"
+
 #include <QByteArray>
 #include <QDateTime>
 #include <QHash>
 #include <QList>
 #include <QString>
+#include <QStringList>
 #include <QUrl>
 
 #include <functional>
@@ -108,6 +111,16 @@ struct IndexerResult {
 
     /// The ed2k/ed3k file link that is the download; downloadUrl is empty then.
     QString fileLink{};
+
+    /// `language` attribute, as short tags (normalizedLanguages); the indexer's word.
+    QStringList audioLanguages{};
+    /// `subs` attribute, the same way.
+    QStringList subtitleLanguages{};
+    /// `resolution` attribute as "1080p" (videoResolutionOf); empty: not stated.
+    QString resolution{};
+
+    /// {"2160p", "DV", "HDR"}: stated, else read from the title.
+    [[nodiscard]] QStringList videoQuality() const { return videoQualityOf(title, resolution); }
 
     /// A row is Usenet-shaped when it has no torrent payload. An aggregator can
     /// return both kinds from one query, so the *row* decides where a grab goes,

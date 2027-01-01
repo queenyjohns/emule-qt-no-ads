@@ -146,12 +146,21 @@ MountPoint mountPointOf(const QString& path)
     return {};
 }
 
+} // namespace
+
 QString mountedVolumeOf(const QString& path)
 {
     return mountPointOf(path).path;
 }
 
-} // namespace
+QStringList mountedVolumes()
+{
+    QStringList out;
+    for (const MountPoint& m : mountPoints())
+        if (!m.path.isEmpty() && m.path != QLatin1String("/"))
+            out << m.path;
+    return out;
+}
 
 QString appDirectory(AppDir dir)
 {
@@ -354,6 +363,44 @@ bool volumeMissing(const QString& path)
             return true;
     }
     return false;
+}
+
+#if defined(Q_OS_WIN)
+namespace {
+
+/// Opens the folder with @p access: the file system (or server) judges the permissions
+bool folderGrants(const QString& dir, DWORD access)
+{
+    const std::wstring native = QDir::toNativeSeparators(QFileInfo(dir).absoluteFilePath()).toStdWString();
+    const HANDLE h = CreateFileW(native.c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                 nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (h == INVALID_HANDLE_VALUE)
+        return GetLastError() == ERROR_SHARING_VIOLATION;   // in use, not refused
+    CloseHandle(h);
+    return true;
+}
+
+} // namespace
+#endif
+
+bool folderReadable(const QString& dir)
+{
+    const QFileInfo info(dir);
+#if defined(Q_OS_WIN)
+    return info.isDir() && folderGrants(dir, FILE_LIST_DIRECTORY);
+#else
+    return info.isDir() && info.isReadable() && info.isExecutable();   // listing alone opens nothing
+#endif
+}
+
+bool folderWritable(const QString& dir)
+{
+    const QFileInfo info(dir);
+#if defined(Q_OS_WIN)
+    return info.isDir() && folderGrants(dir, FILE_ADD_FILE);
+#else
+    return info.isDir() && info.isWritable();
+#endif
 }
 
 std::optional<std::uint64_t> tryFreeDiskSpace(const QString& path)

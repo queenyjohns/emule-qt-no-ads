@@ -7,6 +7,7 @@
 /// thing: same checks, same error. Each function works on theApp and reports an
 /// HTTP-style code, which both transports already speak.
 
+#include "app/ConfigBackup.h"
 #include "utils/Types.h"
 
 #include <QSet>
@@ -68,6 +69,8 @@ Status moveDownload(const QString& hashHex, const QString& dir);
 /// Appends @p dir to the temp dirs unless listed: eD2K, ed3k and hoster part files there
 /// are found on the next start.
 void adoptTempDir(const QString& dir);
+/// Called after adoptTempDir() added one (the daemon: engines with their own list). Empty: none.
+void setTempDirAdoptedHook(std::function<void()> hook);
 /// Moves every idle A4AF source of the download to it. Sources that are transferring
 /// or connecting stay where they are. @p swapped receives how many moved.
 Status swapA4AFToDownload(const QString& hashHex, int* swapped = nullptr);
@@ -168,6 +171,9 @@ Status setFileComments(const QStringList& hashHexes, const QString& comment, qin
 [[nodiscard]] int knownTypeOf(const uint8* hash);
 /// Folder that holds the file on this host, empty if none; same order as knownTypeOf().
 [[nodiscard]] QString localFolderOf(const uint8* hash);
+/// Languages of our copy by @p tag (FT_AUDIOLANGUAGES, FT_SUBTITLELANGUAGES; no disk), empty if
+/// none or not read yet.
+[[nodiscard]] QStringList localLanguagesOf(const uint8* hash, uint8 tag);
 
 /// A row of the Similar Files tab.
 struct SimilarFile {
@@ -201,6 +207,14 @@ struct BackupOutcome {
 /// the copy cannot be closed to others (FAT).
 void backupConfig(const QString& destParent, bool allowReadable, QObject* context,
                   std::function<void(const BackupOutcome&)> done);
+
+/// What is in the backup @p folder (ConfigBackup::inspect), on a worker. @p done as above.
+void inspectConfigBackup(const QString& folder, QObject* context,
+                         std::function<void(const std::expected<ConfigBackupInfo, QString>&)> done);
+/// Tools › Restore Config: copies the backup @p folder in beside the live files on a worker; the
+/// next core start swaps it in. @p done with the error, empty: ready, the caller restarts the
+/// core. Called even when the asker is gone. One at a time.
+void stageConfigRestore(const QString& folder, std::function<void(const QString& error)> done);
 
 // --- Chat --------------------------------------------------------------------
 

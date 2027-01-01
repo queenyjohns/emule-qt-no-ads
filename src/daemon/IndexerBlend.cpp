@@ -85,6 +85,7 @@ std::optional<indexer::IndexerQuery> indexerQueryFor(const SearchParams& params,
     query.limit = 0;   // the account settings' page size
     query.minSize = static_cast<qint64>(params.minSize);
     query.maxSize = static_cast<qint64>(params.maxSize);
+    query.media = params;
     return query;
 }
 
@@ -127,8 +128,12 @@ std::unique_ptr<SearchFile> searchFileFromIndexerResult(const indexer::IndexerRe
     entry.setFlags(flags);
 
     auto file = searchFileFromMetaEntry(entry, torrents ? SearchType::MetaTorrent : SearchType::MetaUsenet, params, 0, 0);
-    if (file)
+    if (file) {
         file->setIndexerResult(r.id);
+        file->addAudioLanguages(r.audioLanguages);
+        file->addSubtitleLanguages(r.subtitleLanguages);
+        file->setStatedResolution(r.resolution);
+    }
     return file;
 }
 

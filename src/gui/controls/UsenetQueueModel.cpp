@@ -611,7 +611,7 @@ QVariant UsenetQueueModel::data(const QModelIndex& index, int role) const
         // property of a handful of releases, and a column would be blank for
         // every other row. Hidden with the original artwork off.
         const bool lock = (it.hasPassword || it.passwordRequired) && thePrefs.useOriginalIcons();
-        return fileMarksIcon(type, ContainerMark::None, false, FileMark::None,
+        return fileMarksIcon(type, typeName, ContainerMark::None, false, FileMark::None,
                              lock ? QStringLiteral(":/icons/Security.ico") : QString());
     }
 
@@ -697,6 +697,8 @@ QVariant UsenetQueueModel::headerData(int section, Qt::Orientation orientation, 
 Qt::ItemFlags UsenetQueueModel::flags(const QModelIndex& index) const
 {
     Qt::ItemFlags result = QAbstractItemModel::flags(index);
+    if (index.isValid())
+        result |= Qt::ItemIsDragEnabled;   // onto a category tab; a file stands for its release
     if (index.column() != ColName)
         return result;
 

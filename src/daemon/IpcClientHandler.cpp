@@ -114,6 +114,8 @@
 #include "prefs/Preferences.h"
 #include "app/ConfigBackup.h"
 #include "utils/DiskPool.h"
+#include "utils/DriveWatch.h"
+#include "files/ShareScan.h"
 #include "utils/BackgroundFileWriter.h"
 #include "utils/OwnerOnly.h"
 #include "net/Packet.h"
@@ -521,6 +523,24 @@ qint64 monotonicMs()
     return clock.elapsed();
 }
 
+/// StartSearch / StartIndexerSearch: [audioLanguages, allAudioLanguages, subtitleLanguages, videoQuality] from @p first.
+MediaFilter mediaFilterFrom(const IpcMessage& msg, int first)
+{
+    const auto list = [&msg](int field) {
+        QStringList out;
+        for (const auto& value : msg.fieldArray(field))
+            out.append(value.toString());
+        return out;
+    };
+    MediaFilter f;
+    f.audioLanguages = list(first);
+    f.allAudioLanguages = msg.fieldBool(first + 1);
+    f.subtitleLanguages = list(first + 2);
+    f.videoQuality = list(first + 3);
+    f.normalize();
+    return f;
+}
+
 /// The serial of the client's last reply in @p field; 0: none.
 uint64 sinceOf(const IpcMessage& msg, int field)
 {
@@ -606,7 +626,8 @@ void IpcClientHandler::onMessageReceived(const IpcMessage& msg)
             self->sendMessage(r);
     };
     if (msg.type() == IpcMsgType::SetBtConnected) {
-        setBtConnected(msg.fieldBool(0));
+        if (BtBridge::setConnected(msg.fieldBool(0), msg.fieldBool(1)))
+            emit btConfigChanged();
         sendMessage(IpcMessage::makeResult(msg.seqId(), true));
         return;
     }
@@ -638,7 +659,7 @@ void IpcClientHandler::onMessageReceived(const IpcMessage& msg)
         }
         Ed3kBridge::setConnectWanted(msg.fieldBool(0));
         if (msg.fieldBool(0))
-            setBtConnected(true);
+            resumeBt();
         emit ed3kConfigChanged();
         sendMessage(IpcMessage::makeResult(msg.seqId(), true));
         return;
@@ -779,6 +800,9 @@ void IpcClientHandler::onMessageReceived(const IpcMessage& msg)
     case IpcMsgType::FindLegacyProfiles:   handleFindLegacyProfiles(msg); break;
     case IpcMsgType::ImportLegacyProfile:  handleImportLegacyProfile(msg); break;
     case IpcMsgType::BackupConfig:         handleBackupConfig(msg); break;
+    case IpcMsgType::InspectConfigBackup:  handleInspectConfigBackup(msg); break;
+    case IpcMsgType::RestoreConfig:        handleRestoreConfig(msg); break;
+    case IpcMsgType::GetRestoreResult:     handleGetRestoreResult(msg); break;
     case IpcMsgType::RemoveConvertJob:     handleRemoveConvertJob(msg); break;
     case IpcMsgType::RetryConvertJob:      handleRetryConvertJob(msg); break;
     case IpcMsgType::StopDownload:         handleStopDownload(msg); break;
@@ -800,6 +824,7 @@ void IpcClientHandler::onMessageReceived(const IpcMessage& msg)
     case IpcMsgType::BrowseDirectory:      handleBrowseDirectory(msg); break;
     case IpcMsgType::ListFolders:          handleListFolders(msg); break;
     case IpcMsgType::CheckFolders:         handleCheckFolders(msg); break;
+    case IpcMsgType::ScanShareFolders:     handleScanShareFolders(msg); break;
     case IpcMsgType::ListenIpcAddress:     handleListenIpcAddress(msg); break;
     case IpcMsgType::GetSharedDirState:    handleGetSharedDirState(msg); break;
     case IpcMsgType::GetCategories:        handleGetCategories(msg); break;
@@ -1021,6 +1046,9 @@ void IpcClientHandler::handleHandshake(const IpcMessage& msg)
     reply.append(QCoreApplication::applicationVersion());
     // Field 8: that update replaces this GUI too; it then skips its "new version" box
     reply.append(DaemonApp::autoUpdateEnabled() && isReopenableGui());
+    // Field 9: the token, to pair a phone. A local GUI with its own prefs (Docker) can't
+    // read it from ours; never sent to a remote client
+    reply.append(isLocalGui() && !tokens.isEmpty() ? tokens.first() : QString());
     sendMessage(reply);
     emit handshakeCompleted();
 }
@@ -1617,7 +1645,7 @@ void IpcClientHandler::handleConnectToServer(const IpcMessage& msg)
         }
     }
     // No fields — connect to any server
-    setBtConnected(true);
+    resumeBt();
     sendStatus(msg, ops::connectToServer(srv));
 }
 
@@ -1663,6 +1691,7 @@ void IpcClientHandler::handleStartSearch(const IpcMessage& msg)
         params.blendMeta = static_cast<uint8>(msg.fieldInt(14) & (kBlendMetaUsenet | kBlendMetaTorrent | kBlendMetaWeb));
     params.targetKeyword = msg.fieldString(15).trimmed();
     params.ed3kIndexOnly = isEd3kSearchType(params.type) && msg.fieldInt(16) != 0;
+    static_cast<MediaFilter&>(params) = mediaFilterFrom(msg, 17);
 
     // Shared with REST and the web interface: search/SearchStarter.
     const SearchStartResult outcome = startSearch(*theApp.searchList, params);
@@ -1713,17 +1742,33 @@ void IpcClientHandler::handleGetSearchResults(const IpcMessage& msg)
     MetaKnownTypes metaTypes;
     for (const SearchFile* sf : page.rows) {
         QCborMap m = toCbor(*sf);
+        // what our own copy says goes before what others state
+        const auto addLocalLanguages = [&m](const uint8* md4) {
+            const auto add = [&](uint8 tag, const QString& key) {
+                if (const QStringList own = ops::localLanguagesOf(md4, tag); !own.isEmpty()) {
+                    m.insert(key, QCborArray::fromStringList(own));
+                    m.insert(QString(key + QStringLiteral("Own")), true);
+                }
+            };
+            add(FT_AUDIOLANGUAGES, QStringLiteral("audioLanguages"));
+            add(FT_SUBTITLELANGUAGES, QStringLiteral("subtitleLanguages"));
+        };
         if (sf->isEd3kResult()) {
             QString folder;
             const auto t = determineEd3kKnownType(sf->ed3kRoot(), sf->ed3kEd2k(), sharedRoots, folder);
             m.insert(QStringLiteral("knownType"), static_cast<int>(t));
             m.insert(QStringLiteral("localFolder"), folder);
+            const QByteArray md4 = sf->ed3kEd2k().size() == 16 ? sf->ed3kEd2k()
+                                 : sharedRoots ? sharedRoots->value(sf->ed3kRoot()) : QByteArray();
+            if (md4.size() == 16)
+                addLocalLanguages(reinterpret_cast<const uint8*>(md4.constData()));
         } else if (const auto t = sf->isMetaResult() ? metaTypes.of(sf->fileHash()) : std::nullopt) {
             m.insert(QStringLiteral("knownType"), static_cast<int>(*t));
         } else {
             m.insert(QStringLiteral("knownType"),
                      static_cast<int>(determineKnownType(sf->fileHash())));
             m.insert(QStringLiteral("localFolder"), localFolderOf(sf->fileHash()));
+            addLocalLanguages(sf->fileHash());
         }
         results.append(m);
     }
@@ -3313,6 +3358,18 @@ IpcClientHandler::PrefApplyOutcome IpcClientHandler::applyPreferenceChanges(cons
         sharedDirsChanged = true;
 
     const QCborMap after = thePrefs.toIpcMap();
+    // The BitTorrent session caches its default save folder. With no override it
+    // must also pick up changes to the common incoming folder (#359).
+    const auto btDefaultDir = [](const QCborMap& prefs) {
+        const QString dir = prefs.value(QStringLiteral("btDownloadDir")).toString();
+        return dir.isEmpty() ? prefs.value(QStringLiteral("incomingDir")).toString() : dir;
+    };
+    if (btDefaultDir(before) != btDefaultDir(after))
+        outcome.btChanged = true;
+    // ed3k downloads, sets and hoster downloads keep a copy too
+    for (const QString& key : {QStringLiteral("incomingDir"), QStringLiteral("tempDirs")})
+        if (before.value(key) != after.value(key))
+            outcome.ed3kChanged = true;
     for (const auto& [key, val] : changes) {
         if (key.startsWith(QLatin1StringView("usenet")) && before.value(key) != after.value(key))
             outcome.usenetChanged = true;
@@ -3436,15 +3493,15 @@ void IpcClientHandler::handleGetClientStats(const IpcMessage& msg)
     sendMessage(IpcMessage::makeResult(msg.seqId(), true, QCborValue(ops::clientStats())));
 }
 
-void IpcClientHandler::setBtConnected(bool on)
+void IpcClientHandler::resumeBt()
 {
-    if (BtBridge::setConnected(on))
+    if (BtBridge::resumeConnected())
         emit btConfigChanged();
 }
 
 void IpcClientHandler::handleBootstrapKad(const IpcMessage& msg)
 {
-    setBtConnected(true);
+    resumeBt();
     sendStatus(msg, ops::startKad(msg.fieldString(0), static_cast<uint16>(msg.fieldInt(1))));
 }
 
@@ -3995,6 +4052,61 @@ void IpcClientHandler::handleBackupConfig(const IpcMessage& msg)
                                                     {QStringLiteral("bytes"), out.bytes},
                                                     {QStringLiteral("failed"), out.failed}}));
     });
+}
+
+// ---------------------------------------------------------------------------
+// handleInspectConfigBackup / handleRestoreConfig / handleGetRestoreResult (#371)
+// ---------------------------------------------------------------------------
+
+void IpcClientHandler::handleInspectConfigBackup(const IpcMessage& msg)
+{
+    ops::inspectConfigBackup(msg.fieldString(0), this,
+                             [this, seqId = msg.seqId()](const std::expected<ConfigBackupInfo, QString>& info) {
+        if (!info) {
+            sendMessage(IpcMessage::makeResult(seqId, false, info.error()));
+            return;
+        }
+        sendMessage(IpcMessage::makeResult(seqId, true,
+            QCborMap{{QStringLiteral("folder"), info->folder},
+                     {QStringLiteral("version"), info->version},
+                     {QStringLiteral("newer"), info->newer},
+                     {QStringLiteral("created"), info->created.toSecsSinceEpoch()},
+                     {QStringLiteral("files"), info->files},
+                     {QStringLiteral("bytes"), static_cast<qint64>(info->bytes)},
+                     {QStringLiteral("failed"), info->failed},
+                     {QStringLiteral("nick"), info->nick},
+                     {QStringLiteral("parts"), QCborArray::fromStringList(info->parts)},
+                     {QStringLiteral("missing"), QCborArray::fromStringList(info->missingFolders)}}));
+    });
+}
+
+void IpcClientHandler::handleRestoreConfig(const IpcMessage& msg)
+{
+    logInfo(QStringLiteral("Config restore from %1 requested").arg(msg.fieldString(0)));
+    ops::stageConfigRestore(msg.fieldString(0),
+                            [self = QPointer(this), seqId = msg.seqId()](const QString& error) {
+        if (!error.isEmpty()) {
+            logWarning(QStringLiteral("Config restore: %1").arg(error));
+            if (self)
+                self->sendMessage(IpcMessage::makeResult(seqId, false, error));
+            return;
+        }
+        if (self)
+            self->sendMessage(IpcMessage::makeResult(
+                seqId, true, QCborMap{{QStringLiteral("configDir"), thePrefs.configDir()}}));
+        DaemonApp::requestRestart();
+    });
+}
+
+void IpcClientHandler::handleGetRestoreResult(const IpcMessage& msg)
+{
+    const auto done = ConfigBackup::lastRestore();
+    const ConfigRestoreResult r = done.value_or(ConfigRestoreResult{});
+    sendMessage(IpcMessage::makeResult(msg.seqId(), true,
+                                       QCborMap{{QStringLiteral("done"), done.has_value()},
+                                                {QStringLiteral("error"), r.error},
+                                                {QStringLiteral("undoFolder"), r.undoFolder},
+                                                {QStringLiteral("files"), r.files}}));
 }
 
 // ---------------------------------------------------------------------------
@@ -4600,16 +4712,59 @@ void IpcClientHandler::handleCheckFolders(const IpcMessage& msg)
     QStringList paths;
     for (const QCborValue& v : msg.fieldArray(0))
         paths.append(v.toString());
+    const bool details = msg.fieldBool(1);
+    // on a lost drive: known, and a stat may hang
+    QSet<QString> lost;
+    if (const auto* daemon = DaemonApp::instance(); daemon && daemon->driveWatch())
+        for (const QString& p : std::as_const(paths))
+            if (daemon->driveWatch()->isLost(p))
+                lost.insert(p);
     const QPointer<IpcClientHandler> self(this);
     const int seqId = msg.seqId();
     // off the core thread: a sleeping disk takes seconds
-    diskPool().start([self, seqId, paths] {
+    diskPool().start([self, seqId, paths, details, lost] {
         QCborArray states;
-        for (const QString& p : paths)
-            states.append(static_cast<int>(pathState(p)));
+        for (const QString& p : paths) {
+            FolderStatus s;
+            if (lost.contains(p))
+                s.state = PathState::Offline;
+            else if (details)
+                s = folderStatus(p);
+            else if (s.state = pathState(p); s.state == PathState::Missing && volumeMissing(p))
+                s.state = PathState::Offline;
+            if (details)
+                states.append(QCborArray{static_cast<int>(s.state), s.readable, s.writable, s.free.value_or(-1)});
+            else
+                states.append(static_cast<int>(s.state));
+        }
         postToMainThread([self, seqId, states = std::move(states)] {
             if (self)
                 self->sendMessage(IpcMessage::makeResult(seqId, true, states));
+        });
+    });
+}
+
+// ---------------------------------------------------------------------------
+// handleScanShareFolders — file count and suspicious names, before folders are shared
+// ---------------------------------------------------------------------------
+
+void IpcClientHandler::handleScanShareFolders(const IpcMessage& msg)
+{
+    QStringList dirs;
+    for (const QCborValue& v : msg.fieldArray(0))
+        dirs.append(v.toString());
+    const QPointer<IpcClientHandler> self(this);
+    const int seqId = msg.seqId();
+    diskPool().start([self, seqId, dirs, skipped = thePrefs.skippedShareExtensions(), configDir = thePrefs.configDir()] {
+        const ShareScan scan = scanShareFolders(dirs, skipped, configDir);
+        postToMainThread([self, seqId, scan] {
+            if (!self)
+                return;
+            IpcMessage resp = IpcMessage::makeResult(seqId, true, scan.files);
+            resp.append(static_cast<qint64>(scan.sensitive));
+            resp.append(QCborArray::fromStringList(scan.listed));
+            resp.append(scan.cut);
+            self->sendMessage(resp);
         });
     });
 }
@@ -5167,22 +5322,30 @@ void IpcClientHandler::handleGetClientDetails(const IpcMessage& msg)
         return;
     }
 
+    const bool byRow = hash.startsWith(kClientRowKeyPrefix);
     uint8 hashBuf[16]{};
-    if (!hexToHash(hash, hashBuf)) {
+    if (!byRow && !hexToHash(hash, hashBuf)) {
         sendMessage(IpcMessage::makeError(msg.seqId(), 400, QStringLiteral("Invalid hash")));
         return;
     }
-    auto* client = theApp.clientList->findByUserHash(hashBuf);
+    // the all-zero hash fits every client without a hello: none of them is meant (#370)
+    auto* client = byRow ? theApp.clientList->findByRowId(QStringView(hash).mid(kClientRowKeyPrefix.size()).toULongLong())
+                 : isnulmd4(hashBuf) ? nullptr
+                                     : theApp.clientList->findByUserHash(hashBuf);
     if (!client) {
         sendMessage(IpcMessage::makeError(msg.seqId(), 404, QStringLiteral("Client not found")));
         return;
     }
 
     QCborMap details = toCborDetailed(*client, theApp);
+    // echoed: the dialog keeps its subject when the hello comes while it is open
+    if (byRow)
+        details.insert(QStringLiteral("detailsKey"), hash);
     // the same peer in the ed3k upload queue (its eD2K hash derived from the node ID)
-    if (auto ed3k = Ed3kUploadsBridge::detailsByEd2kHash(
-            QByteArray(reinterpret_cast<const char*>(hashBuf), sizeof(hashBuf))))
-        details.insert(QStringLiteral("ed3kClient"), *ed3k);
+    if (!isnulmd4(client->userHash()))
+        if (auto ed3k = Ed3kUploadsBridge::detailsByEd2kHash(
+                QByteArray(reinterpret_cast<const char*>(client->userHash()), 16)))
+            details.insert(QStringLiteral("ed3kClient"), *ed3k);
     sendMessage(IpcMessage::makeResult(msg.seqId(), true, QCborValue(details)));
 }
 
@@ -6504,6 +6667,10 @@ bool IpcClientHandler::applyPreferenceEd3k(const QString& key, const QCborValue&
         thePrefs.setEd3kHide(val.toBool());
     else if (key == QStringLiteral("ed3kAnonHttp"))
         thePrefs.setEd3kAnonHttp(val.toBool());
+    else if (key == QStringLiteral("ed3kBrowseAccess"))
+        thePrefs.setEd3kBrowseAccess(static_cast<int>(std::clamp<qint64>(val.toInteger(), 0, 2)));
+    else if (key == QStringLiteral("ed3kBrowseAnon"))
+        thePrefs.setEd3kBrowseAnon(val.toBool());
     else if (key == QStringLiteral("ed3kHops"))
         thePrefs.setEd3kHops(static_cast<int>(std::clamp<qint64>(val.toInteger(), 0, 3)));
     else if (key == QStringLiteral("ed3kHopShare"))
@@ -6916,6 +7083,9 @@ QCborMap indexerResultToCbor(const indexer::IndexerResult& result, const QString
          result.published.isValid() ? result.published.toSecsSinceEpoch() : qint64(0)},
         {QStringLiteral("ageDays"),   result.ageDays()},
         {QStringLiteral("category"),  result.category},
+        {QStringLiteral("audioLanguages"), QCborArray::fromStringList(result.audioLanguages)},
+        {QStringLiteral("subtitleLanguages"), QCborArray::fromStringList(result.subtitleLanguages)},
+        {QStringLiteral("videoQuality"), QCborArray::fromStringList(result.videoQuality())},
         {QStringLiteral("grabs"),     result.grabs},
         {QStringLiteral("files"),     result.files},
         {QStringLiteral("password"),  result.passwordProtected},
@@ -7240,6 +7410,8 @@ void IpcClientHandler::handleStartIndexerSearch(const IpcMessage& msg)
     // fields 8-9: size bounds in bytes, filtered here (no newznab parameter)
     query.minSize = msg.fieldInt(8);
     query.maxSize = msg.fieldInt(9);
+    // fields 10-13: languages and video quality, filtered here too
+    query.media = mediaFilterFrom(msg, 10);
 
     QStringList only;
     for (const auto& value : msg.fieldArray(3))

@@ -33,6 +33,9 @@ struct IndexerResultRow {
     int64_t published = 0;   ///< Unix seconds; 0 when the indexer gave no date.
     int ageDays = -1;
     QString category;
+    QStringList audioLanguages;   ///< "fr", "pt-BR": as the indexer states them
+    QStringList subtitleLanguages;   ///< the same
+    QStringList videoQuality;     ///< {"2160p", "DV", "HDR"} (videoQualityOf)
     int grabs = -1;
     int files = -1;
     bool passwordProtected = false;
@@ -80,6 +83,9 @@ public:
         ColKnown,
         ColConfidence,   ///< Appended for the same reason.
         ColNetworks,     ///< Usenet / Torrent (Indexer), icon or name; hidden by default
+        ColAudioLanguages,   ///< flags (#360)
+        ColVideoQuality,     ///< "2160p DV HDR", stated or from the title
+        ColSubtitles,        ///< flags
         ColCount
     };
 

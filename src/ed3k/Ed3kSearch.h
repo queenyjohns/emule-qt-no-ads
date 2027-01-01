@@ -120,6 +120,8 @@ public:
         std::uint32_t duration = 0;
         std::uint32_t bitrate = 0;
         QString artist, album, title, codec;
+        QString audioLangs;   ///< "fr, pt-BR", cleaned (normalizedLanguages)
+        QString subLangs;     ///< of the subtitle tracks, likewise
     };
     /// Names found for @p root this run (the last kNotesKept roots), most publishers first.
     [[nodiscard]] std::vector<FoundName> namesOf(const QByteArray& root) const;
@@ -146,8 +148,8 @@ public:
     [[nodiscard]] static ::ed3k::Filter filterOf(const SearchParams& params);
     /// A found file that may be a channel file (Ed3kLive): name and size (§1.2).
     [[nodiscard]] static bool isChannelFile(const ::ed3k::FoundFile& found);
-    /// A channel row: title (from @p info or the name), kbps as bitrate, media, codecs and
-    /// lang as the codec.
+    /// A channel row: title (from @p info or the name), kbps as bitrate, media and
+    /// codecs as the codec, lang as the audio language.
     static void applyChannel(SearchFile& file, const Ed3kLiveChannelInfo* info);
 
     // -- MetaSearchRunner --

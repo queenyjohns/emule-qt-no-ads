@@ -52,6 +52,7 @@
 #include <cstring>
 #include <memory>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace eMule::ops {
@@ -288,6 +289,19 @@ Status checkTempDir(const QString& dir)
     return {};
 }
 
+namespace {
+std::function<void()>& tempDirAdoptedHook()
+{
+    static std::function<void()> hook;
+    return hook;
+}
+} // namespace
+
+void setTempDirAdoptedHook(std::function<void()> hook)
+{
+    tempDirAdoptedHook() = std::move(hook);
+}
+
 void adoptTempDir(const QString& dir)
 {
     const QString target = QDir::cleanPath(QDir::fromNativeSeparators(dir));
@@ -297,6 +311,8 @@ void adoptTempDir(const QString& dir)
     dirs.append(target);
     thePrefs.setTempDirs(dirs);
     logInfo(QStringLiteral("Added %1 to the temp folders").arg(target));
+    if (const auto& hook = tempDirAdoptedHook())
+        hook();
 }
 
 Status moveDownload(const QString& hashHex, const QString& dir)
@@ -951,6 +967,14 @@ QString localFolderOf(const uint8* hash)
     return {};
 }
 
+QStringList localLanguagesOf(const uint8* hash, uint8 tag)
+{
+    const KnownFile* kf = theApp.sharedFileList ? theApp.sharedFileList->getFileByID(hash) : nullptr;
+    if (!kf && theApp.knownFileList)
+        kf = theApp.knownFileList->findKnownFileByID(hash);
+    return kf ? kf->getStrTagValue(tag).split(u',', Qt::SkipEmptyParts) : QStringList();
+}
+
 void findSimilarFiles(const QString& name, const QString& subjectHashHex, bool excludeSame,
                       QObject* context, std::function<void(std::vector<SimilarFile>)> done)
 {
@@ -1019,7 +1043,9 @@ void backupConfig(const QString& destParent, bool allowReadable, QObject* contex
                   std::function<void(const BackupOutcome&)> done)
 {
     // never where others could fetch it
-    const QStringList refusedRoots = thePrefs.sharedDirs() + thePrefs.allIncomingDirs() + thePrefs.tempDirs();
+    const QStringList refusedRoots = thePrefs.sharedDirs() + thePrefs.allIncomingDirs() + thePrefs.tempDirs()
+                                     + QStringList{thePrefs.btDownloadDir(), thePrefs.usenetTempDir(),
+                                                   thePrefs.hosterProxyTempDir()};
     // the latest settings first; queued saves are flushed on the worker
     thePrefs.save();
     QThreadPool::globalInstance()->start([dest = QDir::fromNativeSeparators(destParent.trimmed()),
@@ -1035,6 +1061,37 @@ void backupConfig(const QString& destParent, bool allowReadable, QObject* contex
         QMetaObject::invokeMethod(qApp, [guard, done, out] {
             if (guard)
                 done(out);
+        }, Qt::QueuedConnection);
+    });
+}
+
+void inspectConfigBackup(const QString& folder, QObject* context,
+                         std::function<void(const std::expected<ConfigBackupInfo, QString>&)> done)
+{
+    QThreadPool::globalInstance()->start([dir = QDir::fromNativeSeparators(folder.trimmed()),
+                                          configDir = thePrefs.configDir(), guard = QPointer(context),
+                                          done = std::move(done)] {
+        QMetaObject::invokeMethod(qApp, [guard, done, info = ConfigBackup::inspect(dir, configDir)] {
+            if (guard)
+                done(info);
+        }, Qt::QueuedConnection);
+    });
+}
+
+void stageConfigRestore(const QString& folder, std::function<void(const QString& error)> done)
+{
+    static bool busy = false;   // core main thread
+    if (busy) {
+        done(QStringLiteral("a restore is being prepared already"));
+        return;
+    }
+    busy = true;
+    QThreadPool::globalInstance()->start([dir = QDir::fromNativeSeparators(folder.trimmed()),
+                                          configDir = thePrefs.configDir(), done = std::move(done)] {
+        const auto staged = ConfigBackup::stage(dir, configDir);
+        QMetaObject::invokeMethod(qApp, [done, error = staged ? QString() : staged.error()] {
+            busy = false;
+            done(error);
         }, Qt::QueuedConnection);
     });
 }
